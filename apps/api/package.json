@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch --env-file=../../.env src/server.ts",
-    "build": "tsup src/server.ts src/vercel.ts --format esm --clean --no-splitting --external pg --external fastify --external stripe --external drizzle-orm --external zod --external @fastify/cookie --external @fastify/cors --external @fastify/helmet --external @fastify/rate-limit",
+    "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
