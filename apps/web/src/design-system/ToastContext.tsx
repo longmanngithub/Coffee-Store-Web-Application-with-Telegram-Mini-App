@@ -1,0 +1,58 @@
+import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
+
+interface ToastMessage {
+  id: number;
+  text: string;
+  tone: 'neutral' | 'error';
+}
+
+interface ToastContextValue {
+  showToast: (text: string, tone?: 'neutral' | 'error') => void;
+}
+
+const ToastContext = createContext<ToastContextValue | null>(null);
+
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const showToast = useCallback((text: string, tone: 'neutral' | 'error' = 'neutral') => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3400);
+  }, []);
+
+  return (
+    <ToastContext.Provider value={{ showToast }}>
+      {children}
+      <div
+        aria-live="polite"
+        className="pointer-events-none fixed inset-x-0 bottom-20 z-50 flex flex-col items-center gap-2 px-4 md:bottom-6"
+        style={{ paddingBottom: 'var(--safe-bottom)' }}
+      >
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className="pointer-events-auto rounded-xl border px-4 py-2.5 text-[0.875rem] font-medium shadow-lg"
+            style={{
+              backgroundColor: t.tone === 'error' ? 'var(--signal-danger)' : 'var(--text-primary)',
+              color: t.tone === 'error' ? '#FFFFFF' : 'var(--bg-canvas)',
+              borderColor: 'var(--border-subtle)'
+            }}
+          >
+            {t.text}
+          </div>
+        ))}
+      </div>
+    </ToastContext.Provider>
+  );
+}
+
+export function useToast(): ToastContextValue {
+  const ctx = useContext(ToastContext);
+  if (!ctx) {
+    throw new Error('useToast must be used inside ToastProvider');
+  }
+  return ctx;
+}

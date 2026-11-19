@@ -1,0 +1,206 @@
+import type {
+  OptionSelectionType,
+  OrderActorType,
+  OrderStatus,
+  PaymentStatus,
+  Platform,
+  StaffRole,
+  TemperatureMode
+} from './enums.js';
+
+export interface ApiErrorEnvelope {
+  error: {
+    code: string;
+    message: string;
+    details?: Record<string, unknown>;
+    requestId?: string;
+  };
+}
+
+export interface StoreSettingsDto {
+  storeName: string;
+  tagline: string;
+  pickupAddress: string;
+  pickupInstructions: string;
+  operatingHoursText: string;
+  isOpen: boolean;
+  currency: string;
+  updatedAt: string;
+}
+
+export interface CategoryDto {
+  id: string;
+  slug: string;
+  name: string;
+  sortOrder: number;
+}
+
+export interface OptionValueDto {
+  id: string;
+  optionGroupId: string;
+  code: string;
+  label: string;
+  priceDeltaCents: number;
+  onlyWhenIced: boolean;
+  isAvailable: boolean;
+  sortOrder: number;
+}
+
+export interface OptionGroupDto {
+  id: string;
+  code: string;
+  name: string;
+  selectionType: OptionSelectionType;
+  isRequired: boolean;
+  onlyWhenIced: boolean;
+  defaultOptionValueId: string | null;
+  sortOrder: number;
+  values: OptionValueDto[];
+}
+
+export interface ProductSummaryDto {
+  id: string;
+  categoryId: string;
+  categorySlug: string;
+  categoryName: string;
+  slug: string;
+  name: string;
+  description: string;
+  imagePath: string | null;
+  basePriceCents: number;
+  currency: string;
+  temperatureMode: TemperatureMode;
+  isAvailable: boolean;
+  isArchived: boolean;
+  sortOrder: number;
+}
+
+export interface ProductDetailDto extends ProductSummaryDto {
+  optionGroups: OptionGroupDto[];
+}
+
+export interface MenuResponseDto {
+  store: StoreSettingsDto;
+  categories: CategoryDto[];
+  products: ProductSummaryDto[];
+}
+
+export interface CartItemOptionDto {
+  optionValueId: string;
+  groupCode: string;
+  groupName: string;
+  label: string;
+  priceDeltaCents: number;
+}
+
+export interface CartItemDto {
+  id: string;
+  productId: string;
+  productSlug: string;
+  productName: string;
+  imagePath: string | null;
+  quantity: number;
+  basePriceCents: number;
+  unitTotalCents: number;
+  lineTotalCents: number;
+  specialInstructions: string | null;
+  isValid: boolean;
+  unavailableReason: string | null;
+  options: CartItemOptionDto[];
+}
+
+export interface CartDto {
+  id: string;
+  currency: string;
+  items: CartItemDto[];
+  subtotalCents: number;
+  totalItemsCount: number;
+}
+
+export interface OrderItemOptionDto {
+  id: string;
+  groupName: string;
+  optionLabel: string;
+  priceDeltaCents: number;
+}
+
+export interface OrderItemDto {
+  id: string;
+  productId: string | null;
+  productName: string;
+  basePriceCents: number;
+  quantity: number;
+  unitTotalCents: number;
+  lineTotalCents: number;
+  specialInstructions: string | null;
+  options: OrderItemOptionDto[];
+}
+
+export interface PaymentSummaryDto {
+  id: string;
+  stripePaymentIntentId: string;
+  amountCents: number;
+  currency: string;
+  status: PaymentStatus;
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrderStatusEventDto {
+  id: string;
+  fromStatus: OrderStatus | null;
+  toStatus: OrderStatus;
+  actorType: OrderActorType;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface OrderDto {
+  id: string;
+  orderNumber: string;
+  customerId: string;
+  sourcePlatform: Platform;
+  pickupName: string;
+  status: OrderStatus;
+  cancelReason: string | null;
+  subtotalCents: number;
+  totalCents: number;
+  currency: string;
+  paidAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: OrderItemDto[];
+  latestPayment: PaymentSummaryDto | null;
+  statusEvents?: OrderStatusEventDto[];
+}
+
+export interface PaymentIntentResponseDto {
+  paymentId: string;
+  paymentIntentId: string;
+  clientSecret: string;
+  amountCents: number;
+  currency: string;
+  sandbox: true;
+}
+
+export interface CustomerDto {
+  id: string;
+  displayName: string;
+  email: string | null;
+  phone: string | null;
+  platform: Platform;
+  telegramUsername: string | null;
+  allowsWriteToPm: boolean;
+}
+
+export interface StaffUserDto {
+  id: string;
+  email: string;
+  displayName: string;
+  role: StaffRole;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}

@@ -1,0 +1,397 @@
+import { sql } from 'drizzle-orm';
+import {
+  boolean,
+  char,
+  check,
+  index,
+  integer,
+  pgSequence,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  varchar
+} from 'drizzle-orm/pg-core';
+
+export const orderNumberSeq = pgSequence('order_number_seq', {
+  startWith: 1001,
+  increment: 1
+});
+
+export const storeSettings = pgTable(
+  'store_settings',
+  {
+    id: integer('id').primaryKey().default(1),
+    storeName: text('store_name').notNull(),
+    tagline: text('tagline').notNull(),
+    pickupAddress: text('pickup_address').notNull(),
+    pickupInstructions: text('pickup_instructions').notNull(),
+    operatingHoursText: text('operating_hours_text').notNull(),
+    isOpen: boolean('is_open').notNull().default(true),
+    currency: char('currency', { length: 3 }).notNull().default('USD'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [check('store_settings_singleton_check', sql`${t.id} = 1`)]
+).enableRLS();
+
+export const customers = pgTable('customers', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  displayName: text('display_name').notNull(),
+  phone: text('phone'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+}).enableRLS();
+
+export const authIdentities = pgTable(
+  'auth_identities',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => customers.id, { onDelete: 'cascade' }),
+    provider: text('provider').notNull(),
+    providerUserId: text('provider_user_id').notNull(),
+    passwordHash: text('password_hash'),
+    telegramUsername: text('telegram_username'),
+    allowsWriteToPm: boolean('allows_write_to_pm').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('auth_identities_provider_uid_uq').on(t.provider, t.providerUserId),
+    index('auth_identities_customer_idx').on(t.customerId),
+    check('auth_identities_provider_check', sql`${t.provider} IN ('email_password', 'telegram')`)
+  ]
+).enableRLS();
+
+export const staffUsers = pgTable(
+  'staff_users',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    email: text('email').notNull(),
+    displayName: text('display_name').notNull(),
+    role: text('role').notNull(),
+    passwordHash: text('password_hash').notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('staff_users_email_uq').on(t.email),
+    check('staff_users_role_check', sql`${t.role} IN ('staff', 'admin')`)
+  ]
+).enableRLS();
+
+export const sessions = pgTable(
+  'sessions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tokenHash: text('token_hash').notNull(),
+    customerId: uuid('customer_id').references(() => customers.id, { onDelete: 'cascade' }),
+    staffUserId: uuid('staff_user_id').references(() => staffUsers.id, { onDelete: 'cascade' }),
+    platform: text('platform').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('sessions_token_hash_uq').on(t.tokenHash),
+    index('sessions_expires_at_idx').on(t.expiresAt),
+    index('sessions_customer_idx').on(t.customerId),
+    index('sessions_staff_user_idx').on(t.staffUserId),
+    check('sessions_platform_check', sql`${t.platform} IN ('web', 'telegram', 'staff_web')`),
+    check(
+      'sessions_actor_xor_check',
+      sql`((${t.customerId} IS NOT NULL AND ${t.staffUserId} IS NULL) OR (${t.customerId} IS NULL AND ${t.staffUserId} IS NOT NULL))`
+    )
+  ]
+).enableRLS();
+
+export const categories = pgTable(
+  'categories',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [uniqueIndex('categories_slug_uq').on(t.slug)]
+).enableRLS();
+
+export const products = pgTable(
+  'products',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    categoryId: uuid('category_id')
+      .notNull()
+      .references(() => categories.id, { onDelete: 'restrict' }),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull(),
+    imagePath: text('image_path'),
+    basePriceCents: integer('base_price_cents').notNull(),
+    currency: char('currency', { length: 3 }).notNull().default('USD'),
+    temperatureMode: text('temperature_mode').notNull(),
+    isAvailable: boolean('is_available').notNull().default(true),
+    isArchived: boolean('is_archived').notNull().default(false),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('products_slug_uq').on(t.slug),
+    index('products_category_sort_idx').on(t.categoryId, t.sortOrder),
+    check('products_price_non_neg_check', sql`${t.basePriceCents} >= 0`),
+    check(
+      'products_temperature_mode_check',
+      sql`${t.temperatureMode} IN ('hot_only', 'iced_only', 'hot_and_iced')`
+    )
+  ]
+).enableRLS();
+
+export const optionGroups = pgTable(
+  'option_groups',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    code: text('code').notNull(),
+    name: text('name').notNull(),
+    selectionType: text('selection_type').notNull(),
+    isRequired: boolean('is_required').notNull().default(true),
+    onlyWhenIced: boolean('only_when_iced').notNull().default(false),
+    sortOrder: integer('sort_order').notNull().default(0)
+  },
+  (t) => [
+    uniqueIndex('option_groups_code_uq').on(t.code),
+    check('option_groups_selection_type_check', sql`${t.selectionType} IN ('single', 'multi')`)
+  ]
+).enableRLS();
+
+export const optionValues = pgTable(
+  'option_values',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    optionGroupId: uuid('option_group_id')
+      .notNull()
+      .references(() => optionGroups.id, { onDelete: 'cascade' }),
+    code: text('code').notNull(),
+    label: text('label').notNull(),
+    priceDeltaCents: integer('price_delta_cents').notNull().default(0),
+    onlyWhenIced: boolean('only_when_iced').notNull().default(false),
+    isAvailable: boolean('is_available').notNull().default(true),
+    sortOrder: integer('sort_order').notNull().default(0)
+  },
+  (t) => [
+    uniqueIndex('option_values_group_code_uq').on(t.optionGroupId, t.code),
+    check('option_values_price_non_neg_check', sql`${t.priceDeltaCents} >= 0`)
+  ]
+).enableRLS();
+
+export const productOptionGroups = pgTable(
+  'product_option_groups',
+  {
+    productId: uuid('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    optionGroupId: uuid('option_group_id')
+      .notNull()
+      .references(() => optionGroups.id, { onDelete: 'cascade' }),
+    isRequired: boolean('is_required').notNull().default(true),
+    defaultOptionValueId: uuid('default_option_value_id').references(() => optionValues.id, {
+      onDelete: 'set null'
+    }),
+    sortOrder: integer('sort_order').notNull().default(0)
+  },
+  (t) => [
+    primaryKey({ columns: [t.productId, t.optionGroupId] }),
+    index('product_option_groups_option_group_idx').on(t.optionGroupId),
+    index('product_option_groups_default_value_idx').on(t.defaultOptionValueId)
+  ]
+).enableRLS();
+
+export const carts = pgTable(
+  'carts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => customers.id, { onDelete: 'cascade' }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [uniqueIndex('carts_customer_uq').on(t.customerId)]
+).enableRLS();
+
+export const cartItems = pgTable(
+  'cart_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    cartId: uuid('cart_id')
+      .notNull()
+      .references(() => carts.id, { onDelete: 'cascade' }),
+    productId: uuid('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    quantity: integer('quantity').notNull(),
+    specialInstructions: varchar('special_instructions', { length: 200 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    index('cart_items_cart_idx').on(t.cartId),
+    index('cart_items_product_idx').on(t.productId),
+    check('cart_items_quantity_check', sql`${t.quantity} BETWEEN 1 AND 20`)
+  ]
+).enableRLS();
+
+export const cartItemOptions = pgTable(
+  'cart_item_options',
+  {
+    cartItemId: uuid('cart_item_id')
+      .notNull()
+      .references(() => cartItems.id, { onDelete: 'cascade' }),
+    optionValueId: uuid('option_value_id')
+      .notNull()
+      .references(() => optionValues.id, { onDelete: 'cascade' })
+  },
+  (t) => [
+    primaryKey({ columns: [t.cartItemId, t.optionValueId] }),
+    index('cart_item_options_option_value_idx').on(t.optionValueId)
+  ]
+).enableRLS();
+
+export const orders = pgTable(
+  'orders',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    orderNumber: text('order_number').notNull(),
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => customers.id, { onDelete: 'restrict' }),
+    sourcePlatform: text('source_platform').notNull(),
+    pickupName: text('pickup_name').notNull(),
+    status: text('status').notNull(),
+    cancelReason: text('cancel_reason'),
+    subtotalCents: integer('subtotal_cents').notNull(),
+    totalCents: integer('total_cents').notNull(),
+    currency: char('currency', { length: 3 }).notNull().default('USD'),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('orders_order_number_uq').on(t.orderNumber),
+    index('orders_status_created_idx').on(t.status, t.createdAt),
+    index('orders_customer_created_idx').on(t.customerId, t.createdAt),
+    check('orders_source_platform_check', sql`${t.sourcePlatform} IN ('web', 'telegram')`),
+    check(
+      'orders_status_check',
+      sql`${t.status} IN ('pending_payment', 'paid', 'preparing', 'ready_for_pickup', 'completed', 'canceled')`
+    ),
+    check('orders_subtotal_non_neg_check', sql`${t.subtotalCents} >= 0`),
+    check('orders_total_non_neg_check', sql`${t.totalCents} >= 0`)
+  ]
+).enableRLS();
+
+export const orderItems = pgTable(
+  'order_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    orderId: uuid('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    productId: uuid('product_id').references(() => products.id, { onDelete: 'set null' }),
+    productNameSnapshot: text('product_name_snapshot').notNull(),
+    basePriceCentsSnapshot: integer('base_price_cents_snapshot').notNull(),
+    quantity: integer('quantity').notNull(),
+    unitTotalCentsSnapshot: integer('unit_total_cents_snapshot').notNull(),
+    lineTotalCentsSnapshot: integer('line_total_cents_snapshot').notNull(),
+    specialInstructions: varchar('special_instructions', { length: 200 })
+  },
+  (t) => [
+    index('order_items_order_idx').on(t.orderId),
+    index('order_items_product_idx').on(t.productId),
+    check('order_items_qty_pos_check', sql`${t.quantity} > 0`),
+    check('order_items_base_non_neg_check', sql`${t.basePriceCentsSnapshot} >= 0`),
+    check('order_items_unit_non_neg_check', sql`${t.unitTotalCentsSnapshot} >= 0`),
+    check('order_items_line_non_neg_check', sql`${t.lineTotalCentsSnapshot} >= 0`)
+  ]
+).enableRLS();
+
+export const orderItemOptions = pgTable(
+  'order_item_options',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    orderItemId: uuid('order_item_id')
+      .notNull()
+      .references(() => orderItems.id, { onDelete: 'cascade' }),
+    groupNameSnapshot: text('group_name_snapshot').notNull(),
+    optionLabelSnapshot: text('option_label_snapshot').notNull(),
+    priceDeltaCentsSnapshot: integer('price_delta_cents_snapshot').notNull()
+  },
+  (t) => [
+    index('order_item_options_item_idx').on(t.orderItemId),
+    check('order_item_options_delta_non_neg_check', sql`${t.priceDeltaCentsSnapshot} >= 0`)
+  ]
+).enableRLS();
+
+export const payments = pgTable(
+  'payments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    orderId: uuid('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'restrict' }),
+    stripePaymentIntentId: text('stripe_payment_intent_id').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    amountCents: integer('amount_cents').notNull(),
+    currency: char('currency', { length: 3 }).notNull().default('USD'),
+    status: text('status').notNull(),
+    lastErrorCode: text('last_error_code'),
+    lastErrorMessage: text('last_error_message'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('payments_stripe_pi_uq').on(t.stripePaymentIntentId),
+    uniqueIndex('payments_idempotency_key_uq').on(t.idempotencyKey),
+    index('payments_order_created_idx').on(t.orderId, t.createdAt),
+    check('payments_amount_pos_check', sql`${t.amountCents} > 0`),
+    check(
+      'payments_status_check',
+      sql`${t.status} IN ('created', 'requires_action', 'processing', 'succeeded', 'failed', 'canceled')`
+    )
+  ]
+).enableRLS();
+
+export const stripeWebhookEvents = pgTable('stripe_webhook_events', {
+  stripeEventId: text('stripe_event_id').primaryKey(),
+  eventType: text('event_type').notNull(),
+  processedAt: timestamp('processed_at', { withTimezone: true }).notNull().defaultNow()
+}).enableRLS();
+
+export const orderStatusEvents = pgTable(
+  'order_status_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    orderId: uuid('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    fromStatus: text('from_status'),
+    toStatus: text('to_status').notNull(),
+    actorType: text('actor_type').notNull(),
+    actorId: text('actor_id'),
+    note: text('note'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    index('order_status_events_order_created_idx').on(t.orderId, t.createdAt),
+    check(
+      'order_status_events_actor_type_check',
+      sql`${t.actorType} IN ('customer', 'staff', 'stripe_webhook', 'system')`
+    )
+  ]
+).enableRLS();

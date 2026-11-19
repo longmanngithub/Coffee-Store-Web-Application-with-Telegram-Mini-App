@@ -1,0 +1,158 @@
+import { z } from 'zod';
+import {
+  ORDER_STATUSES,
+  STAFF_ROLES,
+  TEMPERATURE_MODES
+} from './enums.js';
+
+export const webRegisterSchema = z.object({
+  email: z.string().trim().email().max(255).transform((v) => v.toLowerCase()),
+  password: z.string().min(8).max(128),
+  displayName: z.string().trim().min(1).max(80),
+  phone: z.string().trim().min(4).max(32).optional()
+});
+
+export const webLoginSchema = z.object({
+  email: z.string().trim().email().max(255).transform((v) => v.toLowerCase()),
+  password: z.string().min(1).max(128)
+});
+
+export const telegramVerifySchema = z.object({
+  initData: z.string().trim().min(1)
+});
+
+export const staffLoginSchema = z.object({
+  email: z.string().trim().email().max(255).transform((v) => v.toLowerCase()),
+  password: z.string().min(1).max(128)
+});
+
+export const addCartItemSchema = z.object({
+  productId: z.string().uuid(),
+  quantity: z.number().int().min(1).max(20),
+  optionValueIds: z.array(z.string().uuid()).max(30).default([]),
+  specialInstructions: z
+    .string()
+    .trim()
+    .max(200)
+    .nullable()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : null))
+});
+
+export const updateCartItemSchema = z
+  .object({
+    quantity: z.number().int().min(1).max(20).optional(),
+    optionValueIds: z.array(z.string().uuid()).max(30).optional(),
+    specialInstructions: z
+      .string()
+      .trim()
+      .max(200)
+      .nullable()
+      .optional()
+      .transform((v) => {
+        if (v === undefined) return undefined;
+        return v && v.length > 0 ? v : null;
+      })
+  })
+  .refine(
+    (data) =>
+      data.quantity !== undefined ||
+      data.optionValueIds !== undefined ||
+      data.specialInstructions !== undefined,
+    { message: 'At least one field must be updated.' }
+  );
+
+export const createOrderSchema = z.object({
+  pickupName: z.string().trim().min(1).max(80)
+});
+
+export const updateOrderStatusSchema = z.object({
+  status: z.enum([
+    ORDER_STATUSES[2], // preparing
+    ORDER_STATUSES[3], // ready_for_pickup
+    ORDER_STATUSES[4], // completed
+    ORDER_STATUSES[5] // canceled
+  ]),
+  cancelReason: z.string().trim().min(1).max(300).optional()
+});
+
+export const updateStoreSettingsSchema = z
+  .object({
+    storeName: z.string().trim().min(1).max(80).optional(),
+    tagline: z.string().trim().min(1).max(200).optional(),
+    pickupAddress: z.string().trim().min(1).max(250).optional(),
+    pickupInstructions: z.string().trim().min(1).max(400).optional(),
+    operatingHoursText: z.string().trim().min(1).max(120).optional(),
+    isOpen: z.boolean().optional()
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one setting field must be provided.'
+  });
+
+export const toggleAvailabilitySchema = z.object({
+  isAvailable: z.boolean()
+});
+
+const productOptionBindingSchema = z.object({
+  optionGroupId: z.string().uuid(),
+  isRequired: z.boolean().default(true),
+  defaultOptionValueId: z.string().uuid().nullable().optional(),
+  sortOrder: z.number().int().min(0).max(1000).default(0)
+});
+
+export const createProductSchema = z.object({
+  categoryId: z.string().uuid(),
+  slug: z
+    .string()
+    .trim()
+    .min(2)
+    .max(80)
+    .regex(/^[a-z0-9-]+$/, 'Slug must contain lowercase letters, numbers, and hyphens only.'),
+  name: z.string().trim().min(1).max(100),
+  description: z.string().trim().min(1).max(500),
+  imagePath: z.string().trim().max(300).nullable().optional(),
+  basePriceCents: z.number().int().min(0).max(100000),
+  temperatureMode: z.enum(TEMPERATURE_MODES),
+  isAvailable: z.boolean().optional().default(true),
+  sortOrder: z.number().int().min(0).max(1000).optional().default(0),
+  optionGroupBindings: z.array(productOptionBindingSchema).max(20).optional()
+});
+
+export const updateProductSchema = z.object({
+  categoryId: z.string().uuid().optional(),
+  slug: z
+    .string()
+    .trim()
+    .min(2)
+    .max(80)
+    .regex(/^[a-z0-9-]+$/)
+    .optional(),
+  name: z.string().trim().min(1).max(100).optional(),
+  description: z.string().trim().min(1).max(500).optional(),
+  imagePath: z.string().trim().max(300).nullable().optional(),
+  basePriceCents: z.number().int().min(0).max(100000).optional(),
+  temperatureMode: z.enum(TEMPERATURE_MODES).optional(),
+  isAvailable: z.boolean().optional(),
+  isArchived: z.boolean().optional(),
+  sortOrder: z.number().int().min(0).max(1000).optional(),
+  optionGroupBindings: z.array(productOptionBindingSchema).max(20).optional()
+});
+
+export const createStaffUserSchema = z.object({
+  email: z.string().trim().email().max(255).transform((v) => v.toLowerCase()),
+  displayName: z.string().trim().min(1).max(80),
+  role: z.enum(STAFF_ROLES),
+  password: z.string().min(8).max(128),
+  isActive: z.boolean().optional().default(true)
+});
+
+export const updateStaffUserSchema = z
+  .object({
+    displayName: z.string().trim().min(1).max(80).optional(),
+    role: z.enum(STAFF_ROLES).optional(),
+    password: z.string().min(8).max(128).optional(),
+    isActive: z.boolean().optional()
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one staff user field must be provided.'
+  });

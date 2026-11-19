@@ -1,0 +1,39 @@
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+
+export default defineConfig({
+  plugins: [react(), tailwindcss()],
+  envDir: '../../',
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('@stripe/')) return 'stripe-vendor';
+          if (id.includes('@tanstack/')) return 'query-vendor';
+          if (id.includes('lucide-react') || id.includes('@radix-ui/')) return 'ui-vendor';
+          if (id.includes('/zod/')) return 'validation-vendor';
+          if (
+            id.includes('/react/') ||
+            id.includes('/react-dom/') ||
+            id.includes('/scheduler/') ||
+            id.includes('/react-router')
+          ) {
+            return 'react-vendor';
+          }
+          return 'vendor';
+        }
+      }
+    }
+  },
+  server: {
+    port: 5173,
+    proxy: {
+      '/api': {
+        target: 'http://localhost:3001',
+        changeOrigin: false
+      }
+    }
+  }
+});

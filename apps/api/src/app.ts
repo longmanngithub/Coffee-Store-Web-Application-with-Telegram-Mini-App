@@ -1,0 +1,134 @@
+import cookie from '@fastify/cookie';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import rateLimit from '@fastify/rate-limit';
+import { sql } from 'drizzle-orm';
+import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
+import type { AppEnv } from './config/env.js';
+import type { AppDb } from './db/client.js';
+import { AppError } from './lib/errors.js';
+import { registerAuthRoutes } from './modules/auth/routes.js';
+import { registerCartRoutes } from './modules/cart/routes.js';
+import { registerCatalogRoutes } from './modules/catalog/routes.js';
+import { registerOrderRoutes } from './modules/orders/routes.js';
+import { RealStripeGateway, type StripeGateway } from './modules/payments/gateway.js';
+import { registerPaymentRoutes } from './modules/payments/routes.js';
+import { registerStaffRoutes } from './modules/staff/routes.js';
+import { registerStoreRoutes } from './modules/store/routes.js';
+import { DefaultTelegramNotifier, type TelegramNotifier } from './modules/telegram/notifier.js';
+
+export interface BuildAppOptions {
+  env: AppEnv;
+  db: AppDb;
+  stripeGateway?: StripeGateway;
+  telegramNotifier?: TelegramNotifier;
+  enableRateLimit?: boolean;
+  logger?: boolean;
+}
+
+export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
+  const { env, db } = options;
+
+  const fastify = Fastify({
+    logger:
+      options.logger === false
+        ? false
+        : {
+            level: env.NODE_ENV === 'production' ? 'info' : 'debug',
+            redact: {
+              paths: [
+                'req.headers.authorization',
+                'req.headers.cookie',
+                '*.password',
+                '*.initData'
+              ],
+              censor: '[REDACTED]'
+            }
+          }
+  });
+
+  await fastify.register(helmet, {
+    contentSecurityPolicy: false
+  });
+
+  await fastify.register(cors, {
+    origin: env.FRONTEND_ORIGINS,
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS']
+  });
+
+  await fastify.register(cookie);
+
+  if (options.enableRateLimit !== false) {
+    await fastify.register(rateLimit, {
+      max: 240,
+      timeWindow: '1 minute'
+    });
+  }
+
+  fastify.setErrorHandler((error: FastifyError | AppError, request, reply) => {
+    if (error instanceof AppError) {
+      return reply.status(error.statusCode).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          ...(error.details ? { details: error.details } : {}),
+          requestId: request.id
+        }
+      });
+    }
+
+    const statusCode = error.statusCode ?? 500;
+    if (statusCode === 429) {
+      return reply.status(429).send({
+        error: {
+          code: 'RATE_LIMITED',
+          message: 'Too many requests. Please wait a moment and try again.',
+          requestId: request.id
+        }
+      });
+    }
+
+    if (statusCode >= 400 && statusCode < 500) {
+      return reply.status(statusCode).send({
+        error: {
+          code: 'BAD_REQUEST',
+          message: error.message || 'Malformed request.',
+          requestId: request.id
+        }
+      });
+    }
+
+    request.log.error(error, 'Unhandled API error');
+    return reply.status(500).send({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'An unexpected server error occurred.',
+        requestId: request.id
+      }
+    });
+  });
+
+  const stripeGateway = options.stripeGateway ?? new RealStripeGateway(env.STRIPE_SECRET_KEY);
+  const telegramNotifier =
+    options.telegramNotifier ?? new DefaultTelegramNotifier(env.TELEGRAM_BOT_TOKEN, fastify.log);
+
+  fastify.get('/api/health', async () => {
+    await db.execute(sql`SELECT 1`);
+    return {
+      ok: true,
+      database: 'connected',
+      stripeMode: 'sandbox'
+    };
+  });
+
+  registerAuthRoutes(fastify, db, env);
+  registerStoreRoutes(fastify, db, env);
+  registerCatalogRoutes(fastify, db, env);
+  registerCartRoutes(fastify, db, env);
+  registerOrderRoutes(fastify, db, env);
+  registerPaymentRoutes(fastify, db, env, stripeGateway, telegramNotifier);
+  registerStaffRoutes(fastify, db, env, telegramNotifier);
+
+  return fastify;
+}

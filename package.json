@@ -1,0 +1,16 @@
+{
+  "name": "coffee-store-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "pnpm --parallel --filter @coffee/api --filter @coffee/web dev",
+    "dev:api": "pnpm --filter @coffee/api dev",
+    "dev:web": "pnpm --filter @coffee/web dev",
+    "build": "pnpm -r --if-present build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "db:generate": "pnpm --filter @coffee/api db:generate",
+    "db:migrate": "pnpm --filter @coffee/api db:migrate",
+    "db:seed": "pnpm --filter @coffee/api db:seed"
+  }
+}

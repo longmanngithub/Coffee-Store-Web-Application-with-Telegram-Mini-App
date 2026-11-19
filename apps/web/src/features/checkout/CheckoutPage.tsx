@@ -1,0 +1,479 @@
+import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, Loader2, MapPin } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router';
+import { formatUsdCents, type OrderDto, type PaymentIntentResponseDto } from '@coffee/shared';
+import { Button } from '../../design-system/Button.js';
+import { CupTicket } from '../../design-system/CupTicket.js';
+import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
+import { SandboxNotice } from '../../design-system/SandboxNotice.js';
+import { useToast } from '../../design-system/ToastContext.js';
+import { api, ApiClientError } from '../../lib/apiClient.js';
+import { getStripeAppearance, getStripePromise } from '../../lib/stripe.js';
+import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
+import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
+
+function StripePaymentForm({
+  order,
+  onSuccessSubmitted,
+  onCancelUnpaid,
+  onRequestFreshIntent,
+  retryingIntent
+}: {
+  order: OrderDto;
+  onSuccessSubmitted: () => void;
+  onCancelUnpaid: () => void;
+  onRequestFreshIntent: () => void;
+  retryingIntent: boolean;
+}) {
+  const stripe = useStripe();
+  const elements = useElements();
+  const { adapter } = usePlatform();
+  const [submitting, setSubmitting] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!stripe || !elements) return;
+
+    setSubmitting(true);
+    setPaymentError(null);
+
+    try {
+      const result = await stripe.confirmPayment({
+        elements,
+        redirect: 'if_required'
+      });
+
+      if (result.error) {
+        adapter.triggerHaptic('error');
+        setPaymentError(result.error.message ?? 'Simulated payment was declined. Please try again.');
+      } else if (
+        result.paymentIntent?.status === 'succeeded' ||
+        result.paymentIntent?.status === 'processing'
+      ) {
+        adapter.triggerHaptic('success');
+        onSuccessSubmitted();
+      } else {
+        setPaymentError('Payment requires additional confirmation or was canceled.');
+      }
+    } catch (err) {
+      setPaymentError(err instanceof Error ? err.message : 'Unable to confirm simulated payment.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+      {paymentError ? (
+        <ErrorBanner
+          title="Simulated payment did not complete"
+          message={paymentError}
+          action={
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={retryingIntent}
+              onClick={onRequestFreshIntent}
+            >
+              Retry with New Payment Session
+            </Button>
+          }
+        />
+      ) : null}
+
+      <div
+        className="rounded-2xl border p-4"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-subtle)'
+        }}
+      >
+        <PaymentElement />
+      </div>
+
+      <div className="flex flex-col gap-2.5 sm:flex-row">
+        <Button
+          type="submit"
+          className="flex-1"
+          disabled={!stripe || !elements}
+          loading={submitting}
+          loadingLabel="Processing Sandbox Payment…"
+        >
+          Pay {formatUsdCents(order.totalCents)} (Sandbox)
+        </Button>
+        <Button type="button" variant="secondary" onClick={onCancelUnpaid}>
+          Cancel Unpaid Order
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+export function CheckoutPage() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const qc = useQueryClient();
+  const { isTelegram, colorScheme } = usePlatform();
+  const { customer, isLoading: authLoading } = useCustomerAuth();
+  const { showToast } = useToast();
+
+  usePlatformBackButton(true, () => navigate('/cart'));
+
+  const existingOrderId = searchParams.get('orderId');
+
+  const storeQuery = useQuery({
+    queryKey: ['store'],
+    queryFn: async () => (await api.store.get()).store
+  });
+
+  const cartQuery = useQuery({
+    queryKey: ['cart'],
+    queryFn: async () => (await api.cart.get()).cart,
+    enabled: Boolean(customer) && !existingOrderId
+  });
+
+  const existingOrderQuery = useQuery({
+    queryKey: ['order', existingOrderId],
+    queryFn: async () => (await api.orders.get(existingOrderId!)).order,
+    enabled: Boolean(customer && existingOrderId)
+  });
+
+  const [pickupName, setPickupName] = useState('');
+  const [activeOrder, setActiveOrder] = useState<OrderDto | null>(null);
+  const [paymentSession, setPaymentSession] = useState<PaymentIntentResponseDto | null>(null);
+  const [awaitingWebhook, setAwaitingWebhook] = useState(false);
+  const [webhookSlow, setWebhookSlow] = useState(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (customer?.displayName && !pickupName) {
+      setPickupName(customer.displayName);
+    }
+  }, [customer?.displayName, pickupName]);
+
+  useEffect(() => {
+    if (existingOrderQuery.data) {
+      setActiveOrder(existingOrderQuery.data);
+      if (existingOrderQuery.data.status === 'paid') {
+        navigate(`/orders/${existingOrderQuery.data.id}`, { replace: true });
+      }
+    }
+  }, [existingOrderQuery.data, navigate]);
+
+  const { validation: stripeKeyStatus, stripePromise } = useMemo(() => getStripePromise(), []);
+
+  const createPaymentIntentMutation = useMutation({
+    mutationFn: (orderId: string) => api.orders.createPaymentIntent(orderId),
+    onSuccess: (piRes) => {
+      setPaymentSession(piRes);
+      setCheckoutError(null);
+    },
+    onError: (err) => {
+      setCheckoutError(
+        err instanceof ApiClientError ? err.message : 'Unable to start simulated checkout.'
+      );
+    }
+  });
+
+  const createOrderMutation = useMutation({
+    mutationFn: () => api.orders.create({ pickupName: pickupName.trim() }),
+    onSuccess: (res) => {
+      setActiveOrder(res.order);
+      setSearchParams({ orderId: res.order.id }, { replace: true });
+      setCheckoutError(null);
+    },
+    onError: (err) => {
+      setCheckoutError(
+        err instanceof ApiClientError ? err.message : 'Unable to create pickup order.'
+      );
+    }
+  });
+
+  const cancelOrderMutation = useMutation({
+    mutationFn: (orderId: string) => api.orders.cancelUnpaid(orderId),
+    onSuccess: () => {
+      showToast('Unpaid order canceled');
+      void qc.invalidateQueries({ queryKey: ['orders'] });
+      navigate('/cart');
+    },
+    onError: (err) => {
+      setCheckoutError(
+        err instanceof ApiClientError ? err.message : 'Unable to cancel order.'
+      );
+    }
+  });
+
+  // Automatically request PaymentIntent when entering/resuming a pending_payment order.
+  useEffect(() => {
+    if (
+      activeOrder &&
+      activeOrder.status === 'pending_payment' &&
+      !paymentSession &&
+      !createPaymentIntentMutation.isPending &&
+      !createPaymentIntentMutation.isError &&
+      stripeKeyStatus.status === 'ready'
+    ) {
+      createPaymentIntentMutation.mutate(activeOrder.id);
+    }
+  }, [activeOrder, paymentSession, createPaymentIntentMutation, stripeKeyStatus.status]);
+
+  // Poll order status until verified Stripe webhook marks order as 'paid'.
+  useEffect(() => {
+    if (!awaitingWebhook || !activeOrder) return;
+
+    let cancelled = false;
+    const slowTimer = window.setTimeout(() => {
+      if (!cancelled) setWebhookSlow(true);
+    }, 10_000);
+
+    const poll = async () => {
+      try {
+        const res = await api.orders.get(activeOrder.id);
+        if (cancelled) return;
+        if (res.order.status === 'paid') {
+          await qc.invalidateQueries({ queryKey: ['cart'] });
+          await qc.invalidateQueries({ queryKey: ['orders'] });
+          qc.setQueryData(['order', activeOrder.id], res.order);
+          navigate(`/orders/${activeOrder.id}`, { replace: true });
+        }
+      } catch {
+        // Keep polling gracefully on transient network hiccup.
+      }
+    };
+
+    void poll();
+    const interval = window.setInterval(() => void poll(), 1500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      window.clearTimeout(slowTimer);
+    };
+  }, [awaitingWebhook, activeOrder, navigate, qc]);
+
+  if (authLoading) {
+    return (
+      <div
+        className="h-64 animate-pulse rounded-2xl"
+        style={{ backgroundColor: 'var(--bg-subtle)' }}
+      />
+    );
+  }
+
+  if (!customer && !isTelegram) {
+    return (
+      <EmptyState
+        title="Sign in to check out"
+        message="Please sign in to place your coffee pickup order."
+        action={
+          <Button onClick={() => navigate('/auth?redirect=/checkout')}>Sign In</Button>
+        }
+      />
+    );
+  }
+
+  if (awaitingWebhook && activeOrder) {
+    return (
+      <div className="surface-card mx-auto max-w-lg space-y-4 rounded-2xl p-6 text-center">
+        <Loader2
+          className="mx-auto h-8 w-8 animate-spin"
+          style={{ color: 'var(--accent-primary)' }}
+          aria-hidden="true"
+        />
+        <h1 className="font-display text-[1.375rem] font-semibold">
+          Confirming Sandbox Payment…
+        </h1>
+        <p className="text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
+          Waiting for Stripe webhook verification for order{' '}
+          <span className="font-mono-ticket font-semibold">{activeOrder.orderNumber}</span>.
+        </p>
+        {webhookSlow ? (
+          <div className="space-y-3 pt-2">
+            <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+              Webhook delivery is taking slightly longer than usual (in local dev, confirm{' '}
+              <code>stripe listen --forward-to localhost:3001/api/webhooks/stripe</code> is running).
+            </p>
+            <Button
+              variant="secondary"
+              onClick={() => navigate(`/orders/${activeOrder.id}`)}
+            >
+              View Order Status
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  const store = storeQuery.data;
+  const cart = cartQuery.data;
+
+  if (!activeOrder && !existingOrderId && cart && cart.items.length === 0) {
+    return (
+      <EmptyState
+        title="Nothing to check out yet"
+        message="Add a coffee to your cart before starting checkout."
+        action={<Button onClick={() => navigate('/')}>Browse Menu</Button>}
+      />
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-2xl space-y-6">
+      {!isTelegram ? (
+        <Link
+          to="/cart"
+          className="inline-flex min-h-[36px] items-center gap-1.5 text-[0.9375rem] font-medium hover:underline"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          <span>Back to Cart</span>
+        </Link>
+      ) : null}
+
+      <h1 className="font-display text-[1.625rem] font-semibold tracking-tight">
+        {activeOrder ? `Pay Order ${activeOrder.orderNumber}` : 'Pickup Checkout'}
+      </h1>
+
+      <SandboxNotice />
+
+      {checkoutError ? <ErrorBanner message={checkoutError} /> : null}
+
+      {/* Pickup Counter Summary */}
+      {store ? (
+        <section className="surface-card rounded-2xl p-4 space-y-2">
+          <div className="flex items-start gap-2.5">
+            <MapPin
+              className="mt-0.5 h-4 w-4 shrink-0"
+              style={{ color: 'var(--accent-primary)' }}
+              aria-hidden="true"
+            />
+            <div>
+              <div className="font-semibold">{store.pickupAddress}</div>
+              <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
+                {store.pickupInstructions}
+              </p>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {/* Step 1: Review Cart & Confirm Pickup Name */}
+      {!activeOrder && cart ? (
+        <div className="space-y-5">
+          <div className="surface-card rounded-2xl p-4 space-y-2">
+            <label htmlFor="pickup-name" className="block text-[0.9375rem] font-semibold">
+              Name for Pickup Counter
+            </label>
+            <input
+              id="pickup-name"
+              type="text"
+              maxLength={80}
+              required
+              value={pickupName}
+              onChange={(e) => setPickupName(e.target.value)}
+              placeholder="Your name"
+              className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)'
+              }}
+            />
+          </div>
+
+          <CupTicket
+            subtitle="Order Summary"
+            totalCents={cart.subtotalCents}
+            lines={cart.items.map((item) => ({
+              id: item.id,
+              name: item.productName,
+              quantity: item.quantity,
+              unitTotalCents: item.unitTotalCents,
+              lineTotalCents: item.lineTotalCents,
+              modifiers: item.options.map((o) =>
+                o.groupCode === 'addon' ? `+${o.label}` : o.label
+              ),
+              specialInstructions: item.specialInstructions
+            }))}
+          />
+
+          <Button
+            className="w-full"
+            disabled={!pickupName.trim() || !store?.isOpen}
+            loading={createOrderMutation.isPending}
+            loadingLabel="Preparing Sandbox Checkout…"
+            onClick={() => createOrderMutation.mutate()}
+          >
+            Continue to Simulated Payment · {formatUsdCents(cart.subtotalCents)}
+          </Button>
+        </div>
+      ) : null}
+
+      {/* Step 2: Stripe Sandbox Payment Element */}
+      {activeOrder ? (
+        <div className="space-y-5">
+          <CupTicket
+            orderNumber={activeOrder.orderNumber}
+            subtitle={`Pickup for ${activeOrder.pickupName}`}
+            totalCents={activeOrder.totalCents}
+            lines={activeOrder.items.map((item) => ({
+              id: item.id,
+              name: item.productName,
+              quantity: item.quantity,
+              unitTotalCents: item.unitTotalCents,
+              lineTotalCents: item.lineTotalCents,
+              modifiers: item.options.map((o) => o.optionLabel),
+              specialInstructions: item.specialInstructions
+            }))}
+          />
+
+          {stripeKeyStatus.status === 'blocked_live_key' ? (
+            <ErrorBanner
+              title="Live Stripe Key Blocked"
+              message="VITE_STRIPE_PUBLISHABLE_KEY starts with pk_live_. Only Stripe Sandbox pk_test_ keys are permitted."
+            />
+          ) : stripeKeyStatus.status === 'placeholder' ? (
+            <ErrorBanner
+              title="Stripe Sandbox Key Required"
+              message="Set a real Stripe Sandbox publishable key (pk_test_...), secret key (sk_test_...), and webhook secret (whsec_...) in .env to render the interactive Stripe Payment Element."
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => cancelOrderMutation.mutate(activeOrder.id)}
+                >
+                  Cancel Unpaid Order
+                </Button>
+              }
+            />
+          ) : paymentSession && stripePromise ? (
+            <Elements
+              stripe={stripePromise}
+              options={{
+                clientSecret: paymentSession.clientSecret,
+                appearance: getStripeAppearance(colorScheme)
+              }}
+            >
+              <StripePaymentForm
+                order={activeOrder}
+                onSuccessSubmitted={() => setAwaitingWebhook(true)}
+                onCancelUnpaid={() => cancelOrderMutation.mutate(activeOrder.id)}
+                onRequestFreshIntent={() => createPaymentIntentMutation.mutate(activeOrder.id)}
+                retryingIntent={createPaymentIntentMutation.isPending}
+              />
+            </Elements>
+          ) : (
+            <div className="surface-card flex items-center gap-3 rounded-2xl p-4 text-[0.9375rem]">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              <span>Initializing Stripe Sandbox Payment Element…</span>
+            </div>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}

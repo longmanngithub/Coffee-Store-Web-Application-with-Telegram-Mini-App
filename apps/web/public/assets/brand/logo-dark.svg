@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Minimal coffee cup brand emblem">
+  <title>Coffee Shop — Minimal Cup Mark</title>
+  <desc>A modern coffee cup emblem with a coffee bean, latte art and twin steam strokes, on a transparent background.</desc>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <!-- Gentle twin steam strokes -->
+    <path d="M220 145C203 127 203 108 220 87C229 76 233 66 230 56" fill="none" stroke="#F5EADD" stroke-width="16"/>
+    <path d="M286 145C268 126 269 108 286 89C296 77 298 66 294 55" fill="none" stroke="#D5A071" stroke-width="16"/>
+    <!-- Handle behind the bowl -->
+    <path d="M351 231H370C405 231 421 254 419 281C416 316 394 339 352 334" fill="none" stroke="#F5EADD" stroke-width="20"/>
+    <!-- Cup silhouette -->
+    <path d="M128 224H364C359 316 326 374 246 376C170 376 135 316 128 224Z" fill="#F5EADD"/>
+    <!-- Top surface of the cup -->
+    <ellipse cx="246" cy="226" rx="118" ry="32" fill="#F5EADD"/>
+    <ellipse cx="246" cy="225" rx="97" ry="21" fill="#D5A071"/>
+    <!-- Minimal crema rosette motif -->
+    <path d="M215 225C222 210 232 218 246 231C260 218 270 210 277 225C266 228 257 234 246 242C235 234 226 228 215 225Z" fill="#32231E"/>
+    <path d="M246 235V253" fill="none" stroke="#32231E" stroke-width="5"/>
+    <!-- Coffee bean inset on cup -->
+    <g transform="translate(246 305) rotate(-30)">
+      <ellipse rx="26" ry="35" fill="#E8C193"/>
+      <path d="M-1-29C-19-8 15 7-1 29" fill="none" stroke="#F5EADD" stroke-width="7"/>
+    </g>
+    <!-- Saucer -->
+    <path d="M136 407C188 430 305 430 356 407" fill="none" stroke="#F5EADD" stroke-width="17"/>
+  </g>
+</svg>

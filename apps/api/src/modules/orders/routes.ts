@@ -1,0 +1,189 @@
+import { asc, eq, inArray, sql } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { createOrderSchema } from '@coffee/shared';
+import type { AppEnv } from '../../config/env.js';
+import type { AppDb } from '../../db/client.js';
+import {
+  cartItemOptions,
+  cartItems,
+  carts,
+  orderItemOptions,
+  orderItems,
+  orders,
+  orderStatusEvents
+} from '../../db/schema.js';
+import { badRequest, conflict, notFound } from '../../lib/errors.js';
+import { validateAndPriceDrinkSelection } from '../../lib/pricing.js';
+import { parseBody, parseUuid } from '../../lib/validation.js';
+import { createAuthMiddleware } from '../../middleware/auth.js';
+import { loadProductDetailBySlugOrId, loadStoreSettings } from '../catalog/queries.js';
+import { loadOrderDtoById, loadOrdersDtos } from './queries.js';
+
+export function registerOrderRoutes(fastify: FastifyInstance, db: AppDb, env: AppEnv): void {
+  const { authenticateCustomer } = createAuthMiddleware(db, env);
+
+  fastify.post('/api/orders', async (request, reply) => {
+    const auth = await authenticateCustomer(request);
+    const body = parseBody(createOrderSchema, request.body);
+
+    const createdOrder = await db.transaction(async (tx) => {
+      const store = await loadStoreSettings(tx);
+      if (!store.isOpen) {
+        throw conflict('STORE_CLOSED', 'Coffee is currently closed for new pickup orders.');
+      }
+
+      const [cart] = await tx
+        .select({ id: carts.id })
+        .from(carts)
+        .where(eq(carts.customerId, auth.customerId))
+        .limit(1);
+
+      if (!cart) {
+        throw badRequest('EMPTY_CART', 'Your cart is empty.');
+      }
+
+      const itemRows = await tx
+        .select()
+        .from(cartItems)
+        .where(eq(cartItems.cartId, cart.id))
+        .orderBy(asc(cartItems.createdAt));
+
+      if (itemRows.length === 0) {
+        throw badRequest('EMPTY_CART', 'Your cart is empty.');
+      }
+
+      const itemIds = itemRows.map((i) => i.id);
+      const optRows = await tx
+        .select()
+        .from(cartItemOptions)
+        .where(inArray(cartItemOptions.cartItemId, itemIds));
+
+      const optIdsByItemId = new Map<string, string[]>();
+      for (const opt of optRows) {
+        const arr = optIdsByItemId.get(opt.cartItemId) ?? [];
+        arr.push(opt.optionValueId);
+        optIdsByItemId.set(opt.cartItemId, arr);
+      }
+
+      const pricedLines = [];
+      let subtotalCents = 0;
+
+      for (const item of itemRows) {
+        const loaded = await loadProductDetailBySlugOrId(tx, { id: item.productId });
+        if (!loaded) {
+          throw conflict('ITEM_UNAVAILABLE', 'A drink in your cart is no longer on the menu.');
+        }
+
+        const pricing = validateAndPriceDrinkSelection({
+          product: loaded.priceable,
+          assignedGroups: loaded.groups,
+          selectedOptionValueIds: optIdsByItemId.get(item.id) ?? [],
+          quantity: item.quantity
+        });
+
+        subtotalCents += pricing.lineTotalCents;
+        pricedLines.push({
+          productId: loaded.priceable.id,
+          productName: loaded.priceable.name,
+          basePriceCents: loaded.priceable.basePriceCents,
+          quantity: item.quantity,
+          specialInstructions: item.specialInstructions,
+          pricing
+        });
+      }
+
+      const seqRes = await tx.execute<{ seq: string | number }>(
+        sql`SELECT nextval('order_number_seq') AS seq`
+      );
+      const seqNum = seqRes.rows[0]?.seq;
+      if (seqNum === undefined) {
+        throw new Error('Failed to generate order number sequence.');
+      }
+      const orderNumber = `CF-${seqNum}`;
+
+      const [insertedOrder] = await tx
+        .insert(orders)
+        .values({
+          orderNumber,
+          customerId: auth.customerId,
+          sourcePlatform: auth.platform,
+          pickupName: body.pickupName,
+          status: 'pending_payment',
+          subtotalCents,
+          totalCents: subtotalCents,
+          currency: 'USD'
+        })
+        .returning();
+
+      if (!insertedOrder) {
+        throw new Error('Failed to insert order.');
+      }
+
+      for (const line of pricedLines) {
+        const [insertedItem] = await tx
+          .insert(orderItems)
+          .values({
+            orderId: insertedOrder.id,
+            productId: line.productId,
+            productNameSnapshot: line.productName,
+            basePriceCentsSnapshot: line.basePriceCents,
+            quantity: line.quantity,
+            unitTotalCentsSnapshot: line.pricing.unitTotalCents,
+            lineTotalCentsSnapshot: line.pricing.lineTotalCents,
+            specialInstructions: line.specialInstructions
+          })
+          .returning({ id: orderItems.id });
+
+        if (!insertedItem) {
+          throw new Error('Failed to insert order item.');
+        }
+
+        if (line.pricing.selectedOptions.length > 0) {
+          await tx.insert(orderItemOptions).values(
+            line.pricing.selectedOptions.map((opt) => ({
+              orderItemId: insertedItem.id,
+              groupNameSnapshot: opt.groupName,
+              optionLabelSnapshot: opt.optionLabel,
+              priceDeltaCentsSnapshot: opt.priceDeltaCents
+            }))
+          );
+        }
+      }
+
+      await tx.insert(orderStatusEvents).values({
+        orderId: insertedOrder.id,
+        fromStatus: null,
+        toStatus: 'pending_payment',
+        actorType: 'customer',
+        actorId: auth.customerId,
+        note: 'Order created awaiting simulated Stripe Sandbox payment'
+      });
+
+      return loadOrderDtoById(tx, insertedOrder.id, true);
+    });
+
+    return reply.status(201).send({ order: createdOrder });
+  });
+
+  fastify.get('/api/orders', async (request) => {
+    const auth = await authenticateCustomer(request);
+    const list = await loadOrdersDtos(db, {
+      customerId: auth.customerId,
+      includeEvents: false,
+      limit: 50
+    });
+    return { orders: list };
+  });
+
+  fastify.get<{ Params: { orderId: string } }>('/api/orders/:orderId', async (request) => {
+    const auth = await authenticateCustomer(request);
+    const orderId = parseUuid(request.params.orderId, 'orderId');
+    const order = await loadOrderDtoById(db, orderId, true);
+
+    if (!order || order.customerId !== auth.customerId) {
+      throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+    }
+
+    return { order };
+  });
+}

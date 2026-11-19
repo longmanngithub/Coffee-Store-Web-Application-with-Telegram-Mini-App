@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: coffee_postgres
+    environment:
+      POSTGRES_USER: coffee
+      POSTGRES_PASSWORD: coffee
+      POSTGRES_DB: coffee_dev
+    ports:
+      - "5432:5432"
+    volumes:
+      - coffee_pgdata:/var/lib/postgresql/data
+      - ./docker/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coffee -d coffee_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  coffee_pgdata:
