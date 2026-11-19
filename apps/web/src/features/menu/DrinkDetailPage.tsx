@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Check } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import {
   formatUsdCents,
   formatUsdDelta,
@@ -9,7 +9,6 @@ import {
   type ProductDetailDto
 } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
-import { CupTicket } from '../../design-system/CupTicket.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
 import { QuantityStepper } from '../../design-system/QuantityStepper.js';
@@ -56,15 +55,81 @@ function getInitialSelections(product: ProductDetailDto): Map<string, string[]> 
   return map;
 }
 
+function CupSizeGraphic({
+  code,
+  active
+}: {
+  code: string;
+  active: boolean;
+}) {
+  const isLarge = code.toLowerCase().includes('large') || code.toLowerCase().includes('16');
+  const cupHeight = isLarge ? 42 : 34;
+  const cupWidth = isLarge ? 32 : 27;
+
+  return (
+    <span
+      className="flex h-14 w-14 items-center justify-center rounded-full transition-all"
+      style={{
+        backgroundColor: active ? 'var(--accent-tint)' : 'var(--bg-subtle)',
+        color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
+        boxShadow: active ? 'inset 0 0 0 2px var(--accent-primary)' : 'none'
+      }}
+      aria-hidden="true"
+    >
+      <svg
+        width={cupWidth}
+        height={cupHeight}
+        viewBox="0 0 36 46"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        {/* Lid */}
+        <path
+          d="M5 10.5C5 9.12 6.12 8 7.5 8H28.5C29.88 8 31 9.12 31 10.5V12.5H5V10.5Z"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M9 8L10.5 4.5H25.5L27 8"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        {/* Cup tapered body */}
+        <path
+          d="M8 12.5L10.8 40.5C10.95 41.9 12.1 43 13.5 43H22.5C23.9 43 25.05 41.9 25.2 40.5L28 12.5H8Z"
+          fill={active ? 'currentColor' : 'none'}
+          fillOpacity={active ? 0.14 : 0}
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinejoin="round"
+        />
+        {/* Sleeve band */}
+        <path
+          d="M9.4 22H26.6M10.1 31H25.9"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+        <circle cx="18" cy="26.5" r="2.2" fill="currentColor" />
+      </svg>
+    </span>
+  );
+}
+
 export function DrinkDetailPage() {
   const { slug = '' } = useParams();
+  const [searchParams] = useSearchParams();
+  const editItemId = searchParams.get('editItem');
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { adapter, isTelegram } = usePlatform();
   const { customer } = useCustomerAuth();
   const { showToast } = useToast();
 
-  usePlatformBackButton(true, () => navigate('/'));
+  usePlatformBackButton(true, () => navigate(editItemId ? '/cart' : '/'));
 
   const detailQuery = useQuery({
     queryKey: ['product', slug],
@@ -72,7 +137,17 @@ export function DrinkDetailPage() {
     enabled: Boolean(slug)
   });
 
+  const cartQuery = useQuery({
+    queryKey: ['cart'],
+    queryFn: async () => (await api.cart.get()).cart,
+    enabled: Boolean(editItemId && customer)
+  });
+
   const product = detailQuery.data;
+  const editingCartItem = useMemo(
+    () => (editItemId ? cartQuery.data?.items.find((i) => i.id === editItemId) ?? null : null),
+    [editItemId, cartQuery.data?.items]
+  );
 
   const [selections, setSelections] = useState<Map<string, string[]>>(() => new Map());
   const [quantity, setQuantity] = useState(1);
@@ -80,13 +155,28 @@ export function DrinkDetailPage() {
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (product) {
-      setSelections(getInitialSelections(product));
-      setQuantity(1);
-      setNote('');
+    if (!product) return;
+    if (editingCartItem && editingCartItem.productId === product.id) {
+      const next = new Map<string, string[]>();
+      const selectedIdSet = new Set(editingCartItem.options.map((o) => o.optionValueId));
+      for (const grp of product.optionGroups) {
+        const picked = grp.values.filter((v) => selectedIdSet.has(v.id)).map((v) => v.id);
+        if (picked.length > 0 || grp.selectionType === 'multi') {
+          next.set(grp.id, picked);
+        }
+      }
+      setSelections(next);
+      setQuantity(editingCartItem.quantity);
+      setNote(editingCartItem.specialInstructions ?? '');
       setSubmitError(null);
+      return;
     }
-  }, [product]);
+
+    setSelections(getInitialSelections(product));
+    setQuantity(1);
+    setNote('');
+    setSubmitError(null);
+  }, [product, editingCartItem]);
 
   const isIced = useMemo(() => {
     if (!product) return false;
@@ -108,18 +198,16 @@ export function DrinkDetailPage() {
       }));
   }, [product, isIced]);
 
-  const { selectedOptionIds, modifierLabels, unitTotalCents, lineTotalCents } = useMemo(() => {
+  const { selectedOptionIds, unitTotalCents, lineTotalCents } = useMemo(() => {
     if (!product) {
       return {
         selectedOptionIds: [] as string[],
-        modifierLabels: [] as string[],
         unitTotalCents: 0,
         lineTotalCents: 0
       };
     }
 
     const ids: string[] = [];
-    const labels: string[] = [];
     let delta = 0;
 
     for (const grp of visibleGroups) {
@@ -127,7 +215,6 @@ export function DrinkDetailPage() {
       for (const val of grp.values) {
         if (pickedIds.includes(val.id)) {
           ids.push(val.id);
-          labels.push(grp.code === 'addon' ? `+${val.label}` : val.label);
           delta += val.priceDeltaCents;
         }
       }
@@ -136,7 +223,6 @@ export function DrinkDetailPage() {
     const unit = product.basePriceCents + delta;
     return {
       selectedOptionIds: ids,
-      modifierLabels: labels,
       unitTotalCents: unit,
       lineTotalCents: unit * quantity
     };
@@ -144,22 +230,32 @@ export function DrinkDetailPage() {
 
   const addMutation = useMutation({
     mutationFn: () =>
-      api.cart.addItem({
-        productId: product!.id,
-        quantity,
-        optionValueIds: selectedOptionIds,
-        specialInstructions: note.trim() ? note.trim() : null
-      }),
+      editItemId
+        ? api.cart.updateItem(editItemId, {
+            quantity,
+            optionValueIds: selectedOptionIds,
+            specialInstructions: note.trim() ? note.trim() : null
+          })
+        : api.cart.addItem({
+            productId: product!.id,
+            quantity,
+            optionValueIds: selectedOptionIds,
+            specialInstructions: note.trim() ? note.trim() : null
+          }),
     onSuccess: (res) => {
       qc.setQueryData(['cart'], res.cart);
       adapter.triggerHaptic('success');
-      showToast(`Added ${quantity}× ${product!.name} to cart`);
+      showToast(
+        editItemId
+          ? `Updated ${product!.name} in bag`
+          : `Added ${quantity}× ${product!.name} to bag`
+      );
       navigate('/cart');
     },
     onError: (err) => {
       adapter.triggerHaptic('error');
       setSubmitError(
-        err instanceof ApiClientError ? err.message : 'Unable to add drink to cart.'
+        err instanceof ApiClientError ? err.message : 'Unable to save drink to cart.'
       );
     }
   });
@@ -180,14 +276,16 @@ export function DrinkDetailPage() {
             if (g.onlyWhenIced) {
               if (!nextIsIced) {
                 next.delete(g.id);
-              } else if (!(next.get(g.id)?.length)) {
+              } else if (!next.get(g.id)?.length) {
                 const def =
                   g.values.find((v) => v.id === g.defaultOptionValueId && v.isAvailable) ??
                   g.values.find((v) => v.isAvailable);
                 if (def) next.set(g.id, [def.id]);
               }
             } else if (!nextIsIced) {
-              const icedOnlyIds = new Set(g.values.filter((v) => v.onlyWhenIced).map((v) => v.id));
+              const icedOnlyIds = new Set(
+                g.values.filter((v) => v.onlyWhenIced).map((v) => v.id)
+              );
               if (icedOnlyIds.size > 0) {
                 next.set(
                   g.id,
@@ -215,7 +313,7 @@ export function DrinkDetailPage() {
   function handleAddToCart() {
     if (!product || !product.isAvailable) return;
     if (!customer && !isTelegram) {
-      showToast('Sign in to add drinks to your cart');
+      showToast('Sign in to add drinks to your bag');
       navigate(`/auth?redirect=${encodeURIComponent(`/drink/${product.slug}`)}`);
       return;
     }
@@ -225,7 +323,7 @@ export function DrinkDetailPage() {
   if (detailQuery.isLoading) {
     return (
       <div
-        className="h-96 animate-pulse rounded-2xl"
+        className="h-96 animate-pulse rounded-3xl"
         style={{ backgroundColor: 'var(--bg-subtle)' }}
       />
     );
@@ -246,48 +344,52 @@ export function DrinkDetailPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 pb-20 md:pb-6">
       {!isTelegram ? (
         <div>
           <Link
-            to="/"
+            to={editItemId ? '/cart' : '/'}
             className="inline-flex min-h-[36px] items-center gap-1.5 text-[0.9375rem] font-medium hover:underline"
             style={{ color: 'var(--text-secondary)' }}
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>Back to Menu</span>
+            <span>{editItemId ? 'Back to Bag' : 'Back to Menu'}</span>
           </Link>
         </div>
       ) : null}
 
-      <div className="grid grid-cols-1 gap-6 md:grid-cols-12">
+      <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
         {/* Image Column */}
         <div className="md:col-span-5">
           <div className="md:sticky md:top-20">
             <DrinkImage
               src={product.imagePath}
               alt={product.name}
-              className="aspect-[4/5] w-full"
+              className="aspect-square w-full rounded-3xl sm:aspect-[4/4.4]"
             />
           </div>
         </div>
 
         {/* Configuration Column */}
-        <div className="space-y-6 md:col-span-7">
-          <div>
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <h1 className="font-display text-[1.75rem] font-semibold tracking-tight">
-                {product.name}
-              </h1>
-              <span className="tabular-nums text-[1.25rem] font-semibold">
-                {formatUsdCents(product.basePriceCents)}
-              </span>
-            </div>
-            <p className="mt-2 text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
+        <div className="space-y-7 md:col-span-7">
+          <div className="space-y-3">
+            <h1 className="font-display text-[1.625rem] font-extrabold tracking-tight sm:text-[1.875rem]">
+              {product.name}
+            </h1>
+            <p className="text-[0.9375rem] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
               {product.description}
             </p>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <span
+                className="tabular-nums text-[1.375rem] font-extrabold"
+                style={{ color: 'var(--price-accent)' }}
+              >
+                {formatUsdCents(unitTotalCents)}
+              </span>
+              <QuantityStepper value={quantity} onChange={setQuantity} />
+            </div>
             {!product.isAvailable ? (
-              <div className="mt-3">
+              <div className="pt-1">
                 <SoldOutBadge />
               </div>
             ) : null}
@@ -296,13 +398,77 @@ export function DrinkDetailPage() {
           {submitError ? <ErrorBanner message={submitError} /> : null}
 
           {/* Option Groups */}
-          <div className="space-y-5">
+          <div className="space-y-7">
             {visibleGroups.map((group) => {
               const chosenIds = selections.get(group.id) ?? [];
+
+              // Starbucks-style visual cup size selector
+              if (group.code === 'size') {
+                return (
+                  <fieldset key={group.id} className="space-y-3">
+                    <legend className="flex items-baseline gap-2">
+                      <span className="text-[1rem] font-bold tracking-tight">{group.name}</span>
+                      <span
+                        className="text-[0.8125rem] font-normal"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        Choose 1
+                      </span>
+                    </legend>
+
+                    <div className="flex flex-wrap items-start gap-5 pt-1">
+                      {group.values.map((val) => {
+                        const active = chosenIds.includes(val.id);
+                        const disabled = !val.isAvailable;
+                        return (
+                          <button
+                            key={val.id}
+                            type="button"
+                            disabled={disabled}
+                            aria-pressed={active}
+                            onClick={() => handleOptionClick(group, val.id)}
+                            className="group flex min-w-[84px] flex-col items-center gap-2 rounded-2xl px-2 py-2 text-center transition-opacity cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                          >
+                            <CupSizeGraphic code={val.code} active={active} />
+                            <div className="space-y-0.5">
+                              <div
+                                className="text-[0.8125rem] font-semibold leading-tight"
+                                style={{
+                                  color: active ? 'var(--accent-primary)' : 'var(--text-primary)'
+                                }}
+                              >
+                                {val.label}
+                              </div>
+                              {val.priceDeltaCents > 0 ? (
+                                <div
+                                  className="tabular-nums text-[0.75rem] font-medium"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                >
+                                  {formatUsdDelta(val.priceDeltaCents)}
+                                </div>
+                              ) : null}
+                              {disabled ? (
+                                <div
+                                  className="text-[0.6875rem] font-medium"
+                                  style={{ color: 'var(--signal-danger)' }}
+                                >
+                                  Sold out
+                                </div>
+                              ) : null}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </fieldset>
+                );
+              }
+
+              // Clean list rows for all other option groups (Screenshot 5 style)
               return (
-                <fieldset key={group.id} className="space-y-2.5">
-                  <legend className="flex items-center gap-2 text-[0.9375rem] font-semibold">
-                    <span>{group.name}</span>
+                <fieldset key={group.id} className="space-y-1.5">
+                  <legend className="flex items-baseline gap-2 pb-1">
+                    <span className="text-[1rem] font-bold tracking-tight">{group.name}</span>
                     <span
                       className="text-[0.8125rem] font-normal"
                       style={{ color: 'var(--text-secondary)' }}
@@ -310,15 +476,16 @@ export function DrinkDetailPage() {
                       {group.selectionType === 'multi'
                         ? 'Optional · Select any'
                         : group.isRequired
-                          ? 'Required'
+                          ? 'Choose max 1'
                           : 'Optional'}
                     </span>
                   </legend>
 
-                  <div className="flex flex-wrap gap-2.5">
+                  <div className="space-y-0.5">
                     {group.values.map((val) => {
                       const active = chosenIds.includes(val.id);
                       const disabled = !val.isAvailable;
+                      const isMulti = group.selectionType === 'multi';
                       return (
                         <button
                           key={val.id}
@@ -326,23 +493,68 @@ export function DrinkDetailPage() {
                           disabled={disabled}
                           aria-pressed={active}
                           onClick={() => handleOptionClick(group, val.id)}
-                          className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-[0.875rem] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                          style={{
-                            backgroundColor: active ? 'var(--accent-primary)' : 'var(--bg-surface)',
-                            borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
-                            color: active ? 'var(--on-accent)' : 'var(--text-primary)'
-                          }}
+                          className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl px-1 py-2 text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                         >
-                          {group.selectionType === 'multi' && active ? (
-                            <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                          ) : null}
-                          <span>{val.label}</span>
+                          <span className="flex items-center gap-3">
+                            {/* Radio circle or Checkbox */}
+                            <span
+                              className={`flex h-5 w-5 shrink-0 items-center justify-center border-2 transition-colors ${
+                                isMulti ? 'rounded-md' : 'rounded-full'
+                              }`}
+                              style={{
+                                borderColor: active
+                                  ? 'var(--accent-primary)'
+                                  : 'var(--text-secondary)',
+                                backgroundColor:
+                                  active && isMulti ? 'var(--accent-primary)' : 'transparent'
+                              }}
+                              aria-hidden="true"
+                            >
+                              {active ? (
+                                isMulti ? (
+                                  <Check
+                                    className="h-3.5 w-3.5"
+                                    strokeWidth={3}
+                                    style={{ color: 'var(--on-accent)' }}
+                                  />
+                                ) : (
+                                  <span
+                                    className="h-2.5 w-2.5 rounded-full"
+                                    style={{ backgroundColor: 'var(--accent-primary)' }}
+                                  />
+                                )
+                              ) : null}
+                            </span>
+
+                            <span
+                              className="text-[0.9375rem]"
+                              style={{
+                                fontWeight: active ? 600 : 400,
+                                color: 'var(--text-primary)'
+                              }}
+                            >
+                              {val.label}
+                              {disabled ? (
+                                <span
+                                  className="ml-2 text-[0.75rem]"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                >
+                                  (Sold out)
+                                </span>
+                              ) : null}
+                            </span>
+                          </span>
+
                           {val.priceDeltaCents > 0 ? (
-                            <span className="tabular-nums opacity-85">
+                            <span
+                              className="tabular-nums shrink-0 text-[0.875rem] font-medium"
+                              style={{
+                                color: active ? 'var(--accent-primary)' : 'var(--text-secondary)'
+                              }}
+                            >
                               {formatUsdDelta(val.priceDeltaCents)}
                             </span>
                           ) : null}
-                          {disabled ? <span className="text-[0.75rem]">(Sold out)</span> : null}
                         </button>
                       );
                     })}
@@ -354,7 +566,7 @@ export function DrinkDetailPage() {
             {/* Special Instructions */}
             <div className="space-y-2">
               <div className="flex items-center justify-between text-[0.9375rem]">
-                <label htmlFor="barista-note" className="font-semibold">
+                <label htmlFor="barista-note" className="font-bold tracking-tight">
                   Special Instructions
                 </label>
                 <span
@@ -371,57 +583,31 @@ export function DrinkDetailPage() {
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="Optional note for the barista (e.g. extra hot, light foam)…"
-                className="w-full rounded-xl border p-3 text-[0.9375rem]"
+                className="w-full rounded-2xl p-3.5 text-[0.9375rem]"
                 style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-subtle)',
                   color: 'var(--text-primary)'
                 }}
               />
             </div>
           </div>
 
-          {/* Signature Live Barista Cup Ticket */}
-          <div aria-live="polite">
-            <CupTicket
-              subtitle="Live Barista Cup Ticket"
-              compact
-              lines={[
-                {
-                  id: 'preview',
-                  name: product.name,
-                  quantity,
-                  unitTotalCents,
-                  lineTotalCents,
-                  modifiers: modifierLabels,
-                  specialInstructions: note.trim() || null
-                }
-              ]}
-            />
-          </div>
-
-          {/* Action Bar */}
-          <div
-            className="sticky bottom-[calc(3.5rem+var(--safe-bottom))] z-20 -mx-4 border-t px-4 py-3 md:static md:mx-0 md:border-0 md:bg-transparent md:p-0"
-            style={{
-              backgroundColor: 'var(--bg-canvas)',
-              borderColor: 'var(--border-subtle)'
-            }}
-          >
-            <div className="flex items-center gap-3">
-              <QuantityStepper value={quantity} onChange={setQuantity} />
-              <Button
-                className="flex-1"
-                disabled={!product.isAvailable}
-                loading={addMutation.isPending}
-                loadingLabel="Adding…"
-                onClick={handleAddToCart}
-              >
-                {product.isAvailable
-                  ? `Add to Cart · ${formatUsdCents(lineTotalCents)}`
-                  : 'Currently Sold Out'}
-              </Button>
-            </div>
+          {/* Floating Right-Aligned Add to Cart Pill */}
+          <div className="pointer-events-none fixed bottom-[calc(5.25rem+var(--safe-bottom))] right-4 z-20 md:sticky md:bottom-6 md:right-auto md:flex md:justify-end">
+            <Button
+              className="pointer-events-auto rounded-full px-6 py-3 text-[0.9375rem] shadow-lg"
+              style={{ boxShadow: 'var(--shadow-fab)' }}
+              disabled={!product.isAvailable}
+              loading={addMutation.isPending}
+              loadingLabel={editItemId ? 'Updating…' : 'Adding…'}
+              onClick={handleAddToCart}
+            >
+              {product.isAvailable
+                ? editItemId
+                  ? `Update Bag · ${formatUsdCents(lineTotalCents)}`
+                  : `Add to Cart · ${formatUsdCents(lineTotalCents)}`
+                : 'Currently Sold Out'}
+            </Button>
           </div>
         </div>
       </div>

@@ -19,6 +19,7 @@ import { parseBody, parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
 import { loadStoreSettings } from '../catalog/queries.js';
 import { loadOrderDtoById, loadOrdersDtos, loadTelegramRecipient } from '../orders/queries.js';
+import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 
 function mapStaffDto(row: typeof staffUsers.$inferSelect): StaffUserDto {
@@ -39,7 +40,8 @@ export function registerStaffRoutes(
   fastify: FastifyInstance,
   db: AppDb,
   env: AppEnv,
-  telegramNotifier: TelegramNotifier
+  telegramNotifier: TelegramNotifier,
+  realtimeHub?: OrderRealtimeHub
 ): void {
   const { authenticateStaff, requireAdmin } = createAuthMiddleware(db, env);
 
@@ -150,9 +152,23 @@ export function registerStaffRoutes(
         return updated;
       });
 
+      const fullOrder = await loadOrderDtoById(db, orderId, true);
+
+      realtimeHub?.publishOrderEvent({
+        type: 'order.updated',
+        orderId: updatedOrder.id,
+        orderNumber: updatedOrder.orderNumber,
+        customerId: updatedOrder.customerId,
+        status: body.status,
+        updatedAt: updatedOrder.updatedAt.toISOString()
+      });
+
       if (
         updatedOrder.sourcePlatform === 'telegram' &&
-        (body.status === 'ready_for_pickup' || body.status === 'canceled')
+        (body.status === 'preparing' ||
+          body.status === 'ready_for_pickup' ||
+          body.status === 'completed' ||
+          body.status === 'canceled')
       ) {
         const [recipient, store] = await Promise.all([
           loadTelegramRecipient(db, updatedOrder.customerId),
@@ -162,15 +178,31 @@ export function registerStaffRoutes(
           await telegramNotifier.notifyOrderStatus({
             telegramUserId: recipient.telegramUserId,
             allowsWriteToPm: recipient.allowsWriteToPm,
+            orderId: updatedOrder.id,
             orderNumber: updatedOrder.orderNumber,
             status: body.status,
+            pickupName: fullOrder?.pickupName ?? updatedOrder.pickupName,
+            storeName: store.storeName,
             pickupAddress: store.pickupAddress,
+            pickupInstructions: store.pickupInstructions,
+            operatingHoursText: store.operatingHoursText,
+            subtotalCents: fullOrder?.subtotalCents ?? updatedOrder.subtotalCents,
+            totalCents: fullOrder?.totalCents ?? updatedOrder.totalCents,
+            currency: fullOrder?.currency ?? updatedOrder.currency.trim(),
+            createdAt: fullOrder?.createdAt ?? updatedOrder.createdAt.toISOString(),
+            paidAt: fullOrder?.paidAt ?? updatedOrder.paidAt?.toISOString() ?? null,
+            items: fullOrder?.items.map((item) => ({
+              productName: item.productName,
+              quantity: item.quantity,
+              lineTotalCents: item.lineTotalCents,
+              modifiers: item.options.map((o) => o.optionLabel),
+              specialInstructions: item.specialInstructions
+            })),
             cancelReason: updatedOrder.cancelReason
           });
         }
       }
 
-      const fullOrder = await loadOrderDtoById(db, orderId, true);
       return { order: fullOrder };
     }
   );

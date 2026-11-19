@@ -15,7 +15,9 @@ import {
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
-import { loadTelegramRecipient } from '../orders/queries.js';
+import { loadStoreSettings } from '../catalog/queries.js';
+import { loadOrderDtoById, loadTelegramRecipient } from '../orders/queries.js';
+import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 import type { StripeGateway } from './gateway.js';
 
@@ -51,7 +53,8 @@ export function registerPaymentRoutes(
   db: AppDb,
   env: AppEnv,
   stripeGateway: StripeGateway,
-  telegramNotifier: TelegramNotifier
+  telegramNotifier: TelegramNotifier,
+  realtimeHub?: OrderRealtimeHub
 ): void {
   const { authenticateCustomer } = createAuthMiddleware(db, env);
 
@@ -239,6 +242,15 @@ export function registerPaymentRoutes(
         });
       });
 
+      realtimeHub?.publishOrderEvent({
+        type: 'order.updated',
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        customerId: auth.customerId,
+        status: 'canceled',
+        updatedAt: new Date().toISOString()
+      });
+
       return { ok: true };
     }
   );
@@ -282,7 +294,7 @@ export function registerPaymentRoutes(
       }
 
       let postCommitPaidNotification:
-        | { orderNumber: string; customerId: string; sourcePlatform: string }
+        | { orderId: string; orderNumber: string; customerId: string; sourcePlatform: string }
         | null = null;
 
       const outcome = await db.transaction(async (tx) => {
@@ -365,6 +377,7 @@ export function registerPaymentRoutes(
             }
 
             postCommitPaidNotification = {
+              orderId: updatedOrder.id,
               orderNumber: updatedOrder.orderNumber,
               customerId: updatedOrder.customerId,
               sourcePlatform: updatedOrder.sourcePlatform
@@ -397,17 +410,50 @@ export function registerPaymentRoutes(
       });
 
       const paidNotice = postCommitPaidNotification as
-        | { orderNumber: string; customerId: string; sourcePlatform: string }
+        | { orderId: string; orderNumber: string; customerId: string; sourcePlatform: string }
         | null;
 
+      if (paidNotice) {
+        realtimeHub?.publishOrderEvent({
+          type: 'order.updated',
+          orderId: paidNotice.orderId,
+          orderNumber: paidNotice.orderNumber,
+          customerId: paidNotice.customerId,
+          status: 'paid',
+          updatedAt: new Date().toISOString()
+        });
+      }
+
       if (paidNotice && paidNotice.sourcePlatform === 'telegram') {
-        const recipient = await loadTelegramRecipient(db, paidNotice.customerId);
+        const [recipient, fullOrder, store] = await Promise.all([
+          loadTelegramRecipient(db, paidNotice.customerId),
+          loadOrderDtoById(db, paidNotice.orderId, false),
+          loadStoreSettings(db)
+        ]);
         if (recipient) {
           await telegramNotifier.notifyOrderStatus({
             telegramUserId: recipient.telegramUserId,
             allowsWriteToPm: recipient.allowsWriteToPm,
+            orderId: paidNotice.orderId,
             orderNumber: paidNotice.orderNumber,
-            status: 'paid'
+            status: 'paid',
+            pickupName: fullOrder?.pickupName,
+            storeName: store.storeName,
+            pickupAddress: store.pickupAddress,
+            pickupInstructions: store.pickupInstructions,
+            operatingHoursText: store.operatingHoursText,
+            subtotalCents: fullOrder?.subtotalCents,
+            totalCents: fullOrder?.totalCents,
+            currency: fullOrder?.currency,
+            createdAt: fullOrder?.createdAt,
+            paidAt: fullOrder?.paidAt,
+            items: fullOrder?.items.map((item) => ({
+              productName: item.productName,
+              quantity: item.quantity,
+              lineTotalCents: item.lineTotalCents,
+              modifiers: item.options.map((o) => o.optionLabel),
+              specialInstructions: item.specialInstructions
+            }))
           });
         }
       }

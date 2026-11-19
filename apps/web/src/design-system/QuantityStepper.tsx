@@ -17,7 +17,7 @@ export function QuantityStepper({
 }) {
   return (
     <div
-      className="inline-flex items-center rounded-xl border"
+      className="inline-flex items-center rounded-full border"
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-subtle)'
@@ -30,12 +30,12 @@ export function QuantityStepper({
         disabled={disabled || value <= min}
         onClick={() => onChange(Math.max(min, value - 1))}
         aria-label={`Decrease ${label.toLowerCase()}`}
-        className="flex h-11 w-11 items-center justify-center rounded-l-xl cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+        className="flex h-10 w-10 items-center justify-center rounded-l-full cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
       >
         <Minus className="h-4 w-4" aria-hidden="true" />
       </button>
       <span
-        className="tabular-nums min-w-[2.25rem] text-center text-[0.9375rem] font-semibold"
+        className="tabular-nums min-w-[2rem] text-center text-[0.9375rem] font-semibold"
         aria-live="polite"
       >
         {value}
@@ -45,7 +45,7 @@ export function QuantityStepper({
         disabled={disabled || value >= max}
         onClick={() => onChange(Math.min(max, value + 1))}
         aria-label={`Increase ${label.toLowerCase()}`}
-        className="flex h-11 w-11 items-center justify-center rounded-r-xl cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+        className="flex h-10 w-10 items-center justify-center rounded-r-full cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
       >
         <Plus className="h-4 w-4" aria-hidden="true" />
       </button>

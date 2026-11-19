@@ -39,6 +39,9 @@ export function StaffSettingsPage() {
   const [newRole, setNewRole] = useState<StaffRole>('staff');
   const [newPassword, setNewPassword] = useState('');
   const [newStaffError, setNewStaffError] = useState<string | null>(null);
+  const [disableTarget, setDisableTarget] = useState<{ id: string; displayName: string } | null>(
+    null
+  );
 
   useEffect(() => {
     const s = storeQuery.data;
@@ -89,6 +92,7 @@ export function StaffSettingsPage() {
     mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) =>
       api.staffUsers.update(id, { isActive }),
     onSuccess: () => {
+      setDisableTarget(null);
       showToast('Staff account updated');
       void qc.invalidateQueries({ queryKey: ['staff-users'] });
     },
@@ -299,9 +303,13 @@ export function StaffSettingsPage() {
                 <Button
                   size="sm"
                   variant={u.isActive ? 'secondary' : 'primary'}
-                  onClick={() =>
-                    updateStaffMutation.mutate({ id: u.id, isActive: !u.isActive })
-                  }
+                  onClick={() => {
+                    if (u.isActive) {
+                      setDisableTarget({ id: u.id, displayName: u.displayName });
+                    } else {
+                      updateStaffMutation.mutate({ id: u.id, isActive: true });
+                    }
+                  }}
                 >
                   {u.isActive ? 'Disable' : 'Activate'}
                 </Button>
@@ -314,6 +322,34 @@ export function StaffSettingsPage() {
           ))}
         </div>
       </section>
+
+      <ModalDialog
+        open={Boolean(disableTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDisableTarget(null);
+        }}
+        title={disableTarget ? `Disable ${disableTarget.displayName}?` : 'Disable Staff Account'}
+        description="This immediately prevents the staff member from signing in to the staff portal. You can reactivate them anytime."
+      >
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <Button type="button" variant="secondary" onClick={() => setDisableTarget(null)}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            loading={updateStaffMutation.isPending}
+            loadingLabel="Disabling…"
+            onClick={() => {
+              if (disableTarget) {
+                updateStaffMutation.mutate({ id: disableTarget.id, isActive: false });
+              }
+            }}
+          >
+            Confirm Disable
+          </Button>
+        </div>
+      </ModalDialog>
 
       <ModalDialog
         open={newStaffOpen}

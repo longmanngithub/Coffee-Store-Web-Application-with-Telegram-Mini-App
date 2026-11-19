@@ -1,17 +1,80 @@
 import { useQuery } from '@tanstack/react-query';
-import { Coffee, ReceiptText, ShoppingBag, User } from 'lucide-react';
-import { Link, NavLink, Outlet } from 'react-router';
+import { Home, MapPin, ReceiptText, ShoppingBag, User } from 'lucide-react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation } from 'react-router';
 import { BrandMark } from '../design-system/BrandMark.js';
-import { ErrorBanner } from '../design-system/Feedback.js';
 import { Button } from '../design-system/Button.js';
+import { ErrorBanner } from '../design-system/Feedback.js';
 import { StoreOpenBadge } from '../design-system/StatusBadge.js';
 import { useCustomerAuth } from '../features/auth/CustomerAuthContext.js';
 import { api } from '../lib/apiClient.js';
+import { useCustomerOrderStream } from '../lib/useOrderEvents.js';
 import { usePlatform } from '../platform/context.js';
+
+type MobileTabKey = 'home' | 'orders' | 'cart' | 'account';
+
+function getActiveMobileTab(pathname: string): MobileTabKey | null {
+  if (pathname === '/' || pathname.startsWith('/drinks/')) return 'home';
+  if (pathname === '/orders' || pathname.startsWith('/orders/')) return 'orders';
+  if (pathname === '/cart' || pathname.startsWith('/checkout')) return 'cart';
+  if (pathname === '/auth') return 'account';
+  return null;
+}
 
 export function CustomerShell() {
   const { isTelegram } = usePlatform();
   const { customer, authError, refreshCustomer } = useCustomerAuth();
+  const location = useLocation();
+  const isMapRoute = location.pathname === '/map';
+  const activeMobileTab = getActiveMobileTab(location.pathname);
+
+  useCustomerOrderStream(Boolean(customer));
+
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const tabRefs = useRef<Record<MobileTabKey, HTMLAnchorElement | null>>({
+    home: null,
+    orders: null,
+    cart: null,
+    account: null
+  });
+  const [pillRect, setPillRect] = useState<{ left: number; width: number } | null>(null);
+  const [hasAnimatedOnce, setHasAnimatedOnce] = useState(false);
+
+  const measureActivePill = useCallback(() => {
+    const dockEl = dockRef.current;
+    if (!dockEl || !activeMobileTab) {
+      setPillRect(null);
+      return;
+    }
+    const targetEl = tabRefs.current[activeMobileTab];
+    if (!targetEl) {
+      setPillRect(null);
+      return;
+    }
+    const nextLeft = targetEl.offsetLeft;
+    const nextWidth = targetEl.offsetWidth;
+    setPillRect((prev) =>
+      prev && prev.left === nextLeft && prev.width === nextWidth
+        ? prev
+        : { left: nextLeft, width: nextWidth }
+    );
+  }, [activeMobileTab]);
+
+  useLayoutEffect(() => {
+    measureActivePill();
+    if (!hasAnimatedOnce && activeMobileTab) {
+      const raf = window.requestAnimationFrame(() => setHasAnimatedOnce(true));
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [activeMobileTab, hasAnimatedOnce, measureActivePill]);
+
+  useLayoutEffect(() => {
+    const dockEl = dockRef.current;
+    if (!dockEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => measureActivePill());
+    observer.observe(dockEl);
+    return () => observer.disconnect();
+  }, [measureActivePill]);
 
   const storeQuery = useQuery({
     queryKey: ['store'],
@@ -45,23 +108,29 @@ export function CustomerShell() {
         }}
       >
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-          <Link to="/" className="shrink-0 rounded-lg focus-visible:outline-2">
+          <Link to="/" className="shrink-0 rounded-xl focus-visible:outline-2">
             <BrandMark storeName={store?.storeName ?? 'Coffee'} compact />
           </Link>
 
           {/* Desktop Navigation (>=768px) */}
-          <nav aria-label="Main navigation" className="hidden items-center gap-2 md:flex">
+          <nav aria-label="Main navigation" className="hidden items-center gap-1 md:flex">
             <DesktopNavLink to="/" end>
               Menu
             </DesktopNavLink>
             <DesktopNavLink to="/orders">Orders</DesktopNavLink>
+            <DesktopNavLink to="/map">
+              <span className="inline-flex items-center gap-1.5">
+                <MapPin className="h-4 w-4" aria-hidden="true" />
+                <span>Map</span>
+              </span>
+            </DesktopNavLink>
             <DesktopNavLink to="/cart">
               <span className="inline-flex items-center gap-1.5">
                 <ShoppingBag className="h-4 w-4" aria-hidden="true" />
-                <span>Cart</span>
+                <span>Bag</span>
                 {cartCount > 0 ? (
                   <span
-                    className="tabular-nums rounded-full px-2 py-0.5 text-[0.75rem] font-semibold"
+                    className="tabular-nums rounded-full px-2 py-0.5 text-[0.75rem] font-bold"
                     style={{
                       backgroundColor: 'var(--accent-primary)',
                       color: 'var(--on-accent)'
@@ -85,10 +154,16 @@ export function CustomerShell() {
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 pt-5 sm:px-6 md:pb-12">
+      {/* Main Content — edge-to-edge on /map, padded container elsewhere */}
+      <main
+        className={
+          isMapRoute
+            ? 'relative w-full flex-1'
+            : 'mx-auto w-full max-w-6xl flex-1 px-4 pb-32 pt-5 sm:px-6 md:pb-14'
+        }
+      >
         {authError ? (
-          <div className="mb-5">
+          <div className={isMapRoute ? 'p-4' : 'mb-5'}>
             <ErrorBanner
               title="Telegram verification failed"
               message={authError}
@@ -103,21 +178,33 @@ export function CustomerShell() {
         <Outlet />
       </main>
 
-      {/* Desktop Footer (Standalone Web only — never in Telegram Mini App) */}
-      {!isTelegram ? (
+      {/* Desktop Footer (Standalone Web only, hidden on full-screen /map) */}
+      {!isTelegram && !isMapRoute ? (
         <footer
           className="hidden border-t py-6 md:block"
-          style={{ borderColor: 'var(--border-subtle)' }}
+          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
         >
           <div
             className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 text-[0.8125rem]"
             style={{ color: 'var(--text-secondary)' }}
           >
-            <div>
-              {store ? `${store.storeName} · ${store.pickupAddress} · ${store.operatingHoursText}` : 'Coffee'}
+            <div className="flex items-center gap-3">
+              <span>
+                {store
+                  ? `${store.storeName} · ${store.pickupAddress} · ${store.operatingHoursText}`
+                  : 'Coffee'}
+              </span>
+              <Link
+                to="/map"
+                className="inline-flex items-center gap-1 font-semibold underline-offset-4 hover:underline"
+                style={{ color: 'var(--accent-primary)' }}
+              >
+                <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>View Map</span>
+              </Link>
             </div>
             <Link
-              to="/staff/orders"
+              to="/staff/dashboard"
               className="font-medium underline-offset-4 hover:underline"
               style={{ color: 'var(--text-secondary)' }}
             >
@@ -127,31 +214,101 @@ export function CustomerShell() {
         </footer>
       ) : null}
 
-      {/* Mobile & Telegram Compact Bottom Tab Bar (<768px only) */}
+      {/* Mobile & Telegram Concentric Floating Dock with Pop-Out Map Button (<768px) */}
       <nav
         aria-label="Mobile navigation"
-        className="chrome-bar-bottom fixed inset-x-0 bottom-0 z-30 border-t md:hidden"
+        className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-4 pt-5 md:hidden"
         style={{
-          borderColor: 'var(--border-subtle)',
-          paddingBottom: 'var(--safe-bottom)'
+          paddingBottom: 'calc(0.625rem + var(--safe-bottom))'
         }}
       >
-        <div className={`grid ${isTelegram ? 'grid-cols-3' : 'grid-cols-4'} h-14`}>
-          <MobileTabLink to="/" end icon={Coffee} label="Menu" />
+        <div
+          ref={dockRef}
+          className="chrome-bar-bottom pointer-events-auto relative mx-auto grid h-14 w-full max-w-[344px] grid-cols-[1fr_1fr_72px_1fr_1fr] items-center gap-1 rounded-full border p-1.5"
+          style={{
+            borderColor: 'var(--border-subtle)',
+            boxShadow: '0 10px 30px rgba(0, 0, 0, 0.18), 0 1px 2px rgba(0, 0, 0, 0.08)'
+          }}
+        >
+          {/* Concentric Sliding Active Indicator */}
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute top-1.5 bottom-1.5 left-0 rounded-full motion-reduce:transition-none ${
+              hasAnimatedOnce
+                ? 'transition-[transform,width,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]'
+                : 'transition-opacity duration-200'
+            }`}
+            style={{
+              width: pillRect ? `${pillRect.width}px` : 0,
+              transform: pillRect
+                ? `translate3d(${pillRect.left}px, 0, 0) scale(1)`
+                : 'translate3d(0, 0, 0) scale(0.88)',
+              opacity: pillRect ? 1 : 0,
+              backgroundColor: 'var(--accent-tint)'
+            }}
+          />
+
+          <MobileTabLink
+            to="/"
+            end
+            icon={Home}
+            label="Home"
+            active={activeMobileTab === 'home'}
+            linkRef={(el) => {
+              tabRefs.current.home = el;
+            }}
+          />
+          <MobileTabLink
+            to="/orders"
+            icon={ReceiptText}
+            label="Orders"
+            active={activeMobileTab === 'orders'}
+            linkRef={(el) => {
+              tabRefs.current.orders = el;
+            }}
+          />
+
+          {/* Pop-Out Circular Center Map Button (absolutely positioned so it never shifts sibling tabs) */}
+          <div className="relative flex h-11 items-center justify-center">
+            <NavLink
+              to="/map"
+              aria-label="View Store Map"
+              title="Store Map"
+              className="absolute -top-4 flex h-[54px] w-[54px] items-center justify-center rounded-full border-2 transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-95 motion-reduce:transition-none"
+              style={({ isActive }) => ({
+                backgroundColor: 'var(--accent-primary)',
+                color: 'var(--on-accent)',
+                borderColor: 'var(--bg-surface)',
+                transform: isActive ? 'scale(1.06)' : 'scale(1)',
+                boxShadow: isActive
+                  ? '0 0 0 2px var(--accent-primary), var(--shadow-fab)'
+                  : 'inset 0 1px 0 rgba(255, 255, 255, 0.25), var(--shadow-fab)'
+              })}
+            >
+              <MapPin className="h-6 w-6" strokeWidth={2.25} aria-hidden="true" />
+              <span className="sr-only">Map</span>
+            </NavLink>
+          </div>
+
           <MobileTabLink
             to="/cart"
             icon={ShoppingBag}
-            label="Cart"
+            label="Bag"
+            active={activeMobileTab === 'cart'}
             badge={cartCount > 0 ? cartCount : undefined}
+            linkRef={(el) => {
+              tabRefs.current.cart = el;
+            }}
           />
-          <MobileTabLink to="/orders" icon={ReceiptText} label="Orders" />
-          {!isTelegram ? (
-            <MobileTabLink
-              to="/auth"
-              icon={User}
-              label={customer ? 'Account' : 'Sign In'}
-            />
-          ) : null}
+          <MobileTabLink
+            to="/auth"
+            icon={User}
+            label={isTelegram || customer ? 'Account' : 'Sign In'}
+            active={activeMobileTab === 'account'}
+            linkRef={(el) => {
+              tabRefs.current.account = el;
+            }}
+          />
         </div>
       </nav>
     </div>
@@ -171,10 +328,10 @@ function DesktopNavLink({
     <NavLink
       to={to}
       end={end}
-      className="inline-flex min-h-[38px] items-center rounded-xl px-3.5 py-1.5 text-[0.9375rem] font-medium transition-colors"
+      className="inline-flex min-h-[38px] items-center rounded-full px-4 py-1.5 text-[0.875rem] font-semibold transition-colors"
       style={({ isActive }) => ({
-        backgroundColor: isActive ? 'var(--bg-subtle)' : 'transparent',
-        color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)'
+        backgroundColor: isActive ? 'var(--accent-tint)' : 'transparent',
+        color: isActive ? 'var(--accent-primary)' : 'var(--text-secondary)'
       })}
     >
       {children}
@@ -187,42 +344,48 @@ function MobileTabLink({
   end,
   icon: Icon,
   label,
-  badge
+  active,
+  badge,
+  linkRef
 }: {
   to: string;
   end?: boolean;
-  icon: typeof Coffee;
+  icon: typeof Home;
   label: string;
+  active: boolean;
   badge?: number;
+  linkRef: (el: HTMLAnchorElement | null) => void;
 }) {
   return (
     <NavLink
+      ref={linkRef}
       to={to}
       end={end}
-      className="relative flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[0.75rem] font-medium"
-      style={({ isActive }) => ({
-        color: isActive ? 'var(--accent-primary)' : 'var(--text-secondary)'
-      })}
+      aria-label={label}
+      title={label}
+      className="relative z-10 flex h-11 w-full items-center justify-center rounded-full transition-colors duration-200 active:scale-95"
+      style={{
+        color: active ? 'var(--accent-primary)' : 'var(--text-secondary)'
+      }}
     >
-      {({ isActive }) => (
-        <>
-          <span className="relative">
-            <Icon className="h-5 w-5" strokeWidth={isActive ? 2.2 : 1.75} aria-hidden="true" />
-            {badge !== undefined ? (
-              <span
-                className="tabular-nums absolute -right-3 -top-1.5 min-w-[18px] rounded-full px-1 text-center text-[0.6875rem] font-semibold leading-[18px]"
-                style={{
-                  backgroundColor: 'var(--accent-primary)',
-                  color: 'var(--on-accent)'
-                }}
-              >
-                {badge}
-              </span>
-            ) : null}
+      <span
+        className="relative flex items-center justify-center transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
+        style={{ transform: active ? 'scale(1.08)' : 'scale(1)' }}
+      >
+        <Icon className="h-5 w-5" strokeWidth={active ? 2.25 : 1.85} aria-hidden="true" />
+        {badge !== undefined ? (
+          <span
+            className="tabular-nums absolute -right-2.5 -top-2 min-w-[17px] rounded-full px-1 text-center text-[0.625rem] font-bold leading-[17px]"
+            style={{
+              backgroundColor: 'var(--accent-primary)',
+              color: 'var(--on-accent)'
+            }}
+          >
+            {badge}
           </span>
-          <span>{label}</span>
-        </>
-      )}
+        ) : null}
+      </span>
+      <span className="sr-only">{label}</span>
     </NavLink>
   );
 }

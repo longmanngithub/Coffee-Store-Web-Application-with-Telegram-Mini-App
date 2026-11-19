@@ -7,6 +7,7 @@ import { formatUsdCents, type OrderDto, type PaymentIntentResponseDto } from '@c
 import { Button } from '../../design-system/Button.js';
 import { CupTicket } from '../../design-system/CupTicket.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
+import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { SandboxNotice } from '../../design-system/SandboxNotice.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
@@ -31,7 +32,20 @@ function StripePaymentForm({
   const elements = useElements();
   const { adapter } = usePlatform();
   const [submitting, setSubmitting] = useState(false);
+  const [elementReady, setElementReady] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
+
+  const paymentElementOptions = useMemo(
+    () => ({
+      layout: {
+        type: 'accordion' as const,
+        defaultCollapsed: false,
+        radios: true,
+        spacedAccordionItems: true
+      }
+    }),
+    []
+  );
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -85,26 +99,39 @@ function StripePaymentForm({
       ) : null}
 
       <div
-        className="rounded-2xl border p-4"
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-subtle)'
-        }}
+        className="surface-card relative z-10 isolate rounded-3xl p-4 sm:p-5"
       >
-        <PaymentElement />
+        {!elementReady ? (
+          <div
+            className="mb-3 flex items-center gap-2 text-[0.875rem]"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            <span>Loading payment methods…</span>
+          </div>
+        ) : null}
+        <PaymentElement
+          options={paymentElementOptions}
+          onReady={() => setElementReady(true)}
+          onLoadError={(e) =>
+            setPaymentError(
+              e.error?.message ?? 'Unable to load Stripe payment options. Please retry.'
+            )
+          }
+        />
       </div>
 
       <div className="flex flex-col gap-2.5 sm:flex-row">
         <Button
           type="submit"
-          className="flex-1"
-          disabled={!stripe || !elements}
+          className="flex-1 rounded-full"
+          disabled={!stripe || !elements || !elementReady}
           loading={submitting}
           loadingLabel="Processing Sandbox Payment…"
         >
           Pay {formatUsdCents(order.totalCents)} (Sandbox)
         </Button>
-        <Button type="button" variant="secondary" onClick={onCancelUnpaid}>
+        <Button type="button" variant="secondary" className="rounded-full" onClick={onCancelUnpaid}>
           Cancel Unpaid Order
         </Button>
       </div>
@@ -147,6 +174,7 @@ export function CheckoutPage() {
   const [awaitingWebhook, setAwaitingWebhook] = useState(false);
   const [webhookSlow, setWebhookSlow] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
 
   useEffect(() => {
     if (customer?.displayName && !pickupName) {
@@ -164,6 +192,14 @@ export function CheckoutPage() {
   }, [existingOrderQuery.data, navigate]);
 
   const { validation: stripeKeyStatus, stripePromise } = useMemo(() => getStripePromise(), []);
+
+  const elementsOptions = useMemo(() => {
+    if (!paymentSession?.clientSecret) return null;
+    return {
+      clientSecret: paymentSession.clientSecret,
+      appearance: getStripeAppearance(colorScheme)
+    };
+  }, [paymentSession?.clientSecret, colorScheme]);
 
   const createPaymentIntentMutation = useMutation({
     mutationFn: (orderId: string) => api.orders.createPaymentIntent(orderId),
@@ -195,6 +231,7 @@ export function CheckoutPage() {
   const cancelOrderMutation = useMutation({
     mutationFn: (orderId: string) => api.orders.cancelUnpaid(orderId),
     onSuccess: () => {
+      setConfirmCancelOpen(false);
       showToast('Unpaid order canceled');
       void qc.invalidateQueries({ queryKey: ['orders'] });
       navigate('/cart');
@@ -237,7 +274,7 @@ export function CheckoutPage() {
           await qc.invalidateQueries({ queryKey: ['cart'] });
           await qc.invalidateQueries({ queryKey: ['orders'] });
           qc.setQueryData(['order', activeOrder.id], res.order);
-          navigate(`/orders/${activeOrder.id}`, { replace: true });
+          navigate(`/orders/${activeOrder.id}?placed=1`, { replace: true });
         }
       } catch {
         // Keep polling gracefully on transient network hiccup.
@@ -345,18 +382,30 @@ export function CheckoutPage() {
       {/* Pickup Counter Summary */}
       {store ? (
         <section className="surface-card rounded-2xl p-4 space-y-2">
-          <div className="flex items-start gap-2.5">
-            <MapPin
-              className="mt-0.5 h-4 w-4 shrink-0"
-              style={{ color: 'var(--accent-primary)' }}
-              aria-hidden="true"
-            />
-            <div>
-              <div className="font-semibold">{store.pickupAddress}</div>
-              <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-                {store.pickupInstructions}
-              </p>
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <MapPin
+                className="mt-0.5 h-4 w-4 shrink-0"
+                style={{ color: 'var(--accent-primary)' }}
+                aria-hidden="true"
+              />
+              <div>
+                <div className="font-semibold">{store.pickupAddress}</div>
+                <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
+                  {store.pickupInstructions}
+                </p>
+              </div>
             </div>
+            <Link
+              to="/map"
+              className="shrink-0 rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90"
+              style={{
+                backgroundColor: 'var(--accent-tint)',
+                color: 'var(--accent-primary)'
+              }}
+            >
+              View Map
+            </Link>
           </div>
         </section>
       ) : null}
@@ -444,24 +493,22 @@ export function CheckoutPage() {
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() => cancelOrderMutation.mutate(activeOrder.id)}
+                  onClick={() => setConfirmCancelOpen(true)}
                 >
                   Cancel Unpaid Order
                 </Button>
               }
             />
-          ) : paymentSession && stripePromise ? (
+          ) : paymentSession && stripePromise && elementsOptions ? (
             <Elements
+              key={paymentSession.clientSecret}
               stripe={stripePromise}
-              options={{
-                clientSecret: paymentSession.clientSecret,
-                appearance: getStripeAppearance(colorScheme)
-              }}
+              options={elementsOptions}
             >
               <StripePaymentForm
                 order={activeOrder}
                 onSuccessSubmitted={() => setAwaitingWebhook(true)}
-                onCancelUnpaid={() => cancelOrderMutation.mutate(activeOrder.id)}
+                onCancelUnpaid={() => setConfirmCancelOpen(true)}
                 onRequestFreshIntent={() => createPaymentIntentMutation.mutate(activeOrder.id)}
                 retryingIntent={createPaymentIntentMutation.isPending}
               />
@@ -474,6 +521,31 @@ export function CheckoutPage() {
           )}
         </div>
       ) : null}
+
+      {/* Confirm Cancel Unpaid Order Modal */}
+      <ModalDialog
+        open={confirmCancelOpen && Boolean(activeOrder)}
+        onOpenChange={setConfirmCancelOpen}
+        title={activeOrder ? `Cancel Order ${activeOrder.orderNumber}?` : 'Cancel Unpaid Order'}
+        description="This cancels the unpaid checkout session and returns you to your bag."
+      >
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <Button type="button" variant="secondary" onClick={() => setConfirmCancelOpen(false)}>
+            Keep Order
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            loading={cancelOrderMutation.isPending}
+            loadingLabel="Canceling…"
+            onClick={() => {
+              if (activeOrder) cancelOrderMutation.mutate(activeOrder.id);
+            }}
+          >
+            Confirm Cancel
+          </Button>
+        </div>
+      </ModalDialog>
     </div>
   );
 }

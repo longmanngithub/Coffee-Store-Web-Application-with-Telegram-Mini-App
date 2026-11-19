@@ -13,6 +13,8 @@ import { registerCatalogRoutes } from './modules/catalog/routes.js';
 import { registerOrderRoutes } from './modules/orders/routes.js';
 import { RealStripeGateway, type StripeGateway } from './modules/payments/gateway.js';
 import { registerPaymentRoutes } from './modules/payments/routes.js';
+import { OrderRealtimeHub } from './modules/realtime/hub.js';
+import { registerRealtimeRoutes } from './modules/realtime/routes.js';
 import { registerStaffRoutes } from './modules/staff/routes.js';
 import { registerStoreRoutes } from './modules/store/routes.js';
 import { DefaultTelegramNotifier, type TelegramNotifier } from './modules/telegram/notifier.js';
@@ -110,8 +112,11 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   const stripeGateway = options.stripeGateway ?? new RealStripeGateway(env.STRIPE_SECRET_KEY);
+  const telegramAppBaseUrl =
+    env.FRONTEND_ORIGINS.find((origin) => origin.startsWith('https://')) ?? env.FRONTEND_ORIGINS[0];
   const telegramNotifier =
-    options.telegramNotifier ?? new DefaultTelegramNotifier(env.TELEGRAM_BOT_TOKEN, fastify.log);
+    options.telegramNotifier ??
+    new DefaultTelegramNotifier(env.TELEGRAM_BOT_TOKEN, fastify.log, telegramAppBaseUrl);
 
   fastify.get('/api/health', async () => {
     await db.execute(sql`SELECT 1`);
@@ -122,13 +127,16 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     };
   });
 
+  const realtimeHub = new OrderRealtimeHub();
+
   registerAuthRoutes(fastify, db, env);
   registerStoreRoutes(fastify, db, env);
   registerCatalogRoutes(fastify, db, env);
   registerCartRoutes(fastify, db, env);
-  registerOrderRoutes(fastify, db, env);
-  registerPaymentRoutes(fastify, db, env, stripeGateway, telegramNotifier);
-  registerStaffRoutes(fastify, db, env, telegramNotifier);
+  registerOrderRoutes(fastify, db, env, realtimeHub);
+  registerPaymentRoutes(fastify, db, env, stripeGateway, telegramNotifier, realtimeHub);
+  registerStaffRoutes(fastify, db, env, telegramNotifier, realtimeHub);
+  registerRealtimeRoutes(fastify, db, env, realtimeHub);
 
   return fastify;
 }

@@ -18,14 +18,14 @@ export function DrinkImage({
   if (src && !failed) {
     return (
       <div
-        className={`relative overflow-hidden rounded-xl ${className}`}
-        style={{ backgroundColor: 'var(--bg-subtle)' }}
+        className={`relative overflow-hidden rounded-2xl ${className}`}
+        style={{ backgroundColor: 'var(--bg-product-tile)' }}
       >
         <img
           src={src}
           alt={alt}
           loading="lazy"
-          className="h-full w-full object-cover"
+          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
           onError={() => setFailed(true)}
         />
       </div>

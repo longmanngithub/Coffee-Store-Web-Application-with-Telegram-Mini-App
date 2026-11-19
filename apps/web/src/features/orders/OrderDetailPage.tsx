@@ -1,23 +1,16 @@
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Bell, Check, MapPin } from 'lucide-react';
 import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import type { OrderStatus } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
-import { CupTicket } from '../../design-system/CupTicket.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
+import { ReceiptPrinter } from '../../design-system/ReceiptPrinter.js';
 import { OrderStatusBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api } from '../../lib/apiClient.js';
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
-
-const ACTIVE_POLL_STATUSES = new Set<OrderStatus>([
-  'pending_payment',
-  'paid',
-  'preparing',
-  'ready_for_pickup'
-]);
 
 const PICKUP_STEPS: Array<{ key: OrderStatus; label: string }> = [
   { key: 'paid', label: 'Confirmed' },
@@ -28,11 +21,14 @@ const PICKUP_STEPS: Array<{ key: OrderStatus; label: string }> = [
 
 export function OrderDetailPage() {
   const { orderId = '' } = useParams();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { adapter, isTelegram } = usePlatform();
   const { customer, markWriteAccessGranted } = useCustomerAuth();
   const { showToast } = useToast();
   const [enablingAlerts, setEnablingAlerts] = useState(false);
+
+  const justPlaced = searchParams.get('placed') === '1';
 
   usePlatformBackButton(true, () => navigate('/orders'));
 
@@ -44,11 +40,7 @@ export function OrderDetailPage() {
   const orderQuery = useQuery({
     queryKey: ['order', orderId],
     queryFn: async () => (await api.orders.get(orderId)).order,
-    enabled: Boolean(orderId && customer),
-    refetchInterval: (query) => {
-      const st = query.state.data?.status;
-      return st && ACTIVE_POLL_STATUSES.has(st) ? 5000 : false;
-    }
+    enabled: Boolean(orderId && customer)
   });
 
   async function handleEnableTelegramAlerts() {
@@ -99,7 +91,7 @@ export function OrderDetailPage() {
       {!isTelegram ? (
         <Link
           to="/orders"
-          className="inline-flex min-h-[36px] items-center gap-1.5 text-[0.9375rem] font-medium hover:underline"
+          className="no-print inline-flex min-h-[36px] items-center gap-1.5 text-[0.9375rem] font-medium hover:underline"
           style={{ color: 'var(--text-secondary)' }}
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -107,7 +99,7 @@ export function OrderDetailPage() {
         </Link>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="no-print flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-[1.75rem] font-semibold tracking-tight">
             Order <span className="font-mono-ticket">{order.orderNumber}</span>
@@ -121,12 +113,14 @@ export function OrderDetailPage() {
 
       {/* Pickup Progress Timeline */}
       {order.status === 'canceled' ? (
-        <ErrorBanner
-          title="Order Canceled"
-          message={order.cancelReason ?? 'This order was canceled.'}
-        />
+        <div className="no-print">
+          <ErrorBanner
+            title="Order Canceled"
+            message={order.cancelReason ?? 'This order was canceled.'}
+          />
+        </div>
       ) : order.status === 'pending_payment' ? (
-        <div className="surface-card space-y-3 rounded-2xl p-4">
+        <div className="no-print surface-card space-y-3 rounded-2xl p-4">
           <div className="font-semibold">Awaiting Stripe Sandbox Payment</div>
           <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
             Complete simulated checkout so our baristas receive your cup ticket.
@@ -136,7 +130,10 @@ export function OrderDetailPage() {
           </Button>
         </div>
       ) : (
-        <section className="surface-card rounded-2xl p-4" aria-label="Pickup status progress">
+        <section
+          className="no-print surface-card rounded-2xl p-4"
+          aria-label="Pickup status progress"
+        >
           <ol className="grid grid-cols-4 gap-2">
             {PICKUP_STEPS.map((step, idx) => {
               const reached = currentStepIdx >= idx;
@@ -168,7 +165,7 @@ export function OrderDetailPage() {
       {/* Optional Telegram Ready-for-Pickup DM Permission */}
       {showTelegramAlertPrompt ? (
         <div
-          className="surface-card flex flex-col gap-3 rounded-2xl p-4 sm:flex-row sm:items-center sm:justify-between"
+          className="no-print surface-card flex flex-col gap-3 rounded-2xl p-4 sm:flex-row sm:items-center sm:justify-between"
         >
           <div className="flex items-start gap-2.5">
             <Bell
@@ -198,37 +195,40 @@ export function OrderDetailPage() {
 
       {/* Pickup Counter Info */}
       {store ? (
-        <section className="surface-card rounded-2xl p-4">
-          <div className="flex items-start gap-2.5">
-            <MapPin
-              className="mt-0.5 h-4 w-4 shrink-0"
-              style={{ color: 'var(--accent-primary)' }}
-              aria-hidden="true"
-            />
-            <div>
-              <div className="font-semibold">{store.pickupAddress}</div>
-              <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-                {store.pickupInstructions}
-              </p>
+        <section className="no-print surface-card rounded-2xl p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <MapPin
+                className="mt-0.5 h-4 w-4 shrink-0"
+                style={{ color: 'var(--accent-primary)' }}
+                aria-hidden="true"
+              />
+              <div>
+                <div className="font-semibold">{store.pickupAddress}</div>
+                <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
+                  {store.pickupInstructions}
+                </p>
+              </div>
             </div>
+            <Link
+              to="/map"
+              className="shrink-0 rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90"
+              style={{
+                backgroundColor: 'var(--accent-tint)',
+                color: 'var(--accent-primary)'
+              }}
+            >
+              View Map
+            </Link>
           </div>
         </section>
       ) : null}
 
-      {/* Barista Cup Ticket Receipt */}
-      <CupTicket
-        orderNumber={order.orderNumber}
-        subtitle="Itemized Cup Ticket"
-        totalCents={order.totalCents}
-        lines={order.items.map((item) => ({
-          id: item.id,
-          name: item.productName,
-          quantity: item.quantity,
-          unitTotalCents: item.unitTotalCents,
-          lineTotalCents: item.lineTotalCents,
-          modifiers: item.options.map((o) => o.optionLabel),
-          specialInstructions: item.specialInstructions
-        }))}
+      {/* Thermal Receipt & Printing Animation */}
+      <ReceiptPrinter
+        order={order}
+        store={store}
+        autoAnimate={justPlaced || order.status === 'paid'}
       />
     </div>
   );

@@ -17,9 +17,15 @@ import { validateAndPriceDrinkSelection } from '../../lib/pricing.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
 import { loadProductDetailBySlugOrId, loadStoreSettings } from '../catalog/queries.js';
+import type { OrderRealtimeHub } from '../realtime/hub.js';
 import { loadOrderDtoById, loadOrdersDtos } from './queries.js';
 
-export function registerOrderRoutes(fastify: FastifyInstance, db: AppDb, env: AppEnv): void {
+export function registerOrderRoutes(
+  fastify: FastifyInstance,
+  db: AppDb,
+  env: AppEnv,
+  realtimeHub?: OrderRealtimeHub
+): void {
   const { authenticateCustomer } = createAuthMiddleware(db, env);
 
   fastify.post('/api/orders', async (request, reply) => {
@@ -161,6 +167,17 @@ export function registerOrderRoutes(fastify: FastifyInstance, db: AppDb, env: Ap
 
       return loadOrderDtoById(tx, insertedOrder.id, true);
     });
+
+    if (createdOrder) {
+      realtimeHub?.publishOrderEvent({
+        type: 'order.created',
+        orderId: createdOrder.id,
+        orderNumber: createdOrder.orderNumber,
+        customerId: createdOrder.customerId,
+        status: createdOrder.status,
+        updatedAt: createdOrder.updatedAt
+      });
+    }
 
     return reply.status(201).send({ order: createdOrder });
   });

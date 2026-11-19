@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
 import { AuthPage } from './features/auth/AuthPage.js';
 import { CartPage } from './features/cart/CartPage.js';
+import { StoreMapPage } from './features/map/StoreMapPage.js';
 import { DrinkDetailPage } from './features/menu/DrinkDetailPage.js';
 import { MenuPage } from './features/menu/MenuPage.js';
 import { OrderDetailPage } from './features/orders/OrderDetailPage.js';
@@ -42,6 +43,7 @@ export function AppRoutes() {
         />
         <Route path="orders" element={<OrdersPage />} />
         <Route path="orders/:orderId" element={<OrderDetailPage />} />
+        <Route path="map" element={<StoreMapPage />} />
         <Route path="auth" element={<AuthPage />} />
       </Route>
 

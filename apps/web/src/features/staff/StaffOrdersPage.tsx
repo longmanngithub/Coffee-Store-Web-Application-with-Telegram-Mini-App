@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronUp, LayoutGrid, List, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
-import type { OrderDto, OrderStatus } from '@coffee/shared';
+import { formatUsdCents, type OrderDto, type OrderStatus } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { CupTicket } from '../../design-system/CupTicket.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
@@ -54,6 +54,8 @@ export function StaffOrdersPage() {
   const { showToast } = useToast();
 
   const [viewMode, setViewMode] = useState<'active' | 'history'>('active');
+  const [historyLayout, setHistoryLayout] = useState<'list' | 'cards'>('list');
+  const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [mobileColumn, setMobileColumn] = useState<ActiveColumn>('paid');
   const [cancelTarget, setCancelTarget] = useState<OrderDto | null>(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -62,8 +64,7 @@ export function StaffOrdersPage() {
 
   const ordersQuery = useQuery({
     queryKey: ['staff-orders', viewMode],
-    queryFn: async () => (await api.staffOrders.list(statusFilter)).orders,
-    refetchInterval: viewMode === 'active' ? 5000 : false
+    queryFn: async () => (await api.staffOrders.list(statusFilter)).orders
   });
 
   const transitionMutation = useMutation({
@@ -106,7 +107,7 @@ export function StaffOrdersPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <div
-            className="inline-flex rounded-xl p-1"
+            className="inline-flex rounded-full p-1"
             style={{ backgroundColor: 'var(--bg-subtle)' }}
             role="tablist"
           >
@@ -115,7 +116,7 @@ export function StaffOrdersPage() {
               role="tab"
               aria-selected={viewMode === 'active'}
               onClick={() => setViewMode('active')}
-              className="min-h-[36px] rounded-lg px-3 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[36px] rounded-full px-3.5 text-[0.875rem] font-semibold cursor-pointer"
               style={{
                 backgroundColor: viewMode === 'active' ? 'var(--bg-surface)' : 'transparent'
               }}
@@ -127,7 +128,7 @@ export function StaffOrdersPage() {
               role="tab"
               aria-selected={viewMode === 'history'}
               onClick={() => setViewMode('history')}
-              className="min-h-[36px] rounded-lg px-3 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[36px] rounded-full px-3.5 text-[0.875rem] font-semibold cursor-pointer"
               style={{
                 backgroundColor: viewMode === 'history' ? 'var(--bg-surface)' : 'transparent'
               }}
@@ -135,6 +136,42 @@ export function StaffOrdersPage() {
               Past Orders
             </button>
           </div>
+
+          {viewMode === 'history' ? (
+            <div
+              className="inline-flex rounded-full p-1"
+              style={{ backgroundColor: 'var(--bg-subtle)' }}
+              role="group"
+              aria-label="Past orders layout"
+            >
+              <button
+                type="button"
+                aria-pressed={historyLayout === 'list'}
+                onClick={() => setHistoryLayout('list')}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-[0.8125rem] font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: historyLayout === 'list' ? 'var(--bg-surface)' : 'transparent',
+                  color: historyLayout === 'list' ? 'var(--text-primary)' : 'var(--text-secondary)'
+                }}
+              >
+                <List className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>List</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={historyLayout === 'cards'}
+                onClick={() => setHistoryLayout('cards')}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-[0.8125rem] font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: historyLayout === 'cards' ? 'var(--bg-surface)' : 'transparent',
+                  color: historyLayout === 'cards' ? 'var(--text-primary)' : 'var(--text-secondary)'
+                }}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Cards</span>
+              </button>
+            </div>
+          ) : null}
 
           <Button
             size="sm"
@@ -284,36 +321,267 @@ export function StaffOrdersPage() {
           title="No completed or canceled orders yet"
           message="Orders move here once picked up or canceled."
         />
-      ) : (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          {orders.map((order) => (
-            <div key={order.id} className="surface-card space-y-3 rounded-2xl p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-                  {order.pickupName} · {new Date(order.createdAt).toLocaleString()}
-                </span>
-                <OrderStatusBadge status={order.status} />
+      ) : historyLayout === 'list' ? (
+        <div
+          className="surface-card divide-y overflow-hidden rounded-3xl"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          {/* Desktop Table Header */}
+          <div
+            className="hidden grid-cols-12 items-center gap-3 px-5 py-3 text-[0.75rem] font-semibold uppercase tracking-wider md:grid"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              color: 'var(--text-secondary)'
+            }}
+          >
+            <div className="col-span-2">Order</div>
+            <div className="col-span-2">Customer</div>
+            <div className="col-span-3">Items</div>
+            <div className="col-span-2">Date</div>
+            <div className="col-span-2">Status</div>
+            <div className="col-span-1 text-right">Total</div>
+          </div>
+
+          {orders.map((order) => {
+            const expanded = expandedOrderId === order.id;
+            const totalCups = order.items.reduce((sum, item) => sum + item.quantity, 0);
+            const itemsPreview = order.items
+              .map((item) => `${item.quantity}× ${item.productName}`)
+              .join(', ');
+            const dateStr = new Date(order.createdAt).toLocaleString(undefined, {
+              month: 'short',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit'
+            });
+
+            return (
+              <div key={order.id} style={{ borderColor: 'var(--border-subtle)' }}>
+                <button
+                  type="button"
+                  onClick={() => setExpandedOrderId(expanded ? null : order.id)}
+                  aria-expanded={expanded}
+                  className="grid w-full grid-cols-1 items-center gap-2 px-4 py-3.5 text-left transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.02] cursor-pointer md:grid-cols-12 md:gap-3 md:px-5"
+                >
+                  <div className="flex items-center justify-between md:col-span-2">
+                    <span className="font-mono-ticket text-[0.9375rem] font-bold">
+                      {order.orderNumber}
+                    </span>
+                    <div className="md:hidden">
+                      <OrderStatusBadge status={order.status} />
+                    </div>
+                  </div>
+
+                  <div className="truncate text-[0.875rem] font-medium md:col-span-2">
+                    {order.pickupName}
+                    <span
+                      className="ml-1.5 text-[0.75rem]"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      ({order.sourcePlatform === 'telegram' ? 'TG' : 'Web'})
+                    </span>
+                  </div>
+
+                  <div
+                    className="truncate text-[0.8125rem] md:col-span-3"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {totalCups} {totalCups === 1 ? 'cup' : 'cups'} · {itemsPreview}
+                  </div>
+
+                  <div
+                    className="text-[0.8125rem] md:col-span-2"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {dateStr}
+                  </div>
+
+                  <div className="hidden md:col-span-2 md:block">
+                    <OrderStatusBadge status={order.status} />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1.5 md:col-span-1 md:justify-end">
+                    <span
+                      className="tabular-nums text-[0.9375rem] font-bold"
+                      style={{ color: 'var(--price-accent)' }}
+                    >
+                      {formatUsdCents(order.totalCents)}
+                    </span>
+                    {expanded ? (
+                      <ChevronUp
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: 'var(--text-secondary)' }}
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <ChevronDown
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: 'var(--text-secondary)' }}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </div>
+                </button>
+
+                {expanded ? (
+                  <div
+                    className="space-y-2.5 px-4 pb-4 pt-1 md:px-5"
+                    style={{ backgroundColor: 'var(--bg-canvas)' }}
+                  >
+                    <div className="space-y-1.5 pt-2">
+                      {order.items.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex flex-wrap items-baseline justify-between gap-2 text-[0.875rem]"
+                        >
+                          <div>
+                            <span className="font-semibold">
+                              {item.quantity}× {item.productName}
+                            </span>
+                            {item.options.length > 0 ? (
+                              <span
+                                className="ml-2 text-[0.8125rem]"
+                                style={{ color: 'var(--text-secondary)' }}
+                              >
+                                {item.options.map((o) => o.optionLabel).join(' · ')}
+                              </span>
+                            ) : null}
+                            {item.specialInstructions ? (
+                              <span
+                                className="ml-2 rounded px-1.5 py-0.5 text-[0.75rem]"
+                                style={{ backgroundColor: 'var(--bg-subtle)' }}
+                              >
+                                Note: {item.specialInstructions}
+                              </span>
+                            ) : null}
+                          </div>
+                          <span className="tabular-nums text-[0.8125rem] font-medium">
+                            {formatUsdCents(item.lineTotalCents)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    {order.cancelReason ? (
+                      <p className="text-[0.8125rem] font-medium" style={{ color: 'var(--signal-danger)' }}>
+                        Canceled reason: {order.cancelReason}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
-              <CupTicket
-                orderNumber={order.orderNumber}
-                totalCents={order.totalCents}
-                compact
-                lines={order.items.map((item) => ({
-                  id: item.id,
-                  name: item.productName,
-                  quantity: item.quantity,
-                  unitTotalCents: item.unitTotalCents,
-                  modifiers: item.options.map((o) => o.optionLabel),
-                  specialInstructions: item.specialInstructions
-                }))}
-              />
-              {order.cancelReason ? (
-                <p className="text-[0.8125rem]" style={{ color: 'var(--signal-danger)' }}>
-                  Canceled reason: {order.cancelReason}
-                </p>
-              ) : null}
-            </div>
-          ))}
+            );
+          })}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {orders.map((order) => {
+            const totalCups = order.items.reduce((sum, i) => sum + i.quantity, 0);
+            const dateStr = new Date(order.createdAt).toLocaleString(undefined, {
+              month: 'short',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit'
+            });
+            return (
+              <article
+                key={order.id}
+                className="surface-card flex flex-col justify-between gap-4 rounded-3xl p-5"
+              >
+                <div className="space-y-3.5">
+                  {/* Card Header */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono-ticket text-[1.0625rem] font-extrabold tracking-tight">
+                          {order.orderNumber}
+                        </span>
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            color: 'var(--text-secondary)'
+                          }}
+                        >
+                          {order.sourcePlatform === 'telegram' ? 'Telegram' : 'Web'}
+                        </span>
+                      </div>
+                      <div
+                        className="mt-0.5 text-[0.8125rem]"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {order.pickupName} · {dateStr}
+                      </div>
+                    </div>
+                    <OrderStatusBadge status={order.status} />
+                  </div>
+
+                  {/* Clean Itemized List (no nested box) */}
+                  <div className="space-y-2.5">
+                    {order.items.map((item) => (
+                      <div key={item.id} className="space-y-0.5">
+                        <div className="flex items-baseline justify-between gap-2 text-[0.875rem]">
+                          <span className="font-semibold">
+                            <span className="tabular-nums mr-1">{item.quantity}×</span>
+                            {item.productName}
+                          </span>
+                          <span
+                            className="tabular-nums shrink-0 text-[0.8125rem] font-medium"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            {formatUsdCents(item.lineTotalCents)}
+                          </span>
+                        </div>
+                        {item.options.length > 0 ? (
+                          <p
+                            className="text-[0.75rem] leading-snug"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            {item.options.map((o) => o.optionLabel).join(' · ')}
+                          </p>
+                        ) : null}
+                        {item.specialInstructions ? (
+                          <p
+                            className="mt-1 inline-block rounded-lg px-2 py-0.5 text-[0.75rem] font-medium"
+                            style={{ backgroundColor: 'var(--bg-subtle)' }}
+                          >
+                            Note: {item.specialInstructions}
+                          </p>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+
+                  {order.cancelReason ? (
+                    <div
+                      className="rounded-2xl px-3 py-2 text-[0.8125rem] font-medium"
+                      style={{
+                        backgroundColor: 'var(--signal-danger-bg)',
+                        color: 'var(--signal-danger)'
+                      }}
+                    >
+                      Canceled: {order.cancelReason}
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Card Footer */}
+                <div
+                  className="flex items-center justify-between border-t pt-3"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <span className="text-[0.8125rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    {totalCups} {totalCups === 1 ? 'drink' : 'drinks'}
+                  </span>
+                  <span
+                    className="tabular-nums text-[1.0625rem] font-extrabold"
+                    style={{ color: 'var(--price-accent)' }}
+                  >
+                    {formatUsdCents(order.totalCents)}
+                  </span>
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
 

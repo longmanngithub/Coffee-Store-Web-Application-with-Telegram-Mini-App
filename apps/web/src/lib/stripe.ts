@@ -46,18 +46,18 @@ export function getStripeAppearance(scheme: AppearanceScheme): Appearance {
     return {
       theme: 'night',
       variables: {
-        colorPrimary: '#7EB89E',
-        colorBackground: '#1E1B18',
-        colorText: '#F2EDE4',
-        colorTextSecondary: '#B5ACA0',
-        colorDanger: '#EB7B72',
-        borderRadius: '10px',
-        fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
+        colorPrimary: '#1FA362',
+        colorBackground: '#151C18',
+        colorText: '#F2F6F3',
+        colorTextSecondary: '#9FB0A5',
+        colorDanger: '#F87171',
+        borderRadius: '12px',
+        fontFamily: '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
       },
       rules: {
         '.Input': {
-          backgroundColor: '#2A2621',
-          border: '1px solid #3A342E'
+          backgroundColor: '#1E2822',
+          border: '1px solid rgba(242, 246, 243, 0.14)'
         }
       }
     };
@@ -66,18 +66,18 @@ export function getStripeAppearance(scheme: AppearanceScheme): Appearance {
   return {
     theme: 'stripe',
     variables: {
-      colorPrimary: '#2C4A3E',
+      colorPrimary: '#007A3D',
       colorBackground: '#FFFFFF',
-      colorText: '#1C1915',
-      colorTextSecondary: '#595247',
-      colorDanger: '#A63229',
-      borderRadius: '10px',
-      fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
+      colorText: '#161E19',
+      colorTextSecondary: '#5E6B63',
+      colorDanger: '#C53030',
+      borderRadius: '12px',
+      fontFamily: '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
     },
     rules: {
       '.Input': {
-        backgroundColor: '#FAF9F6',
-        border: '1px solid #DDD7CB'
+        backgroundColor: '#F9FAF8',
+        border: '1px solid rgba(24, 32, 27, 0.12)'
       }
     }
   };

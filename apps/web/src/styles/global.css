@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
 @import "./tokens.css";
 
 @layer base {
@@ -44,15 +45,16 @@
 }
 
 .chrome-bar-top {
-  background-color: color-mix(in srgb, var(--bg-canvas) 90%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background-color: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 .chrome-bar-bottom {
-  background-color: color-mix(in srgb, var(--bg-surface) 92%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background-color: color-mix(in srgb, var(--bg-surface) 96%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 -4px 20px rgba(24, 32, 27, 0.06);
 }
 
 .modal-overlay-blur {
@@ -60,9 +62,141 @@
   -webkit-backdrop-filter: blur(2px);
 }
 
+/* Hide scrollbars on horizontal carousels while keeping scroll functional */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Thermal Receipt Printing Animation */
+@keyframes receiptPaperFeed {
+  0% {
+    transform: translateY(-94%);
+    opacity: 0.4;
+  }
+  18% {
+    transform: translateY(-76%);
+    opacity: 1;
+  }
+  36% {
+    transform: translateY(-56%);
+  }
+  56% {
+    transform: translateY(-35%);
+  }
+  78% {
+    transform: translateY(-14%);
+  }
+  92% {
+    transform: translateY(1.5%);
+  }
+  100% {
+    transform: translateY(0%);
+    opacity: 1;
+  }
+}
+
+@keyframes printerStatusPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.receipt-paper-printing {
+  animation: receiptPaperFeed 1.85s cubic-bezier(0.22, 0.85, 0.36, 1) forwards;
+  will-change: transform;
+}
+
+.printer-led-active {
+  animation: printerStatusPulse 0.65s ease-in-out infinite;
+}
+
+.receipt-serrated-bottom {
+  background-image: linear-gradient(135deg, var(--receipt-paper-bg, #ffffff) 50%, transparent 50%),
+    linear-gradient(225deg, var(--receipt-paper-bg, #ffffff) 50%, transparent 50%);
+  background-position: top left;
+  background-size: 14px 14px;
+  background-repeat: repeat-x;
+  height: 10px;
+  width: 100%;
+}
+
+/* Ensure Leaflet panes stay below sticky headers & modals */
+.leaflet-container {
+  z-index: 1;
+  font-family: var(--font-sans);
+}
+
+.leaflet-pane,
+.leaflet-top,
+.leaflet-bottom {
+  z-index: 10 !important;
+}
+
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  header,
+  nav,
+  footer,
+  .no-print,
+  .receipt-serrated-bottom {
+    display: none !important;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    min-height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+  }
+
+  .receipt-chute {
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .receipt-print-area {
+    animation: none !important;
+    transform: none !important;
+    opacity: 1 !important;
+    margin: 0 auto !important;
+    max-width: 360px !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  .receipt-paper-card {
+    box-shadow: none !important;
+    border: 1px solid #d4d4d4 !important;
+    border-radius: 12px !important;
+  }
+}
+
 @media (prefers-reduced-transparency: reduce) {
   .chrome-bar-top {
-    background-color: var(--bg-canvas) !important;
+    background-color: var(--bg-surface) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
   }

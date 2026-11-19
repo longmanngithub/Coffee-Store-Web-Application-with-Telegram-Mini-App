@@ -1,11 +1,20 @@
-import { ClipboardList, LogOut, Settings, SlidersHorizontal, UtensilsCrossed } from 'lucide-react';
+import {
+  ClipboardList,
+  LayoutDashboard,
+  LogOut,
+  Settings,
+  SlidersHorizontal,
+  UtensilsCrossed
+} from 'lucide-react';
 import { Link, NavLink, Navigate, Outlet } from 'react-router';
 import { BrandMark } from '../design-system/BrandMark.js';
 import { Button } from '../design-system/Button.js';
 import { useStaffAuth } from '../features/staff/StaffAuthContext.js';
+import { useStaffOrderStream } from '../lib/useOrderEvents.js';
 
 export function StaffShell() {
   const { staff, isLoading, logout } = useStaffAuth();
+  useStaffOrderStream(Boolean(staff));
 
   if (isLoading) {
     return (
@@ -20,6 +29,7 @@ export function StaffShell() {
   }
 
   const navItems = [
+    { to: '/staff/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { to: '/staff/orders', label: 'Live Orders', icon: ClipboardList },
     { to: '/staff/availability', label: 'Availability', icon: SlidersHorizontal },
     ...(staff.role === 'admin'
@@ -34,7 +44,7 @@ export function StaffShell() {
     <div className="min-h-dvh md:flex">
       {/* Desktop Sidebar */}
       <aside
-        className="hidden w-64 shrink-0 flex-col justify-between border-r p-5 md:flex"
+        className="hidden w-64 shrink-0 flex-col justify-between border-r p-5 md:sticky md:top-0 md:flex md:h-dvh md:overflow-y-auto"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)'

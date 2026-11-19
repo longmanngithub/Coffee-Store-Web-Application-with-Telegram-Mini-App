@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import {
+  buildOrderNotificationKeyboard,
+  formatOrderNotificationHtml
+} from '../src/modules/telegram/notifier.js';
 import { verifyTelegramInitData } from '../src/modules/telegram/verifyInitData.js';
 
 function signTelegramInitData(
@@ -80,5 +84,76 @@ describe('verifyTelegramInitData', () => {
     expect(() => verifyTelegramInitData(raw, botToken, 900, nowSec)).toThrow(
       /Missing required Telegram/
     );
+  });
+});
+
+describe('Telegram rich order notifications', () => {
+  it('formats itemized order details, progress tracker, and pickup info as escaped HTML', () => {
+    const html = formatOrderNotificationHtml({
+      telegramUserId: '99887766',
+      allowsWriteToPm: true,
+      orderId: 'order-123',
+      orderNumber: 'CF-1042',
+      status: 'preparing',
+      pickupName: 'Alex <Roast>',
+      storeName: 'Coffee',
+      pickupAddress: '42 Artisan Lane, Suite 101',
+      pickupInstructions: 'Pick up at the espresso bar',
+      operatingHoursText: 'Mon–Sun, 07:00 – 19:00',
+      totalCents: 1025,
+      currency: 'USD',
+      items: [
+        {
+          productName: 'Caffe Latte',
+          quantity: 2,
+          lineTotalCents: 1025,
+          modifiers: ['Iced', 'Large 16 oz', 'Oat Milk'],
+          specialInstructions: 'Less ice & extra foam'
+        }
+      ]
+    });
+
+    expect(html).toContain('Now Preparing Your Drinks');
+    expect(html).toContain('<code>CF-1042</code>');
+    expect(html).toContain('Alex &lt;Roast&gt;');
+    expect(html).toContain('<b>● Confirmed</b> → <b>● Preparing</b> → ○ Ready → ○ Picked Up');
+    expect(html).toContain('2× Caffe Latte');
+    expect(html).toContain('Iced · Large 16 oz · Oat Milk');
+    expect(html).toContain('Less ice &amp; extra foam');
+    expect(html).toContain('$10.25 USD');
+    expect(html).toContain('42 Artisan Lane, Suite 101');
+  });
+
+  it('builds inline web_app keyboard buttons for HTTPS origins and omits them for HTTP', () => {
+    const kb = buildOrderNotificationKeyboard(
+      {
+        telegramUserId: '99887766',
+        allowsWriteToPm: true,
+        orderId: 'order-123',
+        orderNumber: 'CF-1042',
+        status: 'paid'
+      },
+      'https://coffee.example.com/'
+    );
+
+    expect(kb?.inline_keyboard).toHaveLength(2);
+    expect(kb?.inline_keyboard[0]?.[0]?.web_app?.url).toBe(
+      'https://coffee.example.com/orders/order-123'
+    );
+    expect(kb?.inline_keyboard[0]?.[1]?.web_app?.url).toBe('https://coffee.example.com/orders');
+    expect(kb?.inline_keyboard[1]?.[0]?.web_app?.url).toBe('https://coffee.example.com/map');
+    expect(kb?.inline_keyboard[1]?.[1]?.web_app?.url).toBe('https://coffee.example.com/');
+
+    const httpKb = buildOrderNotificationKeyboard(
+      {
+        telegramUserId: '99887766',
+        allowsWriteToPm: true,
+        orderId: 'order-123',
+        orderNumber: 'CF-1042',
+        status: 'paid'
+      },
+      'http://localhost:5173'
+    );
+    expect(httpKb).toBeUndefined();
   });
 });
