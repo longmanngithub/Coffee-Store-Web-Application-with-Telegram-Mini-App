@@ -575,6 +575,11 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
     });
     expect(toPrep.statusCode).toBe(200);
     expect(toPrep.json().order.status).toBe('preparing');
+    expect(telegramNotifier.sent).toHaveLength(2);
+    expect(telegramNotifier.sent[1]).toMatchObject({
+      orderNumber: 'CF-1001',
+      status: 'preparing'
+    });
 
     const toReady = await app.inject({
       method: 'PATCH',
@@ -584,8 +589,8 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
     });
     expect(toReady.statusCode).toBe(200);
     expect(toReady.json().order.status).toBe('ready_for_pickup');
-    expect(telegramNotifier.sent).toHaveLength(2);
-    expect(telegramNotifier.sent[1]).toMatchObject({
+    expect(telegramNotifier.sent).toHaveLength(3);
+    expect(telegramNotifier.sent[2]).toMatchObject({
       orderNumber: 'CF-1001',
       status: 'ready_for_pickup'
     });
@@ -598,6 +603,11 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
     });
     expect(toDone.statusCode).toBe(200);
     expect(toDone.json().order.status).toBe('completed');
+    expect(telegramNotifier.sent).toHaveLength(4);
+    expect(telegramNotifier.sent[3]).toMatchObject({
+      orderNumber: 'CF-1001',
+      status: 'completed'
+    });
 
     // Barista toggles drink availability
     const soldOutRes = await app.inject({
