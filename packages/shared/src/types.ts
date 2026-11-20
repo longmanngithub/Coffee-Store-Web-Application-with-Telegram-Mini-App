@@ -28,6 +28,21 @@ export interface StoreSettingsDto {
   updatedAt: string;
 }
 
+export interface PickupLocationDto {
+  id: string;
+  slug: string;
+  name: string;
+  district: string;
+  address: string;
+  pickupInstructions: string;
+  operatingHoursText: string;
+  latitude: number;
+  longitude: number;
+  isOpen: boolean;
+  isDefault: boolean;
+  sortOrder: number;
+}
+
 export interface CategoryDto {
   id: string;
   slug: string;
@@ -81,6 +96,7 @@ export interface ProductDetailDto extends ProductSummaryDto {
 
 export interface MenuResponseDto {
   store: StoreSettingsDto;
+  locations: PickupLocationDto[];
   categories: CategoryDto[];
   products: ProductSummaryDto[];
 }
@@ -163,12 +179,17 @@ export interface OrderDto {
   customerId: string;
   sourcePlatform: Platform;
   pickupName: string;
+  pickupLocationId: string | null;
+  pickupLocationName: string | null;
+  pickupLocationAddress: string | null;
   status: OrderStatus;
   cancelReason: string | null;
   subtotalCents: number;
   totalCents: number;
   currency: string;
   paidAt: string | null;
+  estimatedPrepMinutes: number | null;
+  estimatedReadyAt: string | null;
   createdAt: string;
   updatedAt: string;
   items: OrderItemDto[];

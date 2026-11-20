@@ -34,7 +34,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {toasts.map((t) => (
           <div
             key={t.id}
-            className="pointer-events-auto rounded-xl border px-4 py-2.5 text-[0.875rem] font-medium shadow-lg"
+            className="animate-toast-enter pointer-events-auto rounded-xl border px-4 py-2.5 text-[0.875rem] font-medium shadow-md"
             style={{
               backgroundColor: t.tone === 'error' ? 'var(--signal-danger)' : 'var(--text-primary)',
               color: t.tone === 'error' ? '#FFFFFF' : 'var(--bg-canvas)',

@@ -15,10 +15,9 @@ import {
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
-import { loadStoreSettings } from '../catalog/queries.js';
-import { loadOrderDtoById, loadTelegramRecipient } from '../orders/queries.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
+import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
 import type { StripeGateway } from './gateway.js';
 
 function mapStripeIntentStatus(stripeStatus: string): PaymentStatus {
@@ -425,37 +424,12 @@ export function registerPaymentRoutes(
       }
 
       if (paidNotice && paidNotice.sourcePlatform === 'telegram') {
-        const [recipient, fullOrder, store] = await Promise.all([
-          loadTelegramRecipient(db, paidNotice.customerId),
-          loadOrderDtoById(db, paidNotice.orderId, false),
-          loadStoreSettings(db)
-        ]);
-        if (recipient) {
-          await telegramNotifier.notifyOrderStatus({
-            telegramUserId: recipient.telegramUserId,
-            allowsWriteToPm: recipient.allowsWriteToPm,
-            orderId: paidNotice.orderId,
-            orderNumber: paidNotice.orderNumber,
-            status: 'paid',
-            pickupName: fullOrder?.pickupName,
-            storeName: store.storeName,
-            pickupAddress: store.pickupAddress,
-            pickupInstructions: store.pickupInstructions,
-            operatingHoursText: store.operatingHoursText,
-            subtotalCents: fullOrder?.subtotalCents,
-            totalCents: fullOrder?.totalCents,
-            currency: fullOrder?.currency,
-            createdAt: fullOrder?.createdAt,
-            paidAt: fullOrder?.paidAt,
-            items: fullOrder?.items.map((item) => ({
-              productName: item.productName,
-              quantity: item.quantity,
-              lineTotalCents: item.lineTotalCents,
-              modifiers: item.options.map((o) => o.optionLabel),
-              specialInstructions: item.specialInstructions
-            }))
-          });
-        }
+        await notifyAndPersistOrderReceipt({
+          db,
+          telegramNotifier,
+          orderId: paidNotice.orderId,
+          status: 'paid'
+        });
       }
 
       if (outcome === 'duplicate') {

@@ -1,0 +1,723 @@
+import { and, asc, eq } from 'drizzle-orm';
+import { formatUsdCents, type OrderDto, type OrderStatus } from '@coffee/shared';
+import type { AppDb } from '../../db/client.js';
+import { authIdentities, categories } from '../../db/schema.js';
+import {
+  loadPickupLocations,
+  loadProductSummaries,
+  loadStoreSettings
+} from '../catalog/queries.js';
+import { loadOrdersDtos } from '../orders/queries.js';
+import {
+  formatProgressTracker,
+  type LoggerLike,
+  type NotifiableOrderStatus
+} from './notifier.js';
+
+export interface TelegramBotCommand {
+  command: string;
+  description: string;
+}
+
+export const TELEGRAM_BOT_COMMANDS: readonly TelegramBotCommand[] = [
+  { command: 'start', description: 'Welcome to Kampot Coffee & open the Mini App' },
+  { command: 'menu', description: 'Browse live drinks and USD prices' },
+  { command: 'orders', description: 'View your recent pickup orders' },
+  { command: 'status', description: 'Check live order progress (e.g. /status KC-1001)' },
+  { command: 'locations', description: 'See Kampot Coffee pickup spots in Phnom Penh' },
+  { command: 'hours', description: 'Check opening hours & store status' },
+  { command: 'help', description: 'List all available bot commands' }
+] as const;
+
+export interface TelegramInlineKeyboardButton {
+  text: string;
+  web_app?: { url: string };
+  callback_data?: string;
+}
+
+export interface TelegramInlineKeyboardMarkup {
+  inline_keyboard: TelegramInlineKeyboardButton[][];
+}
+
+export interface TelegramUpdateUser {
+  id: number;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+}
+
+export interface TelegramUpdateMessage {
+  message_id: number;
+  chat: { id: number; type?: string };
+  from?: TelegramUpdateUser;
+  text?: string;
+}
+
+export interface TelegramUpdateCallbackQuery {
+  id: string;
+  from: TelegramUpdateUser;
+  message?: TelegramUpdateMessage;
+  data?: string;
+}
+
+export interface TelegramWebhookUpdate {
+  update_id?: number;
+  message?: TelegramUpdateMessage;
+  callback_query?: TelegramUpdateCallbackQuery;
+}
+
+export interface TelegramBotClient {
+  sendMessage(params: {
+    chatId: string | number;
+    text: string;
+    parseMode?: 'HTML';
+    disableWebPagePreview?: boolean;
+    replyMarkup?: TelegramInlineKeyboardMarkup;
+  }): Promise<void>;
+  answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void>;
+  setMyCommands(commands: readonly TelegramBotCommand[]): Promise<void>;
+  setWebhook(url: string, secretToken?: string): Promise<void>;
+  setChatMenuButton(params: { text: string; url: string }): Promise<void>;
+}
+
+export class DefaultTelegramBotClient implements TelegramBotClient {
+  private readonly botToken: string;
+  private readonly logger: LoggerLike;
+
+  constructor(botToken: string, logger: LoggerLike) {
+    this.botToken = botToken;
+    this.logger = logger;
+  }
+
+  private async callApi(method: string, body: Record<string, unknown>): Promise<boolean> {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${this.botToken}/${method}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(5000)
+      });
+
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        this.logger.warn({ method, status: res.status, text }, 'Telegram Bot API returned non-OK');
+        return false;
+      }
+      return true;
+    } catch (err) {
+      this.logger.warn({ method, err }, 'Telegram Bot API request failed');
+      return false;
+    }
+  }
+
+  async sendMessage(params: {
+    chatId: string | number;
+    text: string;
+    parseMode?: 'HTML';
+    disableWebPagePreview?: boolean;
+    replyMarkup?: TelegramInlineKeyboardMarkup;
+  }): Promise<void> {
+    await this.callApi('sendMessage', {
+      chat_id: params.chatId,
+      text: params.text,
+      ...(params.parseMode ? { parse_mode: params.parseMode } : {}),
+      disable_web_page_preview: params.disableWebPagePreview ?? true,
+      ...(params.replyMarkup ? { reply_markup: params.replyMarkup } : {})
+    });
+  }
+
+  async answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void> {
+    await this.callApi('answerCallbackQuery', {
+      callback_query_id: callbackQueryId,
+      ...(text ? { text } : {})
+    });
+  }
+
+  async setMyCommands(commands: readonly TelegramBotCommand[]): Promise<void> {
+    const ok = await this.callApi('setMyCommands', { commands });
+    if (!ok) {
+      throw new Error('Telegram setMyCommands failed.');
+    }
+  }
+
+  async setWebhook(url: string, secretToken?: string): Promise<void> {
+    const ok = await this.callApi('setWebhook', {
+      url,
+      ...(secretToken ? { secret_token: secretToken } : {})
+    });
+    if (!ok) {
+      throw new Error('Telegram setWebhook failed.');
+    }
+  }
+
+  async setChatMenuButton(params: { text: string; url: string }): Promise<void> {
+    const ok = await this.callApi('setChatMenuButton', {
+      menu_button: {
+        type: 'web_app',
+        text: params.text,
+        web_app: { url: params.url }
+      }
+    });
+    if (!ok) {
+      throw new Error('Telegram setChatMenuButton failed.');
+    }
+  }
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function buildAppLaunchKeyboard(appBaseUrl?: string): TelegramInlineKeyboardMarkup {
+  const cleanBase = (appBaseUrl ?? '').trim().replace(/\/+$/, '');
+  const hasHttps = cleanBase.startsWith('https://');
+
+  if (hasHttps) {
+    return {
+      inline_keyboard: [
+        [
+          { text: '☕ Order Kampot Coffee', web_app: { url: `${cleanBase}/` } },
+          { text: '📋 My Orders', web_app: { url: `${cleanBase}/orders` } }
+        ],
+        [
+          { text: '📍 Phnom Penh Map', web_app: { url: `${cleanBase}/map` } },
+          { text: '🧾 Menu List', callback_data: 'cmd:menu' }
+        ]
+      ]
+    };
+  }
+
+  return {
+    inline_keyboard: [
+      [
+        { text: '☕ Browse Menu', callback_data: 'cmd:menu' },
+        { text: '📍 Phnom Penh Locations', callback_data: 'cmd:locations' }
+      ],
+      [
+        { text: '📋 My Orders', callback_data: 'cmd:orders' },
+        { text: '🕒 Store Hours', callback_data: 'cmd:hours' }
+      ]
+    ]
+  };
+}
+
+function formatOrderStatusShort(status: OrderStatus): string {
+  switch (status) {
+    case 'pending_payment':
+      return '⏳ Awaiting Payment';
+    case 'paid':
+      return '☕ Confirmed (Paid)';
+    case 'preparing':
+      return '🔥 Preparing';
+    case 'ready_for_pickup':
+      return '✅ Ready for Pickup';
+    case 'completed':
+      return '🎉 Completed';
+    case 'canceled':
+      return '❌ Canceled';
+  }
+}
+
+function isTrackableStatus(status: OrderStatus): status is NotifiableOrderStatus {
+  return (
+    status === 'paid' ||
+    status === 'preparing' ||
+    status === 'ready_for_pickup' ||
+    status === 'completed' ||
+    status === 'canceled'
+  );
+}
+
+async function findCustomerIdForTelegramUser(
+  db: AppDb,
+  telegramUserId: string
+): Promise<string | null> {
+  const [row] = await db
+    .select({ customerId: authIdentities.customerId })
+    .from(authIdentities)
+    .where(
+      and(
+        eq(authIdentities.provider, 'telegram'),
+        eq(authIdentities.providerUserId, telegramUserId)
+      )
+    )
+    .limit(1);
+  return row?.customerId ?? null;
+}
+
+function parseBotCommand(text: string): { command: string; arg: string } | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('/')) return null;
+  const [head, ...rest] = trimmed.split(/\s+/);
+  if (!head) return null;
+  const cmdName = head.slice(1).split('@')[0]?.toLowerCase() ?? '';
+  if (!cmdName) return null;
+  return { command: cmdName, arg: rest.join(' ').trim() };
+}
+
+async function renderStartResponse(
+  db: AppDb,
+  from: TelegramUpdateUser | undefined,
+  appBaseUrl?: string
+): Promise<{ text: string; replyMarkup: TelegramInlineKeyboardMarkup }> {
+  if (from?.id) {
+    await db
+      .update(authIdentities)
+      .set({ allowsWriteToPm: true, updatedAt: new Date() })
+      .where(
+        and(
+          eq(authIdentities.provider, 'telegram'),
+          eq(authIdentities.providerUserId, String(from.id))
+        )
+      );
+  }
+
+  const [store, locations] = await Promise.all([
+    loadStoreSettings(db),
+    loadPickupLocations(db)
+  ]);
+
+  const greetingName = from?.first_name?.trim() || 'there';
+  const branchCount = locations.length || 5;
+  const lines = [
+    `☕ <b>Welcome to ${escapeHtml(store.storeName)}, ${escapeHtml(greetingName)}!</b>`,
+    escapeHtml(store.tagline),
+    '',
+    `📍 <b>${branchCount} Phnom Penh pickup locations</b> ready for skip-the-line counter pickup.`,
+    `🕒 <b>Hours:</b> ${escapeHtml(store.operatingHoursText)}`,
+    `⚡ <b>Status:</b> ${store.isOpen ? '🟢 Open for Pickup' : '🔴 Temporarily Closed'}`,
+    '',
+    '<b>Quick Commands:</b>',
+    '• /menu — Browse drinks & USD prices',
+    '• /locations — View all Phnom Penh branches',
+    '• /orders — See your recent orders',
+    '• /status — Track your active cup live',
+    '• /hours — Store & branch hours',
+    '• /help — All commands'
+  ];
+
+  return {
+    text: lines.join('\n'),
+    replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+  };
+}
+
+async function renderMenuResponse(
+  db: AppDb,
+  appBaseUrl?: string
+): Promise<{ text: string; replyMarkup: TelegramInlineKeyboardMarkup }> {
+  const [store, categoryRows, products] = await Promise.all([
+    loadStoreSettings(db),
+    db
+      .select()
+      .from(categories)
+      .where(eq(categories.isActive, true))
+      .orderBy(asc(categories.sortOrder), asc(categories.name)),
+    loadProductSummaries(db, { includeArchived: false })
+  ]);
+
+  const lines: string[] = [
+    `☕ <b>${escapeHtml(store.storeName)} — Menu</b>`,
+    store.isOpen ? '🟢 Open for counter pickup in Phnom Penh' : '🔴 Store currently closed',
+    ''
+  ];
+
+  for (const cat of categoryRows) {
+    const catProducts = products.filter((p) => p.categoryId === cat.id);
+    if (catProducts.length === 0) continue;
+    lines.push(`<b>${escapeHtml(cat.name)}</b>`);
+    for (const product of catProducts) {
+      const price = formatUsdCents(product.basePriceCents);
+      const stockTag = product.isAvailable ? '' : ' <i>(Sold Out)</i>';
+      lines.push(`• ${escapeHtml(product.name)} — <b>${escapeHtml(price)}</b>${stockTag}`);
+    }
+    lines.push('');
+  }
+
+  lines.push('Tap below to customize size, milk, sweetness, and pick your Phnom Penh branch.');
+
+  return {
+    text: lines.join('\n'),
+    replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+  };
+}
+
+async function renderLocationsResponse(
+  db: AppDb,
+  appBaseUrl?: string
+): Promise<{ text: string; replyMarkup: TelegramInlineKeyboardMarkup }> {
+  const locations = await loadPickupLocations(db);
+  const lines: string[] = [
+    '📍 <b>Kampot Coffee — Phnom Penh Pickup Locations</b>',
+    ''
+  ];
+
+  if (locations.length === 0) {
+    const store = await loadStoreSettings(db);
+    lines.push(`<b>${escapeHtml(store.storeName)}</b>`);
+    lines.push(escapeHtml(store.pickupAddress));
+    lines.push(`🕒 ${escapeHtml(store.operatingHoursText)}`);
+  } else {
+    locations.forEach((loc, idx) => {
+      const badge = loc.isOpen ? '🟢 Open' : '🔴 Closed';
+      lines.push(
+        `${idx + 1}. <b>${escapeHtml(loc.name)}</b> (${escapeHtml(loc.district)}) · ${badge}`
+      );
+      lines.push(`   ${escapeHtml(loc.address)}`);
+      lines.push(`   🕒 ${escapeHtml(loc.operatingHoursText)}`);
+      lines.push(`   <i>${escapeHtml(loc.pickupInstructions)}</i>`);
+      lines.push('');
+    });
+  }
+
+  return {
+    text: lines.join('\n'),
+    replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+  };
+}
+
+async function renderOrdersResponse(
+  db: AppDb,
+  telegramUserId?: string,
+  appBaseUrl?: string
+): Promise<{ text: string; replyMarkup: TelegramInlineKeyboardMarkup }> {
+  if (!telegramUserId) {
+    return {
+      text: 'Please open the Kampot Coffee Mini App first so we can link your Telegram profile to your orders.',
+      replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+    };
+  }
+
+  const customerId = await findCustomerIdForTelegramUser(db, telegramUserId);
+  if (!customerId) {
+    return {
+      text: '☕ You have not placed a Kampot Coffee order yet.\n\nTap below to browse our menu and order ahead for pickup in Phnom Penh!',
+      replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+    };
+  }
+
+  const recentOrders = await loadOrdersDtos(db, {
+    customerId,
+    includeEvents: false,
+    limit: 5
+  });
+
+  if (recentOrders.length === 0) {
+    return {
+      text: '☕ You have no orders yet. Tap below to brew your first pickup order!',
+      replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+    };
+  }
+
+  const lines: string[] = ['📋 <b>Your Recent Kampot Coffee Orders</b>', ''];
+  for (const order of recentOrders) {
+    const itemsSummary = order.items.map((i) => `${i.quantity}× ${i.productName}`).join(', ');
+    lines.push(
+      `<code>${escapeHtml(order.orderNumber)}</code> · ${formatOrderStatusShort(order.status)} · <b>${escapeHtml(
+        formatUsdCents(order.totalCents)
+      )}</b>`
+    );
+    if (order.pickupLocationName) {
+      lines.push(`📍 ${escapeHtml(order.pickupLocationName)}`);
+    }
+    if (itemsSummary) {
+      lines.push(`   ${escapeHtml(itemsSummary)}`);
+    }
+    lines.push('');
+  }
+  lines.push('Tip: Use <code>/status KC-1001</code> to inspect any specific order.');
+
+  return {
+    text: lines.join('\n'),
+    replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+  };
+}
+
+async function renderStatusResponse(
+  db: AppDb,
+  telegramUserId: string | undefined,
+  orderArg: string,
+  appBaseUrl?: string
+): Promise<{ text: string; replyMarkup: TelegramInlineKeyboardMarkup }> {
+  if (!telegramUserId) {
+    return {
+      text: 'Open the Kampot Coffee Mini App to check your live order status.',
+      replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+    };
+  }
+
+  const customerId = await findCustomerIdForTelegramUser(db, telegramUserId);
+  if (!customerId) {
+    return {
+      text: '☕ No linked Kampot Coffee orders found for your Telegram account yet.',
+      replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+    };
+  }
+
+  const customerOrders = await loadOrdersDtos(db, {
+    customerId,
+    includeEvents: false,
+    limit: 20
+  });
+
+  if (customerOrders.length === 0) {
+    return {
+      text: '☕ You have not placed an order yet. Use /menu to browse drinks!',
+      replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+    };
+  }
+
+  let target: OrderDto | undefined;
+  const cleanArg = orderArg.trim().toUpperCase();
+  if (cleanArg) {
+    target = customerOrders.find((o) => o.orderNumber.toUpperCase() === cleanArg);
+    if (!target) {
+      return {
+        text: `🔍 Order <code>${escapeHtml(cleanArg)}</code> was not found on your account.\nUse /orders to view your recent order numbers.`,
+        replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+      };
+    }
+  } else {
+    const activeStatuses = new Set<OrderStatus>([
+      'paid',
+      'preparing',
+      'ready_for_pickup',
+      'pending_payment'
+    ]);
+    target = customerOrders.find((o) => activeStatuses.has(o.status)) ?? customerOrders[0];
+  }
+
+  if (!target) {
+    return {
+      text: 'No orders found.',
+      replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+    };
+  }
+
+  const lines: string[] = [
+    `🧾 <b>Order <code>${escapeHtml(target.orderNumber)}</code></b>`,
+    `<b>Status:</b> ${formatOrderStatusShort(target.status)}`,
+    `<b>Pickup Name:</b> ${escapeHtml(target.pickupName)}`
+  ];
+
+  if (target.pickupLocationName) {
+    lines.push(`<b>Branch:</b> ${escapeHtml(target.pickupLocationName)}`);
+  }
+  if (target.pickupLocationAddress) {
+    lines.push(`<b>Address:</b> ${escapeHtml(target.pickupLocationAddress)}`);
+  }
+
+  if (isTrackableStatus(target.status)) {
+    const tracker = formatProgressTracker(target.status);
+    if (tracker) {
+      lines.push('');
+      lines.push(`<b>Live Progress:</b>\n${tracker}`);
+    }
+  }
+
+  if (target.status === 'canceled' && target.cancelReason) {
+    lines.push('');
+    lines.push(`⚠️ <b>Reason:</b> ${escapeHtml(target.cancelReason)}`);
+  }
+
+  if (target.items.length > 0) {
+    lines.push('');
+    lines.push('<b>Drinks:</b>');
+    for (const item of target.items) {
+      lines.push(
+        `• ${item.quantity}× ${escapeHtml(item.productName)} — ${escapeHtml(
+          formatUsdCents(item.lineTotalCents)
+        )}`
+      );
+    }
+  }
+
+  lines.push('');
+  lines.push(`💳 <b>Total:</b> ${escapeHtml(formatUsdCents(target.totalCents))} ${escapeHtml(target.currency)}`);
+
+  const cleanBase = (appBaseUrl ?? '').trim().replace(/\/+$/, '');
+  const replyMarkup: TelegramInlineKeyboardMarkup = cleanBase.startsWith('https://')
+    ? {
+        inline_keyboard: [
+          [
+            {
+              text: '🧾 Open Live Receipt',
+              web_app: { url: `${cleanBase}/orders/${encodeURIComponent(target.id)}` }
+            },
+            { text: '📋 All Orders', web_app: { url: `${cleanBase}/orders` } }
+          ]
+        ]
+      }
+    : buildAppLaunchKeyboard(appBaseUrl);
+
+  return {
+    text: lines.join('\n'),
+    replyMarkup
+  };
+}
+
+async function renderHoursResponse(
+  db: AppDb,
+  appBaseUrl?: string
+): Promise<{ text: string; replyMarkup: TelegramInlineKeyboardMarkup }> {
+  const [store, locations] = await Promise.all([
+    loadStoreSettings(db),
+    loadPickupLocations(db)
+  ]);
+
+  const lines: string[] = [
+    `🕒 <b>${escapeHtml(store.storeName)} — Phnom Penh Hours</b>`,
+    `<b>Ordering:</b> ${store.isOpen ? '🟢 Open for Pickup' : '🔴 Temporarily Closed'}`,
+    `<b>Standard Hours:</b> ${escapeHtml(store.operatingHoursText)}`,
+    ''
+  ];
+
+  for (const loc of locations) {
+    lines.push(
+      `• <b>${escapeHtml(loc.name)}</b>: ${escapeHtml(loc.operatingHoursText)} (${
+        loc.isOpen ? '🟢 Open' : '🔴 Closed'
+      })`
+    );
+  }
+
+  return {
+    text: lines.join('\n'),
+    replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+  };
+}
+
+function renderHelpResponse(appBaseUrl?: string): {
+  text: string;
+  replyMarkup: TelegramInlineKeyboardMarkup;
+} {
+  const lines = [
+    '☕ <b>Kampot Coffee Bot Commands</b>',
+    '',
+    '/start — Welcome greeting & launch Mini App',
+    '/menu — Browse live drinks and USD pricing',
+    '/locations — View our 5 Phnom Penh pickup counters',
+    '/orders — View your 5 most recent orders',
+    '/status [order#] — Track your active order (e.g. <code>/status KC-1001</code>)',
+    '/hours — Check opening hours & open branches',
+    '/help — Show this command guide',
+    '',
+    'Your order receipt message automatically updates in place as baristas prepare your drinks!'
+  ];
+
+  return {
+    text: lines.join('\n'),
+    replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+  };
+}
+
+export async function handleTelegramUpdate(
+  update: TelegramWebhookUpdate,
+  deps: {
+    db: AppDb;
+    botClient: TelegramBotClient;
+    appBaseUrl?: string;
+    logger: LoggerLike;
+  }
+): Promise<void> {
+  const { db, botClient, appBaseUrl } = deps;
+
+  if (update.callback_query) {
+    const cq = update.callback_query;
+    const chatId = cq.message?.chat.id ?? cq.from.id;
+    const telegramUserId = String(cq.from.id);
+    const data = cq.data ?? '';
+
+    await botClient.answerCallbackQuery(cq.id);
+
+    let reply: { text: string; replyMarkup: TelegramInlineKeyboardMarkup };
+    switch (data) {
+      case 'cmd:menu':
+        reply = await renderMenuResponse(db, appBaseUrl);
+        break;
+      case 'cmd:locations':
+        reply = await renderLocationsResponse(db, appBaseUrl);
+        break;
+      case 'cmd:orders':
+        reply = await renderOrdersResponse(db, telegramUserId, appBaseUrl);
+        break;
+      case 'cmd:hours':
+        reply = await renderHoursResponse(db, appBaseUrl);
+        break;
+      default:
+        reply = renderHelpResponse(appBaseUrl);
+        break;
+    }
+
+    await botClient.sendMessage({
+      chatId,
+      text: reply.text,
+      parseMode: 'HTML',
+      disableWebPagePreview: true,
+      replyMarkup: reply.replyMarkup
+    });
+    return;
+  }
+
+  const msg = update.message;
+  if (!msg || typeof msg.text !== 'string') {
+    return;
+  }
+
+  if (msg.chat.type && msg.chat.type !== 'private') {
+    return;
+  }
+
+  const parsed = parseBotCommand(msg.text);
+  const telegramUserId = msg.from?.id ? String(msg.from.id) : undefined;
+  let response: { text: string; replyMarkup: TelegramInlineKeyboardMarkup };
+
+  if (!parsed) {
+    response = {
+      text: '☕ Welcome to <b>Kampot Coffee</b>! Use /menu to browse drinks, /locations for Phnom Penh pickup spots, or /help for all commands.',
+      replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+    };
+  } else {
+    switch (parsed.command) {
+      case 'start':
+        response = await renderStartResponse(db, msg.from, appBaseUrl);
+        break;
+      case 'menu':
+        response = await renderMenuResponse(db, appBaseUrl);
+        break;
+      case 'locations':
+      case 'stores':
+        response = await renderLocationsResponse(db, appBaseUrl);
+        break;
+      case 'orders':
+        response = await renderOrdersResponse(db, telegramUserId, appBaseUrl);
+        break;
+      case 'status':
+      case 'track':
+        response = await renderStatusResponse(db, telegramUserId, parsed.arg, appBaseUrl);
+        break;
+      case 'hours':
+        response = await renderHoursResponse(db, appBaseUrl);
+        break;
+      case 'help':
+        response = renderHelpResponse(appBaseUrl);
+        break;
+      default:
+        response = {
+          text: `❓ Unknown command <code>/${escapeHtml(parsed.command)}</code>.\n\nUse /help to see all available Kampot Coffee commands.`,
+          replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+        };
+        break;
+    }
+  }
+
+  await botClient.sendMessage({
+    chatId: msg.chat.id,
+    text: response.text,
+    parseMode: 'HTML',
+    disableWebPagePreview: true,
+    replyMarkup: response.replyMarkup
+  });
+}

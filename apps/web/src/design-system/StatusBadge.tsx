@@ -38,7 +38,7 @@ function toneStyle(tone: BadgeTone): React.CSSProperties {
 export function StoreOpenBadge({ isOpen }: { isOpen: boolean }) {
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.8125rem] font-medium"
+      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[0.8125rem] font-medium"
       style={toneStyle(isOpen ? 'ready' : 'danger')}
     >
       {isOpen ? (

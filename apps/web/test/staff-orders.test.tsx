@@ -12,16 +12,21 @@ import { createWebAdapter } from '../src/platform/web.js';
 
 const samplePaidOrder: OrderDto = {
   id: 'order-1',
-  orderNumber: 'CF-1001',
+  orderNumber: 'KC-1001',
   customerId: 'cust-1',
   sourcePlatform: 'telegram',
   pickupName: 'Alex',
+  pickupLocationId: 'loc-bkk1',
+  pickupLocationName: 'Kampot Coffee — BKK1 Flagship',
+  pickupLocationAddress: '#28 Street 306, Sangkat Boeung Keng Kang 1, Phnom Penh',
   status: 'paid',
   cancelReason: null,
   subtotalCents: 800,
   totalCents: 800,
   currency: 'USD',
   paidAt: new Date().toISOString(),
+  estimatedPrepMinutes: 5,
+  estimatedReadyAt: new Date(Date.now() + 300_000).toISOString(),
   createdAt: new Date().toISOString(),
   updatedAt: new Date().toISOString(),
   items: [
@@ -65,7 +70,7 @@ describe('StaffOrdersPage queue actions', () => {
       </QueryClientProvider>
     );
 
-    expect(await screen.findByText('CF-1001')).toBeInTheDocument();
+    expect(await screen.findByText('KC-1001')).toBeInTheDocument();
 
     // Advance status: Start Preparing
     await user.click(screen.getByRole('button', { name: 'Start Preparing' }));

@@ -8,7 +8,7 @@ async function main() {
   const app = await buildApp({ env, db });
 
   const shutdown = async (signal: string) => {
-    app.log.info({ signal }, 'Shutting down Coffee API server');
+    app.log.info({ signal }, 'Shutting down Kampot Coffee API server');
     await app.close();
     await pool.end();
     process.exit(0);
@@ -25,6 +25,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('Failed to start Coffee API server:', err);
+  console.error('Failed to start Kampot Coffee API server:', err);
   process.exit(1);
 });

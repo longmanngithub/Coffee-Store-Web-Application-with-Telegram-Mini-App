@@ -6,7 +6,7 @@ import {
   SlidersHorizontal,
   UtensilsCrossed
 } from 'lucide-react';
-import { Link, NavLink, Navigate, Outlet } from 'react-router';
+import { Link, NavLink, Navigate, Outlet, useLocation } from 'react-router';
 import { BrandMark } from '../design-system/BrandMark.js';
 import { Button } from '../design-system/Button.js';
 import { useStaffAuth } from '../features/staff/StaffAuthContext.js';
@@ -14,6 +14,7 @@ import { useStaffOrderStream } from '../lib/useOrderEvents.js';
 
 export function StaffShell() {
   const { staff, isLoading, logout } = useStaffAuth();
+  const location = useLocation();
   useStaffOrderStream(Boolean(staff));
 
   if (isLoading) {
@@ -53,7 +54,7 @@ export function StaffShell() {
         <div>
           <div className="flex items-center justify-between gap-2">
             <Link to="/staff/orders">
-              <BrandMark storeName="Coffee" compact />
+              <BrandMark storeName="Kampot Coffee" compact />
             </Link>
             <span
               className="rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold uppercase tracking-wide"
@@ -73,7 +74,7 @@ export function StaffShell() {
                 <NavLink
                   key={item.to}
                   to={item.to}
-                  className="flex min-h-[42px] items-center gap-2.5 rounded-xl px-3 py-2 text-[0.9375rem] font-medium"
+                  className="flex min-h-[42px] items-center gap-2.5 rounded-xl px-3 py-2 text-[0.9375rem] font-medium transition-all duration-200 hover:translate-x-0.5 active:scale-[0.98]"
                   style={({ isActive }) => ({
                     backgroundColor: isActive ? 'var(--bg-subtle)' : 'transparent',
                     color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)'
@@ -123,7 +124,7 @@ export function StaffShell() {
           }}
         >
           <div className="flex items-center justify-between gap-2">
-            <BrandMark storeName="Coffee Staff" compact />
+            <BrandMark storeName="Kampot Staff" compact />
             <Button size="sm" variant="secondary" onClick={() => void logout()}>
               <LogOut className="h-4 w-4" aria-hidden="true" />
               <span>Sign Out</span>
@@ -136,7 +137,7 @@ export function StaffShell() {
                 <NavLink
                   key={item.to}
                   to={item.to}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[0.8125rem] font-semibold"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[0.8125rem] font-semibold transition-all duration-200 active:scale-95"
                   style={({ isActive }) => ({
                     backgroundColor: isActive ? 'var(--accent-primary)' : 'var(--bg-subtle)',
                     color: isActive ? 'var(--on-accent)' : 'var(--text-primary)'
@@ -151,7 +152,9 @@ export function StaffShell() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8">
-          <Outlet />
+          <div key={location.pathname} className="animate-page-enter">
+            <Outlet />
+          </div>
         </main>
       </div>
     </div>

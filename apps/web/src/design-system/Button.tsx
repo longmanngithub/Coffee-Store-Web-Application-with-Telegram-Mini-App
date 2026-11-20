@@ -40,7 +40,7 @@ export function Button({
         backgroundColor: 'var(--accent-primary)',
         color: 'var(--on-accent)'
       };
-      variantClass = 'hover:opacity-95 active:scale-[0.99]';
+      variantClass = 'hover:opacity-95 active:scale-[0.97]';
       break;
     case 'secondary':
       variantStyle = {
@@ -48,14 +48,14 @@ export function Button({
         color: 'var(--text-primary)',
         border: '1px solid var(--border-subtle)'
       };
-      variantClass = 'hover:opacity-90 active:scale-[0.99]';
+      variantClass = 'hover:opacity-90 active:scale-[0.97]';
       break;
     case 'ghost':
       variantStyle = {
         backgroundColor: 'transparent',
         color: 'var(--text-primary)'
       };
-      variantClass = 'hover:bg-black/5 dark:hover:bg-white/5';
+      variantClass = 'hover:bg-black/5 dark:hover:bg-white/5 active:scale-[0.98]';
       break;
     case 'destructive':
       variantStyle = {
@@ -63,7 +63,7 @@ export function Button({
         color: 'var(--signal-danger)',
         border: '1px solid var(--signal-danger)'
       };
-      variantClass = 'hover:opacity-90 active:scale-[0.99]';
+      variantClass = 'hover:opacity-90 active:scale-[0.97]';
       break;
   }
 
@@ -72,7 +72,7 @@ export function Button({
       type={type}
       disabled={isDisabled}
       aria-busy={loading || undefined}
-      className={`inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full font-semibold transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed [&_svg]:shrink-0 ${sizeClass} ${variantClass} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full font-semibold transition-[transform,opacity,background-color] duration-150 ease-out cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed [&_svg]:shrink-0 ${sizeClass} ${variantClass} ${className}`}
       style={{ ...variantStyle, ...style }}
       {...rest}
     >

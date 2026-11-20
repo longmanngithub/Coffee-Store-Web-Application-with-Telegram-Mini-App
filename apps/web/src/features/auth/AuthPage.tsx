@@ -52,7 +52,7 @@ export function AuthPage() {
         <div>
           <h1 className="font-display text-[1.5rem] font-semibold">Account</h1>
           <p className="mt-1 text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
-            Signed in on Coffee Web Store
+            Signed in on Kampot Coffee Web Store
           </p>
         </div>
 

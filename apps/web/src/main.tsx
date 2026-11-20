@@ -5,6 +5,7 @@ import { BrowserRouter } from 'react-router';
 import { ErrorBoundary } from './design-system/ErrorBoundary.js';
 import { ToastProvider } from './design-system/ToastContext.js';
 import { CustomerAuthProvider } from './features/auth/CustomerAuthContext.js';
+import { PickupLocationProvider } from './features/map/PickupLocationContext.js';
 import { queryClient } from './lib/queryClient.js';
 import { PlatformProvider } from './platform/context.js';
 import { AppRoutes } from './router.js';
@@ -17,9 +18,11 @@ createRoot(document.getElementById('root')!).render(
         <PlatformProvider>
           <ToastProvider>
             <CustomerAuthProvider>
-              <BrowserRouter>
-                <AppRoutes />
-              </BrowserRouter>
+              <PickupLocationProvider>
+                <BrowserRouter>
+                  <AppRoutes />
+                </BrowserRouter>
+              </PickupLocationProvider>
             </CustomerAuthProvider>
           </ToastProvider>
         </PlatformProvider>

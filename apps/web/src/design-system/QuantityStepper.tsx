@@ -30,12 +30,13 @@ export function QuantityStepper({
         disabled={disabled || value <= min}
         onClick={() => onChange(Math.max(min, value - 1))}
         aria-label={`Decrease ${label.toLowerCase()}`}
-        className="flex h-10 w-10 items-center justify-center rounded-l-full cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+        className="flex h-10 w-10 items-center justify-center rounded-l-full transition-transform duration-150 active:scale-90 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
       >
         <Minus className="h-4 w-4" aria-hidden="true" />
       </button>
       <span
-        className="tabular-nums min-w-[2rem] text-center text-[0.9375rem] font-semibold"
+        key={value}
+        className="animate-pop tabular-nums min-w-[2rem] text-center text-[0.9375rem] font-semibold"
         aria-live="polite"
       >
         {value}
@@ -45,7 +46,7 @@ export function QuantityStepper({
         disabled={disabled || value >= max}
         onClick={() => onChange(Math.min(max, value + 1))}
         aria-label={`Increase ${label.toLowerCase()}`}
-        className="flex h-10 w-10 items-center justify-center rounded-r-full cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+        className="flex h-10 w-10 items-center justify-center rounded-r-full transition-transform duration-150 active:scale-90 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
       >
         <Plus className="h-4 w-4" aria-hidden="true" />
       </button>

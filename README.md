@@ -1,6 +1,6 @@
-# Coffee Store — Telegram Mini App, Web Storefront & Staff Portal
+# Kampot Coffee — Telegram Mini App, Web Storefront & Staff Portal
 
-A full-stack coffee ordering and pickup platform built as a TypeScript monorepo. A single React SPA adapts seamlessly between **Telegram Mini App** (iOS, Android, Desktop) and **Standalone Web**, backed by a **Fastify 5** modular monolith, **PostgreSQL 16 (Drizzle ORM)**, **Stripe Sandbox** payments, **Server-Sent Events (SSE)** live order updates, and a role-based **Staff & Admin Portal**.
+A full-stack specialty coffee ordering and pickup platform for **Kampot Coffee** (Phnom Penh) built as a TypeScript monorepo. A single React SPA adapts seamlessly between **Telegram Mini App** (iOS, Android, Desktop) and **Standalone Web**, backed by a **Fastify 5** modular monolith, **PostgreSQL 16 (Drizzle ORM)**, **Stripe Sandbox** payments, **Server-Sent Events (SSE)** live order updates, **Telegram Bot commands**, and a role-based **Staff & Admin Portal**.
 
 ---
 
@@ -8,17 +8,19 @@ A full-stack coffee ordering and pickup platform built as a TypeScript monorepo.
 
 ### Customer Storefront (Telegram Mini App & Standalone Web)
 - **Adaptive Platform Layer:** Isolated `PlatformAdapter` abstracts Telegram WebView (`initData` silent authentication, native `BackButton`, theme sync, safe-area insets) from standard web browsers (email/password auth with `HttpOnly` cookies).
+- **Phnom Penh Multi-Location Pickup:** Interactive Leaflet map (`/map`) and branch picker modal across 5 Phnom Penh pickup locations (**BKK1 Flagship**, **Toul Kork**, **Riverside**, **Russian Market**, **Koh Pich**).
+- **Custom Promotional Banner Carousel:** Full-bleed responsive carousel (`apps/web/public/assets/banners/banner-1.*`, `banner-2.*`, `banner-3.*`) with automatic image format detection (`.webp`, `.jpg`, `.jpeg`, `.png`) and editorial fallbacks.
 - **Interactive Menu & Drink Configurator:** Category tabs, search, Light/Dark mode, and dynamic option groups (`Hot`/`Iced` temperature modes that toggle iced-only options like `Ice Level` and `Salted Cold Foam`) with live USD cent calculation.
-- **Server-Persisted Cart & Authoritative Pricing:** All option ownership checks, availability checks, and total calculations are enforced server-side in integer USD cents with immutable order snapshots.
+- **Server-Persisted Cart & Authoritative Pricing:** All option ownership checks, availability checks, and total calculations are enforced server-side in integer USD cents with immutable order snapshots (`KC-1001`, etc.).
 - **Stripe Sandbox Checkout:** Embedded Stripe Payment Element with strict test-mode guards (`sk_test_` / `pk_test_` / `whsec_`) and raw-body HMAC-verified webhooks (`payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`) with idempotent transaction handling.
-- **Real-Time Order Tracking & Telegram Alerts:** Live status updates via SSE (`/api/orders/stream`) and best-effort Telegram Bot DMs (`paid`, `ready_for_pickup`, `canceled`) when customers opt in.
-- **Store Pickup Map:** Interactive Leaflet map (`/map`) displaying store location, operating hours, and pickup instructions.
+- **Real-Time Order Tracking & Single-Receipt Telegram Updates:** Live status updates via SSE (`/api/orders/stream`) and single-message live Telegram receipt DMs that edit the original receipt in place (`editMessageText`) as baristas advance the order (`paid` → `preparing` → `ready_for_pickup` → `completed` or `canceled`).
+- **Telegram Bot Commands:** Built-in webhook handler (`POST /api/webhooks/telegram`) supporting `/start`, `/menu`, `/orders`, `/status [order#]`, `/locations`, `/hours`, and `/help`.
 
 ### Staff & Admin Portal (`/staff`)
 - **Role-Based Access Control (RBAC):** Separate staff session cookie (`coffee_staff_sid`) with `staff` (Barista) and `admin` (Owner) roles.
 - **Live Pickup Queue:** Real-time SSE ticket feed (`/api/staff/orders/stream`) with atomic status transitions (`paid` → `preparing` → `ready_for_pickup` → `completed`, or `canceled` with required reason).
 - **Menu & Availability Management:** Baristas can toggle items `Sold Out` / `Restock`; Admins have full CRUD over menu items, prices, and image paths.
-- **Store Settings & Staff Accounts:** Admins can toggle store open/closed status (`is_open`), update pickup details, and manage staff accounts.
+- **Phnom Penh Branches, Store Settings & Bot Sync:** Admins can toggle master store and individual Phnom Penh branches Open/Closed, sync Telegram bot commands, and manage staff accounts.
 
 ---
 
@@ -136,10 +138,14 @@ stripe listen --forward-to localhost:3001/api/webhooks/stripe
 ```
 Copy the printed `whsec_...` signing secret into `STRIPE_WEBHOOK_SECRET` in `.env` and restart the API.
 
-### Telegram Mini App (`@BotFather`)
+### Telegram Mini App & Bot Commands (`@BotFather`)
 1. Expose your local or deployed HTTPS storefront URL (e.g., via `cloudflared tunnel --url http://localhost:5173` or a Vercel deployment).
-2. Add the HTTPS origin to `FRONTEND_ORIGIN` and set `TELEGRAM_BOT_TOKEN` in `.env`.
-3. In `@BotFather`, point your **Main Mini App**, **Menu Button** (`/setmenubutton`), or **Direct Link** (`/newapp`) to your HTTPS URL.
+2. Add the HTTPS origin to `FRONTEND_ORIGIN` and set `TELEGRAM_BOT_TOKEN` (and optional `TELEGRAM_WEBHOOK_SECRET`) in `.env`.
+3. Register the bot commands (`/start`, `/menu`, `/orders`, `/status`, `/locations`, `/hours`, `/help`), menu button, and webhook automatically by running:
+   ```bash
+   pnpm telegram:setup
+   ```
+4. For custom promotional banners on the menu page, drop up to 3 landscape images into `apps/web/public/assets/banners/` named `banner-1.webp`, `banner-2.webp`, and `banner-3.webp` (or `.jpg` / `.png`).
 
 ---
 

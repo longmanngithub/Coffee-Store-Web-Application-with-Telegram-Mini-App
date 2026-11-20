@@ -62,8 +62,7 @@ export function ReceiptPrinter({
               <span
                 className={`h-2.5 w-2.5 rounded-full ${isPrinting ? 'printer-led-active' : ''}`}
                 style={{
-                  backgroundColor: isPrinting ? '#34D399' : '#1FA362',
-                  boxShadow: isPrinting ? '0 0 8px #34D399' : '0 0 4px rgba(31, 163, 98, 0.6)'
+                  backgroundColor: isPrinting ? '#34D399' : '#1FA362'
                 }}
                 aria-hidden="true"
               />
@@ -106,11 +105,11 @@ export function ReceiptPrinter({
                   <span>{order.status === 'canceled' ? 'CANCELED RECEIPT' : 'ORDER CONFIRMED'}</span>
                 </div>
                 <h2 className="mt-2.5 text-[1.125rem] font-extrabold tracking-tight text-[#18201B]">
-                  {store?.storeName ?? 'Coffee'}
+                  {order.pickupLocationName ?? store?.storeName ?? 'Kampot Coffee'}
                 </h2>
-                {store?.pickupAddress ? (
+                {order.pickupLocationAddress ?? store?.pickupAddress ? (
                   <p className="mt-0.5 text-[0.75rem] leading-snug text-[#5A665F]">
-                    {store.pickupAddress}
+                    {order.pickupLocationAddress ?? store?.pickupAddress}
                   </p>
                 ) : null}
                 {store?.operatingHoursText ? (
@@ -136,6 +135,18 @@ export function ReceiptPrinter({
                   <span className="text-[#626E66]">DATE</span>
                   <span className="text-[#18201B]">{placedDate}</span>
                 </div>
+                {(order.status === 'paid' || order.status === 'preparing') && order.estimatedReadyAt ? (
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#626E66]">EST. PICKUP</span>
+                    <span className="font-semibold text-[#007A3D]">
+                      ~{order.estimatedPrepMinutes ?? 5} min ·{' '}
+                      {new Date(order.estimatedReadyAt).toLocaleTimeString(undefined, {
+                        hour: 'numeric',
+                        minute: '2-digit'
+                      })}
+                    </span>
+                  </div>
+                ) : null}
                 <div className="flex items-center justify-between">
                   <span className="text-[#626E66]">PAYMENT</span>
                   <span className="text-[#18201B]">

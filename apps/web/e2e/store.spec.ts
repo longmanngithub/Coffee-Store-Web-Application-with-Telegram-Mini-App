@@ -22,7 +22,7 @@ test('Desktop customer flow: menu filters, configurator, web registration, cart 
 
   await page.goto('/');
   await expect(page.getByText('Open for Pickup')).toBeVisible();
-  await expect(page.getByText(/42 Artisan Lane/).first()).toBeVisible();
+  await expect(page.getByText(/BKK1 Flagship/).first()).toBeVisible();
   await expect(page.locator('a[href^="/drink/"]')).toHaveCount(9);
   await expect(page.getByRole('navigation', { name: 'Mobile navigation' })).toBeHidden();
 
@@ -111,7 +111,7 @@ test('Desktop customer flow: menu filters, configurator, web registration, cart 
   await expect(page.getByText('4242 4242 4242 4242')).toBeVisible();
 
   await page.getByRole('button', { name: /Continue to Simulated Payment · \$16\.00/i }).click();
-  await expect(page.getByRole('heading', { name: /Pay Order CF-/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /Pay Order KC-/ })).toBeVisible();
 
   await expect(page.getByRole('button', { name: 'Cancel Unpaid Order' })).toBeVisible({ timeout: 10000 });
   await page.getByRole('button', { name: 'Cancel Unpaid Order' }).click();

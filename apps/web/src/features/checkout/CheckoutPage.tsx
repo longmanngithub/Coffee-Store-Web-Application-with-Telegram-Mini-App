@@ -3,7 +3,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Loader2, MapPin } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { formatUsdCents, type OrderDto, type PaymentIntentResponseDto } from '@coffee/shared';
+import {
+  estimateOrderPrepMinutes,
+  formatEtaMinutesRange,
+  formatUsdCents,
+  type OrderDto,
+  type PaymentIntentResponseDto
+} from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { CupTicket } from '../../design-system/CupTicket.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
@@ -14,6 +20,8 @@ import { api, ApiClientError } from '../../lib/apiClient.js';
 import { getStripeAppearance, getStripePromise } from '../../lib/stripe.js';
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
+import { usePickupLocation } from '../map/PickupLocationContext.js';
+import { PickupLocationPickerModal } from '../map/PickupLocationPickerModal.js';
 
 function StripePaymentForm({
   order,
@@ -145,7 +153,9 @@ export function CheckoutPage() {
   const qc = useQueryClient();
   const { isTelegram, colorScheme } = usePlatform();
   const { customer, isLoading: authLoading } = useCustomerAuth();
+  const { selectedLocation } = usePickupLocation();
   const { showToast } = useToast();
+  const [locationPickerOpen, setLocationPickerOpen] = useState(false);
 
   usePlatformBackButton(true, () => navigate('/cart'));
 
@@ -153,7 +163,8 @@ export function CheckoutPage() {
 
   const storeQuery = useQuery({
     queryKey: ['store'],
-    queryFn: async () => (await api.store.get()).store
+    queryFn: () => api.store.get(),
+    select: (data) => data.store
   });
 
   const cartQuery = useQuery({
@@ -215,7 +226,11 @@ export function CheckoutPage() {
   });
 
   const createOrderMutation = useMutation({
-    mutationFn: () => api.orders.create({ pickupName: pickupName.trim() }),
+    mutationFn: () =>
+      api.orders.create({
+        pickupName: pickupName.trim(),
+        ...(selectedLocation ? { pickupLocationId: selectedLocation.id } : {})
+      }),
     onSuccess: (res) => {
       setActiveOrder(res.order);
       setSearchParams({ orderId: res.order.id }, { replace: true });
@@ -380,7 +395,7 @@ export function CheckoutPage() {
       {checkoutError ? <ErrorBanner message={checkoutError} /> : null}
 
       {/* Pickup Counter Summary */}
-      {store ? (
+      {store || selectedLocation ? (
         <section className="surface-card rounded-2xl p-4 space-y-2">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5">
@@ -390,22 +405,56 @@ export function CheckoutPage() {
                 aria-hidden="true"
               />
               <div>
-                <div className="font-semibold">{store.pickupAddress}</div>
+                <div className="font-semibold">
+                  {activeOrder
+                    ? (activeOrder.pickupLocationName ?? store?.storeName ?? 'Kampot Coffee')
+                    : (selectedLocation?.name ?? store?.pickupAddress)}
+                </div>
                 <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-                  {store.pickupInstructions}
+                  {activeOrder
+                    ? (activeOrder.pickupLocationAddress ?? store?.pickupAddress)
+                    : (selectedLocation?.address ?? store?.pickupInstructions)}
                 </p>
+                {!activeOrder && selectedLocation ? (
+                  <p className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                    {selectedLocation.pickupInstructions}
+                  </p>
+                ) : null}
+                {!activeOrder && cart ? (
+                  <p
+                    className="tabular-nums mt-1 text-[0.75rem] font-semibold"
+                    style={{ color: 'var(--accent-primary)' }}
+                  >
+                    Est. pickup time: ~{formatEtaMinutesRange(estimateOrderPrepMinutes(cart.totalItemsCount))}
+                  </p>
+                ) : null}
               </div>
             </div>
-            <Link
-              to="/map"
-              className="shrink-0 rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90"
-              style={{
-                backgroundColor: 'var(--accent-tint)',
-                color: 'var(--accent-primary)'
-              }}
-            >
-              View Map
-            </Link>
+            <div className="flex shrink-0 items-center gap-2">
+              {!activeOrder ? (
+                <button
+                  type="button"
+                  onClick={() => setLocationPickerOpen(true)}
+                  className="rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                >
+                  Change
+                </button>
+              ) : null}
+              <Link
+                to="/map"
+                className="rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90"
+                style={{
+                  backgroundColor: 'var(--accent-tint)',
+                  color: 'var(--accent-primary)'
+                }}
+              >
+                View Map
+              </Link>
+            </div>
           </div>
         </section>
       ) : null}
@@ -452,7 +501,11 @@ export function CheckoutPage() {
 
           <Button
             className="w-full"
-            disabled={!pickupName.trim() || !store?.isOpen}
+            disabled={
+              !pickupName.trim() ||
+              !store?.isOpen ||
+              (selectedLocation ? !selectedLocation.isOpen : false)
+            }
             loading={createOrderMutation.isPending}
             loadingLabel="Preparing Sandbox Checkout…"
             onClick={() => createOrderMutation.mutate()}
@@ -546,6 +599,10 @@ export function CheckoutPage() {
           </Button>
         </div>
       </ModalDialog>
+      <PickupLocationPickerModal
+        open={locationPickerOpen}
+        onOpenChange={setLocationPickerOpen}
+      />
     </div>
   );
 }

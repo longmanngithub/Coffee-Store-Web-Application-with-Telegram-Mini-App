@@ -17,13 +17,16 @@ import { OrderRealtimeHub } from './modules/realtime/hub.js';
 import { registerRealtimeRoutes } from './modules/realtime/routes.js';
 import { registerStaffRoutes } from './modules/staff/routes.js';
 import { registerStoreRoutes } from './modules/store/routes.js';
+import { DefaultTelegramBotClient, type TelegramBotClient } from './modules/telegram/bot.js';
 import { DefaultTelegramNotifier, type TelegramNotifier } from './modules/telegram/notifier.js';
+import { registerTelegramRoutes } from './modules/telegram/routes.js';
 
 export interface BuildAppOptions {
   env: AppEnv;
   db: AppDb;
   stripeGateway?: StripeGateway;
   telegramNotifier?: TelegramNotifier;
+  telegramBotClient?: TelegramBotClient;
   enableRateLimit?: boolean;
   logger?: boolean;
 }
@@ -117,6 +120,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const telegramNotifier =
     options.telegramNotifier ??
     new DefaultTelegramNotifier(env.TELEGRAM_BOT_TOKEN, fastify.log, telegramAppBaseUrl);
+  const telegramBotClient =
+    options.telegramBotClient ??
+    new DefaultTelegramBotClient(env.TELEGRAM_BOT_TOKEN, fastify.log);
 
   fastify.get('/api/health', async () => {
     await db.execute(sql`SELECT 1`);
@@ -137,6 +143,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   registerPaymentRoutes(fastify, db, env, stripeGateway, telegramNotifier, realtimeHub);
   registerStaffRoutes(fastify, db, env, telegramNotifier, realtimeHub);
   registerRealtimeRoutes(fastify, db, env, realtimeHub);
+  registerTelegramRoutes(fastify, db, env, telegramBotClient, telegramAppBaseUrl);
 
   return fastify;
 }

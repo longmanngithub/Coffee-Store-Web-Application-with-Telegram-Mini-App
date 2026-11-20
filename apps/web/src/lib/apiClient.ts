@@ -9,6 +9,7 @@ import type {
   OrderDto,
   OrderStatus,
   PaymentIntentResponseDto,
+  PickupLocationDto,
   ProductDetailDto,
   ProductSummaryDto,
   StaffRole,
@@ -95,12 +96,37 @@ export interface StaffMenuResponse {
 
 export const api = {
   store: {
-    get: () => request<{ store: StoreSettingsDto }>('/api/store'),
+    get: () => request<{ store: StoreSettingsDto; locations: PickupLocationDto[] }>('/api/store'),
     update: (payload: Partial<Omit<StoreSettingsDto, 'currency' | 'updatedAt'>>) =>
       request<{ store: StoreSettingsDto }>('/api/staff/store', {
         method: 'PATCH',
         body: JSON.stringify(payload)
       })
+  },
+
+  locations: {
+    list: () => request<{ locations: PickupLocationDto[] }>('/api/locations'),
+    update: (
+      locationId: string,
+      payload: Partial<
+        Pick<
+          PickupLocationDto,
+          'name' | 'district' | 'address' | 'pickupInstructions' | 'operatingHoursText' | 'isOpen'
+        >
+      >
+    ) =>
+      request<{ location: PickupLocationDto }>(`/api/staff/locations/${locationId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      })
+  },
+
+  staffTelegram: {
+    syncCommands: () =>
+      request<{ ok: boolean; commands: Array<{ command: string; description: string }> }>(
+        '/api/staff/telegram/sync-commands',
+        { method: 'POST' }
+      )
   },
 
   menu: {
@@ -172,7 +198,7 @@ export const api = {
   },
 
   orders: {
-    create: (payload: { pickupName: string }) =>
+    create: (payload: { pickupName: string; pickupLocationId?: string }) =>
       request<{ order: OrderDto }>('/api/orders', {
         method: 'POST',
         body: JSON.stringify(payload)

@@ -47,7 +47,7 @@ export class RealStripeGateway implements StripeGateway {
           enabled: true,
           allow_redirects: 'never'
         },
-        description: `Coffee Pickup Order ${input.orderNumber} (Sandbox)`,
+        description: `Kampot Coffee Pickup Order ${input.orderNumber} (Sandbox)`,
         metadata: {
           orderId: input.orderId,
           orderNumber: input.orderNumber,

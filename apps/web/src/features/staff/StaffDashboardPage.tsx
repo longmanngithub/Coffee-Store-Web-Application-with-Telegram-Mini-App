@@ -22,6 +22,8 @@ const ACTIVE_QUEUE = new Set(['paid', 'preparing', 'ready_for_pickup']);
 interface DayBucket {
   key: string;
   label: string;
+  dateLabel: string;
+  isToday: boolean;
   revenueCents: number;
   orderCount: number;
 }
@@ -38,7 +40,8 @@ export function StaffDashboardPage() {
 
   const storeQuery = useQuery({
     queryKey: ['store'],
-    queryFn: async () => (await api.store.get()).store,
+    queryFn: () => api.store.get(),
+    select: (data) => data.store,
     staleTime: 30_000
   });
 
@@ -75,7 +78,15 @@ export function StaffDashboardPage() {
       d.setDate(d.getDate() - i);
       const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
       const label = d.toLocaleDateString(undefined, { weekday: 'short' });
-      const bucket: DayBucket = { key, label, revenueCents: 0, orderCount: 0 };
+      const dateLabel = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      const bucket: DayBucket = {
+        key,
+        label,
+        dateLabel,
+        isToday: i === 0,
+        revenueCents: 0,
+        orderCount: 0
+      };
       buckets.push(bucket);
       bucketByKey.set(key, bucket);
     }
@@ -177,6 +188,7 @@ export function StaffDashboardPage() {
       {/* KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
+          index={0}
           label="Total Revenue"
           value={formatUsdCents(metrics.totalRevenueCents)}
           sublabel={`Today: ${formatUsdCents(metrics.todayRevenueCents)} (${metrics.todayOrdersCount} orders)`}
@@ -184,6 +196,7 @@ export function StaffDashboardPage() {
           accent="var(--accent-primary)"
         />
         <KpiCard
+          index={1}
           label="Active Queue"
           value={String(metrics.activeCount)}
           sublabel={`${metrics.breakdown.paid} confirmed · ${metrics.breakdown.preparing} preparing`}
@@ -191,6 +204,7 @@ export function StaffDashboardPage() {
           accent="var(--price-accent)"
         />
         <KpiCard
+          index={2}
           label="Completed Pickups"
           value={String(metrics.completedCount)}
           sublabel={`${metrics.canceledCount} canceled overall`}
@@ -198,6 +212,7 @@ export function StaffDashboardPage() {
           accent="var(--accent-primary)"
         />
         <KpiCard
+          index={3}
           label="Avg Order Value"
           value={formatUsdCents(metrics.avgOrderCents)}
           sublabel={`${totalProducts} drinks · ${soldOutProducts} sold out`}
@@ -208,50 +223,56 @@ export function StaffDashboardPage() {
       {/* Charts Row: 7-Day Trend Chart + Order Status Donut */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* 7-Day Revenue / Orders Chart */}
-        <section className="surface-card space-y-4 rounded-3xl p-5 lg:col-span-8">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[1rem] font-bold tracking-tight">7-Day Performance</h2>
-              <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                {hoveredDayIdx !== null && metrics.buckets[hoveredDayIdx]
-                  ? `${metrics.buckets[hoveredDayIdx]!.label}: ${formatUsdCents(
-                      metrics.buckets[hoveredDayIdx]!.revenueCents
-                    )} · ${metrics.buckets[hoveredDayIdx]!.orderCount} orders`
-                  : 'Hover or tap any bar to inspect daily volume'}
-              </p>
+        <section className="animate-section-reveal surface-card flex flex-col justify-between gap-5 rounded-3xl p-5 lg:col-span-8">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[1rem] font-bold tracking-tight">7-Day Performance</h2>
+                <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                  {hoveredDayIdx !== null && metrics.buckets[hoveredDayIdx]
+                    ? `${metrics.buckets[hoveredDayIdx]!.dateLabel}: ${formatUsdCents(
+                        metrics.buckets[hoveredDayIdx]!.revenueCents
+                      )} · ${metrics.buckets[hoveredDayIdx]!.orderCount} ${
+                        metrics.buckets[hoveredDayIdx]!.orderCount === 1 ? 'order' : 'orders'
+                      }`
+                    : 'Hover or tap any column to inspect daily volume'}
+                </p>
+              </div>
+
+              <div
+                className="inline-flex rounded-full p-1"
+                style={{ backgroundColor: 'var(--bg-subtle)' }}
+                role="group"
+                aria-label="Chart metric"
+              >
+                <button
+                  type="button"
+                  aria-pressed={chartMetric === 'revenue'}
+                  onClick={() => setChartMetric('revenue')}
+                  className="min-h-[30px] rounded-full px-3 text-[0.75rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
+                  style={{
+                    backgroundColor: chartMetric === 'revenue' ? 'var(--bg-surface)' : 'transparent',
+                    color: chartMetric === 'revenue' ? 'var(--text-primary)' : 'var(--text-secondary)'
+                  }}
+                >
+                  Revenue
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={chartMetric === 'orders'}
+                  onClick={() => setChartMetric('orders')}
+                  className="min-h-[30px] rounded-full px-3 text-[0.75rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
+                  style={{
+                    backgroundColor: chartMetric === 'orders' ? 'var(--bg-surface)' : 'transparent',
+                    color: chartMetric === 'orders' ? 'var(--text-primary)' : 'var(--text-secondary)'
+                  }}
+                >
+                  Orders
+                </button>
+              </div>
             </div>
 
-            <div
-              className="inline-flex rounded-full p-1"
-              style={{ backgroundColor: 'var(--bg-subtle)' }}
-              role="group"
-              aria-label="Chart metric"
-            >
-              <button
-                type="button"
-                aria-pressed={chartMetric === 'revenue'}
-                onClick={() => setChartMetric('revenue')}
-                className="min-h-[30px] rounded-full px-3 text-[0.75rem] font-semibold cursor-pointer"
-                style={{
-                  backgroundColor: chartMetric === 'revenue' ? 'var(--bg-surface)' : 'transparent',
-                  color: chartMetric === 'revenue' ? 'var(--text-primary)' : 'var(--text-secondary)'
-                }}
-              >
-                Revenue
-              </button>
-              <button
-                type="button"
-                aria-pressed={chartMetric === 'orders'}
-                onClick={() => setChartMetric('orders')}
-                className="min-h-[30px] rounded-full px-3 text-[0.75rem] font-semibold cursor-pointer"
-                style={{
-                  backgroundColor: chartMetric === 'orders' ? 'var(--bg-surface)' : 'transparent',
-                  color: chartMetric === 'orders' ? 'var(--text-primary)' : 'var(--text-secondary)'
-                }}
-              >
-                Orders
-              </button>
-            </div>
+            <SevenDaySummaryStrip buckets={metrics.buckets} metric={chartMetric} />
           </div>
 
           <SevenDayBarChart
@@ -263,7 +284,7 @@ export function StaffDashboardPage() {
         </section>
 
         {/* Order Status Donut + Channel Split */}
-        <section className="surface-card flex flex-col justify-between gap-5 rounded-3xl p-5 lg:col-span-4">
+        <section className="animate-section-reveal surface-card flex flex-col justify-between gap-5 rounded-3xl p-5 lg:col-span-4">
           <div className="space-y-4">
             <h2 className="text-[1rem] font-bold tracking-tight">Order Status Mix</h2>
             <StatusDonutChart
@@ -289,6 +310,7 @@ export function StaffDashboardPage() {
               style={{ backgroundColor: 'var(--bg-subtle)' }}
             >
               <div
+                className="transition-all duration-500 ease-out"
                 style={{
                   width: `${
                     metrics.totalOrders > 0
@@ -299,6 +321,7 @@ export function StaffDashboardPage() {
                 }}
               />
               <div
+                className="transition-all duration-500 ease-out"
                 style={{
                   width: `${
                     metrics.totalOrders > 0
@@ -326,7 +349,7 @@ export function StaffDashboardPage() {
       {/* Bottom Row: Top Selling Drinks + Recent Orders */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Top Selling Drinks */}
-        <section className="surface-card space-y-4 rounded-3xl p-5 lg:col-span-6">
+        <section className="animate-section-reveal surface-card space-y-4 rounded-3xl p-5 lg:col-span-6">
           <div className="flex items-center justify-between">
             <h2 className="text-[1rem] font-bold tracking-tight">Top Selling Drinks</h2>
             {staff?.role === 'admin' ? (
@@ -384,7 +407,7 @@ export function StaffDashboardPage() {
                       style={{ backgroundColor: 'var(--bg-subtle)' }}
                     >
                       <div
-                        className="h-full rounded-full transition-all"
+                        className="h-full rounded-full transition-all duration-500 ease-out"
                         style={{
                           width: `${pct}%`,
                           backgroundColor: 'var(--accent-primary)'
@@ -399,7 +422,7 @@ export function StaffDashboardPage() {
         </section>
 
         {/* Recent Orders Feed */}
-        <section className="surface-card overflow-hidden rounded-3xl lg:col-span-6">
+        <section className="animate-section-reveal surface-card overflow-hidden rounded-3xl lg:col-span-6">
           <div
             className="flex items-center justify-between border-b px-5 py-4"
             style={{ borderColor: 'var(--border-subtle)' }}
@@ -426,7 +449,7 @@ export function StaffDashboardPage() {
               {orders.slice(0, 5).map((order) => (
                 <div
                   key={order.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5"
+                  className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <div className="min-w-0">
@@ -464,6 +487,74 @@ export function StaffDashboardPage() {
   );
 }
 
+function SevenDaySummaryStrip({
+  buckets,
+  metric
+}: {
+  buckets: DayBucket[];
+  metric: 'revenue' | 'orders';
+}) {
+  const values = buckets.map((b) => (metric === 'revenue' ? b.revenueCents : b.orderCount));
+  const total = values.reduce((sum, v) => sum + v, 0);
+  const avg = Math.round(total / Math.max(1, buckets.length));
+
+  let peakIdx = 0;
+  for (let i = 1; i < values.length; i++) {
+    if ((values[i] ?? 0) > (values[peakIdx] ?? 0)) {
+      peakIdx = i;
+    }
+  }
+  const peakVal = values[peakIdx] ?? 0;
+  const peakBucket = buckets[peakIdx];
+
+  const formatMetric = (v: number) =>
+    metric === 'revenue' ? formatUsdCents(v) : `${v} ${v === 1 ? 'order' : 'orders'}`;
+
+  return (
+    <div
+      className="grid grid-cols-3 gap-2 rounded-2xl border px-3.5 py-2.5"
+      style={{
+        backgroundColor: 'var(--bg-canvas)',
+        borderColor: 'var(--border-subtle)'
+      }}
+    >
+      <div>
+        <div className="text-[0.6875rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+          7-Day Total
+        </div>
+        <div className="tabular-nums text-[0.9375rem] font-bold">{formatMetric(total)}</div>
+      </div>
+      <div>
+        <div className="text-[0.6875rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+          Daily Avg
+        </div>
+        <div className="tabular-nums text-[0.9375rem] font-bold">{formatMetric(avg)}</div>
+      </div>
+      <div>
+        <div className="text-[0.6875rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+          Peak Day
+        </div>
+        <div className="tabular-nums truncate text-[0.9375rem] font-bold">
+          {peakVal > 0 && peakBucket
+            ? `${peakBucket.label} (${metric === 'revenue' ? formatUsdCents(peakVal) : peakVal})`
+            : '—'}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function computeNiceMaxTick(maxVal: number, metric: 'revenue' | 'orders'): number {
+  if (metric === 'orders') {
+    if (maxVal <= 4) return 4;
+    return Math.ceil(maxVal / 4) * 4;
+  }
+  const dollars = maxVal / 100;
+  if (dollars <= 20) return 2000;
+  const stepDollars = Math.ceil(dollars / 4 / 5) * 5;
+  return stepDollars * 4 * 100;
+}
+
 function SevenDayBarChart({
   buckets,
   metric,
@@ -476,107 +567,122 @@ function SevenDayBarChart({
   onHover: (idx: number | null) => void;
 }) {
   const values = buckets.map((b) => (metric === 'revenue' ? b.revenueCents : b.orderCount));
-  const maxVal = Math.max(1, ...values);
+  const rawMax = Math.max(0, ...values);
+  const maxTick = computeNiceMaxTick(rawMax, metric);
+  const ticks = [maxTick, maxTick * 0.75, maxTick * 0.5, maxTick * 0.25, 0];
 
-  const width = 560;
-  const height = 210;
-  const padTop = 20;
-  const padBottom = 30;
-  const plotHeight = height - padTop - padBottom;
-  const slotWidth = width / Math.max(1, buckets.length);
-  const barWidth = Math.min(38, slotWidth * 0.48);
+  const formatAxisTick = (v: number) =>
+    metric === 'revenue' ? `$${Math.round(v / 100)}` : String(Math.round(v));
 
   return (
-    <div className="w-full overflow-x-auto">
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="h-52 w-full min-w-[340px]"
-        role="img"
-        aria-label={`7-day ${metric} bar chart`}
-      >
-        {/* Subtle horizontal guide lines */}
-        {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-          const y = padTop + plotHeight * (1 - ratio);
-          return (
-            <line
-              key={ratio}
-              x1={8}
-              x2={width - 8}
-              y1={y}
-              y2={y}
-              stroke="var(--border-subtle)"
-              strokeDasharray={ratio === 0 ? undefined : '4 4'}
-              strokeWidth={1}
-            />
-          );
-        })}
+    <div
+      className="flex flex-1 flex-col justify-end pt-1"
+      role="img"
+      aria-label={`7-day ${metric} bar chart`}
+    >
+      <div className="flex items-stretch gap-2.5 sm:gap-3">
+        {/* Y-Axis Labels */}
+        <div
+          className="tabular-nums flex flex-col justify-between pb-8 pt-6 text-right text-[0.6875rem] font-medium"
+          style={{ color: 'var(--text-secondary)' }}
+          aria-hidden="true"
+        >
+          {ticks.map((tick) => (
+            <span key={tick} className="leading-none">
+              {formatAxisTick(tick)}
+            </span>
+          ))}
+        </div>
 
-        {/* Bars & Labels */}
-        {buckets.map((bucket, idx) => {
-          const val = values[idx] ?? 0;
-          const barHeight = val > 0 ? Math.max(8, (val / maxVal) * plotHeight) : 4;
-          const x = idx * slotWidth + (slotWidth - barWidth) / 2;
-          const y = padTop + plotHeight - barHeight;
-          const isHovered = hoveredIdx === idx;
-          const displayVal =
-            metric === 'revenue'
-              ? val > 0
-                ? formatUsdCents(val)
-                : '$0'
-              : String(val);
-
-          return (
-            <g
-              key={bucket.key}
-              className="cursor-pointer"
-              onMouseEnter={() => onHover(idx)}
-              onMouseLeave={() => onHover(null)}
-              onClick={() => onHover(isHovered ? null : idx)}
-            >
-              {/* Value label above bar */}
-              <text
-                x={x + barWidth / 2}
-                y={Math.max(12, y - 6)}
-                textAnchor="middle"
-                fontSize="10.5"
-                fontWeight={isHovered ? '700' : '600'}
-                fill={isHovered ? 'var(--text-primary)' : 'var(--text-secondary)'}
-              >
-                {displayVal}
-              </text>
-
-              {/* Bar */}
-              <rect
-                x={x}
-                y={y}
-                width={barWidth}
-                height={barHeight}
-                rx={barWidth / 2}
-                fill={
-                  val === 0
-                    ? 'var(--bg-subtle)'
-                    : metric === 'revenue'
-                      ? 'var(--accent-primary)'
-                      : 'var(--price-accent)'
-                }
-                opacity={hoveredIdx === null || isHovered ? 1 : 0.45}
+        {/* Full-Width Interactive 7-Column Plot */}
+        <div className="relative flex-1">
+          {/* Edge-to-edge Horizontal Guide Lines */}
+          <div
+            className="pointer-events-none absolute inset-x-0 bottom-8 top-6 flex flex-col justify-between"
+            aria-hidden="true"
+          >
+            {ticks.map((tick) => (
+              <div
+                key={tick}
+                className={tick === 0 ? 'w-full border-b' : 'w-full border-b border-dashed'}
+                style={{ borderColor: 'var(--border-subtle)' }}
               />
+            ))}
+          </div>
 
-              {/* Day label */}
-              <text
-                x={x + barWidth / 2}
-                y={height - 8}
-                textAnchor="middle"
-                fontSize="11.5"
-                fontWeight={isHovered ? '700' : '500'}
-                fill={isHovered ? 'var(--text-primary)' : 'var(--text-secondary)'}
-              >
-                {bucket.label}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
+          <div className="relative z-10 grid h-[235px] grid-cols-7 gap-1.5 sm:gap-3">
+            {buckets.map((bucket, idx) => {
+              const val = values[idx] ?? 0;
+              const pct = maxTick > 0 && val > 0 ? Math.max(6, Math.round((val / maxTick) * 100)) : 0;
+              const isHovered = hoveredIdx === idx;
+              const dimmed = hoveredIdx !== null && !isHovered;
+              const barColor =
+                val === 0
+                  ? 'var(--border-subtle)'
+                  : metric === 'revenue'
+                    ? 'var(--accent-primary)'
+                    : 'var(--price-accent)';
+              const displayVal =
+                metric === 'revenue'
+                  ? val > 0
+                    ? formatUsdCents(val)
+                    : '$0'
+                  : String(val);
+
+              return (
+                <button
+                  key={bucket.key}
+                  type="button"
+                  onMouseEnter={() => onHover(idx)}
+                  onMouseLeave={() => onHover(null)}
+                  onFocus={() => onHover(idx)}
+                  onBlur={() => onHover(null)}
+                  onClick={() => onHover(isHovered ? null : idx)}
+                  className="group flex h-full flex-col justify-end rounded-2xl px-0.5 transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.03] cursor-pointer"
+                  aria-label={`${bucket.dateLabel}: ${displayVal}`}
+                >
+                  {/* Value & Bar Track */}
+                  <div className="flex w-full flex-1 flex-col items-center justify-end pb-0 pt-6">
+                    <div
+                      className="tabular-nums mb-1.5 text-[0.6875rem] font-semibold transition-colors sm:text-[0.75rem]"
+                      style={{
+                        color: isHovered || val > 0 ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        opacity: dimmed ? 0.45 : 1
+                      }}
+                    >
+                      {displayVal}
+                    </div>
+                    <div className="flex w-full flex-1 items-end justify-center">
+                      <div
+                        className="w-full max-w-[44px] transition-all duration-500 ease-out"
+                        style={{
+                          height: pct > 0 ? `${pct}%` : '4px',
+                          borderRadius: pct > 0 ? '10px 10px 4px 4px' : '9999px',
+                          backgroundColor: barColor,
+                          opacity: dimmed ? 0.4 : 1
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* X-Axis Day Label */}
+                  <div className="flex h-8 flex-col items-center justify-center pt-1">
+                    <span
+                      className="text-[0.75rem] leading-tight"
+                      style={{
+                        fontWeight: bucket.isToday || isHovered ? 700 : 500,
+                        color: bucket.isToday || isHovered ? 'var(--text-primary)' : 'var(--text-secondary)'
+                      }}
+                    >
+                      {bucket.isToday ? 'Today' : bucket.label}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -632,6 +738,7 @@ function StatusDonutChart({
                     strokeDasharray={`${dash} ${circumference - dash}`}
                     strokeDashoffset={-currentOffset}
                     strokeLinecap="butt"
+                    className="transition-all duration-500 ease-out"
                   />
                 );
               })
@@ -671,12 +778,14 @@ function StatusDonutChart({
 }
 
 function KpiCard({
+  index = 0,
   label,
   value,
   sublabel,
   icon: Icon,
   accent
 }: {
+  index?: number;
   label: string;
   value: string;
   sublabel: string;
@@ -684,7 +793,10 @@ function KpiCard({
   accent?: string;
 }) {
   return (
-    <div className="surface-card rounded-3xl p-5">
+    <div
+      className="animate-card-reveal surface-card rounded-3xl p-5 transition-transform duration-200 hover:-translate-y-0.5"
+      style={{ animationDelay: `${index * 45}ms` }}
+    >
       <div className="flex items-center justify-between">
         <span className="text-[0.8125rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
           {label}

@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { UserPlus } from 'lucide-react';
+import { Bot, MapPin, UserPlus } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { StaffRole } from '@coffee/shared';
+import type { PickupLocationDto, StaffRole } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { SelectField } from '../../design-system/SelectField.js';
 import { StoreOpenBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
@@ -17,7 +18,7 @@ export function StaffSettingsPage() {
 
   const storeQuery = useQuery({
     queryKey: ['store'],
-    queryFn: async () => (await api.store.get()).store
+    queryFn: () => api.store.get()
   });
 
   const usersQuery = useQuery({
@@ -44,7 +45,7 @@ export function StaffSettingsPage() {
   );
 
   useEffect(() => {
-    const s = storeQuery.data;
+    const s = storeQuery.data?.store;
     if (s) {
       setStoreName(s.storeName);
       setTagline(s.tagline);
@@ -53,16 +54,41 @@ export function StaffSettingsPage() {
       setOperatingHoursText(s.operatingHoursText);
       setIsOpen(s.isOpen);
     }
-  }, [storeQuery.data]);
+  }, [storeQuery.data?.store]);
 
   const updateStoreMutation = useMutation({
     mutationFn: (payload: Parameters<typeof api.store.update>[0]) => api.store.update(payload),
     onSuccess: (res) => {
-      qc.setQueryData(['store'], res.store);
+      qc.setQueryData(['store'], (prev: { store: typeof res.store; locations: PickupLocationDto[] } | undefined) => ({
+        store: res.store,
+        locations: prev?.locations ?? []
+      }));
       showToast('Store settings saved');
     },
     onError: (err) => {
       showToast(err instanceof ApiClientError ? err.message : 'Save failed.', 'error');
+    }
+  });
+
+  const toggleLocationMutation = useMutation({
+    mutationFn: ({ id, isOpen: nextOpen }: { id: string; isOpen: boolean }) =>
+      api.locations.update(id, { isOpen: nextOpen }),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ['store'] });
+      showToast(`${res.location.name} is now ${res.location.isOpen ? 'Open' : 'Closed'}`);
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to update location.', 'error');
+    }
+  });
+
+  const syncTelegramCommandsMutation = useMutation({
+    mutationFn: () => api.staffTelegram.syncCommands(),
+    onSuccess: (res) => {
+      showToast(`Synced ${res.commands.length} Telegram Bot commands`);
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Telegram sync failed.', 'error');
     }
   });
 
@@ -132,7 +158,7 @@ export function StaffSettingsPage() {
             isOpen
           });
         }}
-        className="surface-card space-y-4 rounded-2xl p-5"
+        className="animate-section-reveal surface-card space-y-4 rounded-2xl p-5"
       >
         <div className="flex items-center justify-between gap-4 border-b pb-4" style={{ borderColor: 'var(--border-subtle)' }}>
           <div>
@@ -263,8 +289,87 @@ export function StaffSettingsPage() {
         </div>
       </form>
 
+      {/* Phnom Penh Pickup Locations */}
+      <section className="animate-section-reveal space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <MapPin className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+            <h2 className="text-[1.125rem] font-semibold">Phnom Penh Pickup Locations</h2>
+          </div>
+          <span className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+            {storeQuery.data?.locations.length ?? 0} branches
+          </span>
+        </div>
+
+        <div className="space-y-2.5">
+          {storeQuery.data?.locations.map((loc, idx) => (
+            <div
+              key={loc.id}
+              className="animate-card-reveal surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4 transition-transform duration-200 hover:-translate-y-0.5"
+              style={{ animationDelay: `${idx * 40}ms` }}
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold">{loc.name}</span>
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[0.75rem] font-semibold"
+                    style={{
+                      backgroundColor: loc.isOpen
+                        ? 'var(--signal-ready-bg)'
+                        : 'var(--signal-danger-bg)',
+                      color: loc.isOpen ? 'var(--signal-ready)' : 'var(--signal-danger)'
+                    }}
+                  >
+                    {loc.isOpen ? 'Open' : 'Closed'}
+                  </span>
+                </div>
+                <div className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                  {loc.district} · {loc.address} · {loc.operatingHoursText}
+                </div>
+              </div>
+
+              <Button
+                size="sm"
+                variant={loc.isOpen ? 'secondary' : 'primary'}
+                loading={
+                  toggleLocationMutation.isPending &&
+                  toggleLocationMutation.variables?.id === loc.id
+                }
+                onClick={() =>
+                  toggleLocationMutation.mutate({ id: loc.id, isOpen: !loc.isOpen })
+                }
+              >
+                {loc.isOpen ? 'Close Branch' : 'Open Branch'}
+              </Button>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Telegram Bot Commands Sync */}
+      <section className="animate-section-reveal surface-card flex flex-wrap items-center justify-between gap-4 rounded-2xl p-5">
+        <div className="flex items-start gap-3">
+          <Bot className="mt-0.5 h-5 w-5 shrink-0" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+          <div>
+            <h2 className="text-[1rem] font-semibold">Kampot Coffee Telegram Bot Commands</h2>
+            <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+              Register /start, /menu, /orders, /status, /locations, /hours, and /help with Telegram Bot API.
+            </p>
+          </div>
+        </div>
+        <Button
+          size="sm"
+          variant="secondary"
+          loading={syncTelegramCommandsMutation.isPending}
+          loadingLabel="Syncing…"
+          onClick={() => syncTelegramCommandsMutation.mutate()}
+        >
+          Sync Bot Commands
+        </Button>
+      </section>
+
       {/* Staff Accounts */}
-      <section className="space-y-4">
+      <section className="animate-section-reveal space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-[1.125rem] font-semibold">Staff Accounts</h2>
           <Button size="sm" variant="secondary" onClick={() => setNewStaffOpen(true)}>
@@ -274,10 +379,11 @@ export function StaffSettingsPage() {
         </div>
 
         <div className="space-y-2.5">
-          {usersQuery.data?.map((u) => (
+          {usersQuery.data?.map((u, idx) => (
             <div
               key={u.id}
-              className="surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4"
+              className="animate-card-reveal surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4 transition-transform duration-200 hover:-translate-y-0.5"
+              style={{ animationDelay: `${idx * 40}ms` }}
             >
               <div>
                 <div className="flex items-center gap-2">
@@ -375,7 +481,7 @@ export function StaffSettingsPage() {
               required
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
+              className="h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
               style={{
                 backgroundColor: 'var(--bg-canvas)',
                 borderColor: 'var(--border-subtle)',
@@ -394,7 +500,7 @@ export function StaffSettingsPage() {
               required
               value={newEmail}
               onChange={(e) => setNewEmail(e.target.value)}
-              className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
+              className="h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
               style={{
                 backgroundColor: 'var(--bg-canvas)',
                 borderColor: 'var(--border-subtle)',
@@ -408,20 +514,14 @@ export function StaffSettingsPage() {
               <label htmlFor="new-staff-role" className="block text-[0.8125rem] font-semibold">
                 Role
               </label>
-              <select
+              <SelectField
                 id="new-staff-role"
                 value={newRole}
                 onChange={(e) => setNewRole(e.target.value as StaffRole)}
-                className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
-                style={{
-                  backgroundColor: 'var(--bg-canvas)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
               >
                 <option value="staff">Barista (Staff)</option>
                 <option value="admin">Admin (Owner)</option>
-              </select>
+              </SelectField>
             </div>
 
             <div className="space-y-1">
@@ -436,7 +536,7 @@ export function StaffSettingsPage() {
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="Min 8 characters"
-                className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
+                className="h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
                 style={{
                   backgroundColor: 'var(--bg-canvas)',
                   borderColor: 'var(--border-subtle)',

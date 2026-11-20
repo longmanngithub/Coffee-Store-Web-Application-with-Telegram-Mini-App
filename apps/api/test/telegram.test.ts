@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildOrderNotificationKeyboard,
+  DefaultTelegramNotifier,
   formatOrderNotificationHtml
 } from '../src/modules/telegram/notifier.js';
 import { verifyTelegramInitData } from '../src/modules/telegram/verifyInitData.js';
@@ -87,19 +88,29 @@ describe('verifyTelegramInitData', () => {
   });
 });
 
-describe('Telegram rich order notifications', () => {
-  it('formats itemized order details, progress tracker, and pickup info as escaped HTML', () => {
+describe('Telegram rich order notifications & single-receipt live edits', () => {
+  const silentLogger = { warn: () => {} };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('formats itemized order details, progress tracker, and Kampot Coffee Phnom Penh pickup info as escaped HTML', () => {
     const html = formatOrderNotificationHtml({
       telegramUserId: '99887766',
       allowsWriteToPm: true,
       orderId: 'order-123',
-      orderNumber: 'CF-1042',
+      orderNumber: 'KC-1042',
       status: 'preparing',
       pickupName: 'Alex <Roast>',
-      storeName: 'Coffee',
-      pickupAddress: '42 Artisan Lane, Suite 101',
+      storeName: 'Kampot Coffee',
+      pickupLocationName: 'Kampot Coffee — BKK1 Flagship',
+      pickupAddress: '#28 Street 306, Sangkat Boeung Keng Kang 1, Phnom Penh',
       pickupInstructions: 'Pick up at the espresso bar',
-      operatingHoursText: 'Mon–Sun, 07:00 – 19:00',
+      operatingHoursText: 'Mon–Sun, 06:30 – 20:00',
+      estimatedPrepMinutes: 6,
+      estimatedReadyAt: '2026-11-20T02:15:00.000Z',
       totalCents: 1025,
       currency: 'USD',
       items: [
@@ -113,15 +124,18 @@ describe('Telegram rich order notifications', () => {
       ]
     });
 
-    expect(html).toContain('Now Preparing Your Drinks');
-    expect(html).toContain('<code>CF-1042</code>');
+    expect(html).toContain('Kampot Coffee — Now Preparing Your Drinks');
+    expect(html).toContain('<code>KC-1042</code>');
     expect(html).toContain('Alex &lt;Roast&gt;');
     expect(html).toContain('<b>● Confirmed</b> → <b>● Preparing</b> → ○ Ready → ○ Picked Up');
     expect(html).toContain('2× Caffe Latte');
     expect(html).toContain('Iced · Large 16 oz · Oat Milk');
     expect(html).toContain('Less ice &amp; extra foam');
     expect(html).toContain('$10.25 USD');
-    expect(html).toContain('42 Artisan Lane, Suite 101');
+    expect(html).toContain('Kampot Coffee — BKK1 Flagship');
+    expect(html).toContain('#28 Street 306, Sangkat Boeung Keng Kang 1, Phnom Penh');
+    expect(html).toContain('Est. Pickup:');
+    expect(html).toContain('~6 min');
   });
 
   it('builds inline web_app keyboard buttons for HTTPS origins and omits them for HTTP', () => {
@@ -130,30 +144,141 @@ describe('Telegram rich order notifications', () => {
         telegramUserId: '99887766',
         allowsWriteToPm: true,
         orderId: 'order-123',
-        orderNumber: 'CF-1042',
+        orderNumber: 'KC-1042',
         status: 'paid'
       },
-      'https://coffee.example.com/'
+      'https://kampot.example.com/'
     );
 
     expect(kb?.inline_keyboard).toHaveLength(2);
     expect(kb?.inline_keyboard[0]?.[0]?.web_app?.url).toBe(
-      'https://coffee.example.com/orders/order-123'
+      'https://kampot.example.com/orders/order-123'
     );
-    expect(kb?.inline_keyboard[0]?.[1]?.web_app?.url).toBe('https://coffee.example.com/orders');
-    expect(kb?.inline_keyboard[1]?.[0]?.web_app?.url).toBe('https://coffee.example.com/map');
-    expect(kb?.inline_keyboard[1]?.[1]?.web_app?.url).toBe('https://coffee.example.com/');
+    expect(kb?.inline_keyboard[0]?.[1]?.web_app?.url).toBe('https://kampot.example.com/orders');
+    expect(kb?.inline_keyboard[1]?.[0]?.web_app?.url).toBe('https://kampot.example.com/map');
+    expect(kb?.inline_keyboard[1]?.[1]?.web_app?.url).toBe('https://kampot.example.com/');
 
     const httpKb = buildOrderNotificationKeyboard(
       {
         telegramUserId: '99887766',
         allowsWriteToPm: true,
         orderId: 'order-123',
-        orderNumber: 'CF-1042',
+        orderNumber: 'KC-1042',
         status: 'paid'
       },
       'http://localhost:5173'
     );
     expect(httpKb).toBeUndefined();
+  });
+
+  it('sends a new message once when existingMessageId is absent, then edits the same message on subsequent updates', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, result: { message_id: 777 } })
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, result: { message_id: 777 } })
+      });
+
+    vi.stubGlobal('fetch', fetchMock);
+    const notifier = new DefaultTelegramNotifier('bot-token', silentLogger);
+
+    const first = await notifier.notifyOrderStatus({
+      telegramUserId: '99887766',
+      allowsWriteToPm: true,
+      existingMessageId: null,
+      orderId: 'order-123',
+      orderNumber: 'KC-1042',
+      status: 'paid'
+    });
+    expect(first).toEqual({ messageId: 777 });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      'https://api.telegram.org/botbot-token/sendMessage',
+      expect.any(Object)
+    );
+
+    const second = await notifier.notifyOrderStatus({
+      telegramUserId: '99887766',
+      allowsWriteToPm: true,
+      existingMessageId: first.messageId,
+      orderId: 'order-123',
+      orderNumber: 'KC-1042',
+      status: 'preparing'
+    });
+    expect(second).toEqual({ messageId: 777 });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'https://api.telegram.org/botbot-token/editMessageText',
+      expect.objectContaining({
+        body: expect.stringContaining('"message_id":777')
+      })
+    );
+  });
+
+  it('does not send a duplicate message when Telegram responds "message is not modified"', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      json: async () => ({
+        ok: false,
+        description: 'Bad Request: message is not modified'
+      })
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    const notifier = new DefaultTelegramNotifier('bot-token', silentLogger);
+
+    const res = await notifier.notifyOrderStatus({
+      telegramUserId: '99887766',
+      allowsWriteToPm: true,
+      existingMessageId: 777,
+      orderId: 'order-123',
+      orderNumber: 'KC-1042',
+      status: 'preparing'
+    });
+
+    expect(res).toEqual({ messageId: 777 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to sendMessage if the original receipt message was deleted by the user', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        json: async () => ({
+          ok: false,
+          description: 'Bad Request: message to edit not found'
+        })
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, result: { message_id: 888 } })
+      });
+
+    vi.stubGlobal('fetch', fetchMock);
+    const notifier = new DefaultTelegramNotifier('bot-token', silentLogger);
+
+    const res = await notifier.notifyOrderStatus({
+      telegramUserId: '99887766',
+      allowsWriteToPm: true,
+      existingMessageId: 777,
+      orderId: 'order-123',
+      orderNumber: 'KC-1042',
+      status: 'ready_for_pickup'
+    });
+
+    expect(res).toEqual({ messageId: 888 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0]?.[0]).toContain('/editMessageText');
+    expect(fetchMock.mock.calls[1]?.[0]).toContain('/sendMessage');
   });
 });

@@ -8,6 +8,7 @@ import type {
   MenuResponseDto,
   OrderDto,
   PaymentIntentResponseDto,
+  PickupLocationDto,
   ProductDetailDto
 } from '@coffee/shared';
 import { buildApp } from '../src/app.js';
@@ -20,8 +21,10 @@ import type {
   StripeGateway,
   StripePaymentIntentData
 } from '../src/modules/payments/gateway.js';
+import type { TelegramBotClient, TelegramBotCommand } from '../src/modules/telegram/bot.js';
 import type {
   OrderNotificationPayload,
+  TelegramNotificationResult,
   TelegramNotifier
 } from '../src/modules/telegram/notifier.js';
 
@@ -112,10 +115,34 @@ class TestStripeGateway implements StripeGateway {
 
 class SpyTelegramNotifier implements TelegramNotifier {
   readonly sent: OrderNotificationPayload[] = [];
+  private nextMessageId = 9001;
 
-  async notifyOrderStatus(payload: OrderNotificationPayload): Promise<void> {
+  async notifyOrderStatus(payload: OrderNotificationPayload): Promise<TelegramNotificationResult> {
     this.sent.push(payload);
+    if (payload.existingMessageId) {
+      return { messageId: payload.existingMessageId };
+    }
+    return { messageId: this.nextMessageId++ };
   }
+}
+
+class SpyTelegramBotClient implements TelegramBotClient {
+  readonly messages: Array<{ chatId: string | number; text: string }> = [];
+  readonly syncedCommands: Array<readonly TelegramBotCommand[]> = [];
+
+  async sendMessage(params: { chatId: string | number; text: string }): Promise<void> {
+    this.messages.push({ chatId: params.chatId, text: params.text });
+  }
+
+  async answerCallbackQuery(): Promise<void> {}
+
+  async setMyCommands(commands: readonly TelegramBotCommand[]): Promise<void> {
+    this.syncedCommands.push(commands);
+  }
+
+  async setWebhook(): Promise<void> {}
+
+  async setChatMenuButton(): Promise<void> {}
 }
 
 function extractCookie(setCookieHeader: string | string[] | undefined, name: string): string {
@@ -127,7 +154,7 @@ function extractCookie(setCookieHeader: string | string[] | undefined, name: str
   return match.split(';')[0]!;
 }
 
-describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
+describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
   const testDatabaseUrl =
     process.env.TEST_DATABASE_URL ?? 'postgresql://coffee:coffee@localhost:5432/coffee_test';
 
@@ -140,6 +167,7 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
     STRIPE_SECRET_KEY: 'sk_test_integration_suite',
     STRIPE_WEBHOOK_SECRET: 'whsec_integration_suite_secret',
     TELEGRAM_BOT_TOKEN: '123456:integration_test_bot_token',
+    TELEGRAM_WEBHOOK_SECRET: 'tg_secret_test_token',
     TELEGRAM_INIT_DATA_MAX_AGE_SECONDS: '900',
     SEED_ADMIN_EMAIL: 'admin@coffee.local',
     SEED_ADMIN_PASSWORD: 'change-me-admin-123',
@@ -152,6 +180,7 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
   let app: FastifyInstance;
   let stripeGateway: TestStripeGateway;
   let telegramNotifier: SpyTelegramNotifier;
+  let telegramBotClient: SpyTelegramBotClient;
 
   beforeAll(async () => {
     await runMigrations(testDatabaseUrl);
@@ -181,6 +210,7 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
         auth_identities,
         customers,
         staff_users,
+        pickup_locations,
         store_settings
       RESTART IDENTITY CASCADE
     `);
@@ -189,11 +219,13 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
 
     stripeGateway = new TestStripeGateway(env.STRIPE_SECRET_KEY);
     telegramNotifier = new SpyTelegramNotifier();
+    telegramBotClient = new SpyTelegramBotClient();
     app = await buildApp({
       env,
       db,
       stripeGateway,
       telegramNotifier,
+      telegramBotClient,
       enableRateLimit: false,
       logger: false
     });
@@ -208,7 +240,7 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
     }
   });
 
-  it('checks /api/health, /api/store, and /api/menu catalog', async () => {
+  it('checks /api/health, /api/store, /api/locations, and /api/menu catalog', async () => {
     const health = await app.inject({ method: 'GET', url: '/api/health' });
     expect(health.statusCode).toBe(200);
     expect(health.json()).toEqual({ ok: true, database: 'connected', stripeMode: 'sandbox' });
@@ -216,9 +248,23 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
     const menuRes = await app.inject({ method: 'GET', url: '/api/menu' });
     expect(menuRes.statusCode).toBe(200);
     const menu = menuRes.json() as MenuResponseDto;
-    expect(menu.store.storeName).toBe('Coffee');
+    expect(menu.store.storeName).toBe('Kampot Coffee');
+    expect(menu.locations).toHaveLength(5);
+    expect(menu.locations.map((l) => l.slug)).toEqual([
+      'bkk1-flagship',
+      'toul-kork-tk',
+      'riverside-sisowath',
+      'russian-market-ttp',
+      'koh-pich'
+    ]);
     expect(menu.categories).toHaveLength(3);
     expect(menu.products).toHaveLength(9);
+
+    const locsRes = await app.inject({ method: 'GET', url: '/api/locations' });
+    expect(locsRes.statusCode).toBe(200);
+    const locs = locsRes.json().locations as PickupLocationDto[];
+    expect(locs).toHaveLength(5);
+    expect(locs.every((l) => l.address.includes('Phnom Penh'))).toBe(true);
 
     const detailRes = await app.inject({ method: 'GET', url: '/api/menu/caffe-latte' });
     expect(detailRes.statusCode).toBe(200);
@@ -368,20 +414,29 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
     expect(cartBody.items[0]!.unitTotalCents).toBe(800);
     expect(cartBody.subtotalCents).toBe(1600);
 
-    // 4. Create pickup order CF-1001
+    // 4. Create pickup order KC-1001 at Toul Kork branch
+    const locationsList = (
+      await app.inject({ method: 'GET', url: '/api/locations' })
+    ).json().locations as PickupLocationDto[];
+    const toulKork = locationsList.find((l) => l.slug === 'toul-kork-tk')!;
+
     const orderRes = await app.inject({
       method: 'POST',
       url: '/api/orders',
       headers: { authorization: `Bearer ${tgToken}` },
-      payload: { pickupName: 'Alex' }
+      payload: { pickupName: 'Alex', pickupLocationId: toulKork.id }
     });
     expect(orderRes.statusCode).toBe(201);
     const createdOrder = orderRes.json().order as OrderDto;
-    expect(createdOrder.orderNumber).toBe('CF-1001');
+    expect(createdOrder.orderNumber).toBe('KC-1001');
+    expect(createdOrder.pickupLocationId).toBe(toulKork.id);
+    expect(createdOrder.pickupLocationName).toBe('Kampot Coffee — Toul Kork');
     expect(createdOrder.status).toBe('pending_payment');
     expect(createdOrder.totalCents).toBe(1600);
+    expect(createdOrder.estimatedPrepMinutes).toBeGreaterThanOrEqual(4);
+    expect(createdOrder.estimatedReadyAt).toBeTruthy();
 
-    // 5. Admin edits Caffe Latte price -> existing order CF-1001 snapshot remains immutable ($16.00)!
+    // 5. Admin edits Caffe Latte price -> existing order KC-1001 snapshot remains immutable ($16.00)!
     const adminLogin = await app.inject({
       method: 'POST',
       url: '/api/auth/staff/login',
@@ -513,12 +568,14 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
     ).json().cart as CartDto;
     expect(cartAfterPay.items).toHaveLength(0);
 
-    // Telegram received 'paid' DM notification once
+    // Telegram received 'paid' DM notification once (creates single receipt message 9001)
     expect(telegramNotifier.sent).toHaveLength(1);
     expect(telegramNotifier.sent[0]).toMatchObject({
       telegramUserId: '555001',
-      orderNumber: 'CF-1001',
-      status: 'paid'
+      orderNumber: 'KC-1001',
+      status: 'paid',
+      existingMessageId: null,
+      pickupLocationName: 'Kampot Coffee — Toul Kork'
     });
 
     // 7. Staff RBAC & Pickup State Machine
@@ -566,7 +623,7 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
     });
     expect(cancelNoReason.statusCode).toBe(400);
 
-    // Advance paid -> preparing -> ready_for_pickup -> completed
+    // Advance paid -> preparing -> ready_for_pickup -> completed (each edits the same message 9001)
     const toPrep = await app.inject({
       method: 'PATCH',
       url: `/api/staff/orders/${createdOrder.id}/status`,
@@ -577,8 +634,9 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
     expect(toPrep.json().order.status).toBe('preparing');
     expect(telegramNotifier.sent).toHaveLength(2);
     expect(telegramNotifier.sent[1]).toMatchObject({
-      orderNumber: 'CF-1001',
-      status: 'preparing'
+      orderNumber: 'KC-1001',
+      status: 'preparing',
+      existingMessageId: 9001
     });
 
     const toReady = await app.inject({
@@ -591,8 +649,9 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
     expect(toReady.json().order.status).toBe('ready_for_pickup');
     expect(telegramNotifier.sent).toHaveLength(3);
     expect(telegramNotifier.sent[2]).toMatchObject({
-      orderNumber: 'CF-1001',
-      status: 'ready_for_pickup'
+      orderNumber: 'KC-1001',
+      status: 'ready_for_pickup',
+      existingMessageId: 9001
     });
 
     const toDone = await app.inject({
@@ -603,11 +662,57 @@ describe('Coffee Store API Integration Tests (Real PostgreSQL)', () => {
     });
     expect(toDone.statusCode).toBe(200);
     expect(toDone.json().order.status).toBe('completed');
+    expect(toDone.json().order.estimatedPrepMinutes).toBeNull();
+    expect(toDone.json().order.estimatedReadyAt).toBeNull();
     expect(telegramNotifier.sent).toHaveLength(4);
     expect(telegramNotifier.sent[3]).toMatchObject({
-      orderNumber: 'CF-1001',
-      status: 'completed'
+      orderNumber: 'KC-1001',
+      status: 'completed',
+      existingMessageId: 9001
     });
+
+    // Telegram Bot commands webhook (/start, /locations, /menu, /status, /hours, /help) & admin sync
+    const badBotHook = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/telegram',
+      headers: { 'x-telegram-bot-api-secret-token': 'wrong-secret' },
+      payload: { message: { message_id: 1, chat: { id: 555001, type: 'private' }, text: '/start' } }
+    });
+    expect(badBotHook.statusCode).toBe(401);
+
+    for (const cmd of ['/start', '/locations', '/menu', '/orders', '/status KC-1001', '/hours', '/help']) {
+      const hookRes = await app.inject({
+        method: 'POST',
+        url: '/api/webhooks/telegram',
+        headers: { 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET! },
+        payload: {
+          message: {
+            message_id: 10,
+            chat: { id: 555001, type: 'private' },
+            from: { id: 555001, first_name: 'Alex' },
+            text: cmd
+          }
+        }
+      });
+      expect(hookRes.statusCode).toBe(200);
+    }
+
+    expect(telegramBotClient.messages).toHaveLength(7);
+    expect(telegramBotClient.messages[0]!.text).toContain('Kampot Coffee');
+    expect(telegramBotClient.messages[1]!.text).toContain('Phnom Penh Pickup Locations');
+    expect(telegramBotClient.messages[1]!.text).toContain('BKK1 Flagship');
+    expect(telegramBotClient.messages[2]!.text).toContain('Caffe Latte');
+    expect(telegramBotClient.messages[4]!.text).toContain('KC-1001');
+    expect(telegramBotClient.messages[4]!.text).toContain('Picked Up');
+
+    const syncRes = await app.inject({
+      method: 'POST',
+      url: '/api/staff/telegram/sync-commands',
+      headers: { cookie: adminCookie }
+    });
+    expect(syncRes.statusCode).toBe(200);
+    expect(telegramBotClient.syncedCommands).toHaveLength(1);
+    expect(telegramBotClient.syncedCommands[0]!.map((c) => c.command)).toContain('locations');
 
     // Barista toggles drink availability
     const soldOutRes = await app.inject({

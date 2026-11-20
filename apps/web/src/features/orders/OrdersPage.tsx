@@ -150,8 +150,8 @@ export function OrdersPage() {
             In Progress
           </h2>
           <div className="space-y-3.5">
-            {active.map((order) => (
-              <ActiveOrderCard key={order.id} order={order} />
+            {active.map((order, idx) => (
+              <ActiveOrderCard key={order.id} order={order} index={idx} />
             ))}
           </div>
         </section>
@@ -188,7 +188,7 @@ export function OrdersPage() {
   );
 }
 
-function ActiveOrderCard({ order }: { order: OrderDto }) {
+function ActiveOrderCard({ order, index }: { order: OrderDto; index: number }) {
   const step = STEP_INDEX[order.status];
   const dateLabel = new Date(order.createdAt).toLocaleString(undefined, {
     month: 'short',
@@ -200,7 +200,8 @@ function ActiveOrderCard({ order }: { order: OrderDto }) {
   return (
     <Link
       to={`/orders/${order.id}`}
-      className="surface-card group block space-y-4 rounded-3xl p-5 transition-transform hover:-translate-y-0.5"
+      className="animate-card-reveal surface-card group block space-y-4 rounded-3xl p-5 transition-transform duration-200 hover:-translate-y-0.5 active:scale-[0.99]"
+      style={{ animationDelay: `${Math.min(index, 6) * 45}ms` }}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
@@ -209,15 +210,32 @@ function ActiveOrderCard({ order }: { order: OrderDto }) {
               {order.orderNumber}
             </span>
             <OrderStatusBadge status={order.status} />
+            {(order.status === 'paid' || order.status === 'preparing') && order.estimatedPrepMinutes ? (
+              <span
+                className="tabular-nums rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold"
+                style={{
+                  backgroundColor: 'var(--accent-tint)',
+                  color: 'var(--accent-primary)'
+                }}
+              >
+                Est. ~{order.estimatedPrepMinutes} min
+              </span>
+            ) : null}
           </div>
           <div
-            className="flex items-center gap-1.5 text-[0.8125rem]"
+            className="flex flex-wrap items-center gap-1.5 text-[0.8125rem]"
             style={{ color: 'var(--text-secondary)' }}
           >
             <Clock className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{dateLabel}</span>
             <span>·</span>
             <span>Pickup for {order.pickupName}</span>
+            {order.pickupLocationName ? (
+              <>
+                <span>·</span>
+                <span>{order.pickupLocationName}</span>
+              </>
+            ) : null}
           </div>
         </div>
 
@@ -311,6 +329,7 @@ function PastOrderRow({ order }: { order: OrderDto }) {
         <p className="truncate text-[0.875rem] font-medium">{itemsPreview}</p>
         <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
           {itemCount} {itemCount === 1 ? 'drink' : 'drinks'} · {dateLabel}
+          {order.pickupLocationName ? ` · ${order.pickupLocationName}` : ''}
         </div>
       </div>
 

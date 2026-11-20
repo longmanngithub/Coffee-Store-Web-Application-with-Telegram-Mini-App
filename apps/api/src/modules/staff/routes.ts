@@ -17,10 +17,10 @@ import { hashPassword } from '../../lib/crypto.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
-import { loadStoreSettings } from '../catalog/queries.js';
-import { loadOrderDtoById, loadOrdersDtos, loadTelegramRecipient } from '../orders/queries.js';
+import { loadOrderDtoById, loadOrdersDtos } from '../orders/queries.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
+import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
 
 function mapStaffDto(row: typeof staffUsers.$inferSelect): StaffUserDto {
   return {
@@ -170,37 +170,12 @@ export function registerStaffRoutes(
           body.status === 'completed' ||
           body.status === 'canceled')
       ) {
-        const [recipient, store] = await Promise.all([
-          loadTelegramRecipient(db, updatedOrder.customerId),
-          loadStoreSettings(db)
-        ]);
-        if (recipient) {
-          await telegramNotifier.notifyOrderStatus({
-            telegramUserId: recipient.telegramUserId,
-            allowsWriteToPm: recipient.allowsWriteToPm,
-            orderId: updatedOrder.id,
-            orderNumber: updatedOrder.orderNumber,
-            status: body.status,
-            pickupName: fullOrder?.pickupName ?? updatedOrder.pickupName,
-            storeName: store.storeName,
-            pickupAddress: store.pickupAddress,
-            pickupInstructions: store.pickupInstructions,
-            operatingHoursText: store.operatingHoursText,
-            subtotalCents: fullOrder?.subtotalCents ?? updatedOrder.subtotalCents,
-            totalCents: fullOrder?.totalCents ?? updatedOrder.totalCents,
-            currency: fullOrder?.currency ?? updatedOrder.currency.trim(),
-            createdAt: fullOrder?.createdAt ?? updatedOrder.createdAt.toISOString(),
-            paidAt: fullOrder?.paidAt ?? updatedOrder.paidAt?.toISOString() ?? null,
-            items: fullOrder?.items.map((item) => ({
-              productName: item.productName,
-              quantity: item.quantity,
-              lineTotalCents: item.lineTotalCents,
-              modifiers: item.options.map((o) => o.optionLabel),
-              specialInstructions: item.specialInstructions
-            })),
-            cancelReason: updatedOrder.cancelReason
-          });
-        }
+        await notifyAndPersistOrderReceipt({
+          db,
+          telegramNotifier,
+          orderId: updatedOrder.id,
+          status: body.status
+        });
       }
 
       return { order: fullOrder };

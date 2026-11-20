@@ -14,7 +14,7 @@ import { usePlatform } from '../platform/context.js';
 type MobileTabKey = 'home' | 'orders' | 'cart' | 'account';
 
 function getActiveMobileTab(pathname: string): MobileTabKey | null {
-  if (pathname === '/' || pathname.startsWith('/drinks/')) return 'home';
+  if (pathname === '/' || pathname.startsWith('/drink/')) return 'home';
   if (pathname === '/orders' || pathname.startsWith('/orders/')) return 'orders';
   if (pathname === '/cart' || pathname.startsWith('/checkout')) return 'cart';
   if (pathname === '/auth') return 'account';
@@ -78,7 +78,8 @@ export function CustomerShell() {
 
   const storeQuery = useQuery({
     queryKey: ['store'],
-    queryFn: async () => (await api.store.get()).store,
+    queryFn: () => api.store.get(),
+    select: (data) => data.store,
     staleTime: 30_000
   });
 
@@ -109,7 +110,7 @@ export function CustomerShell() {
       >
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
           <Link to="/" className="shrink-0 rounded-xl focus-visible:outline-2">
-            <BrandMark storeName={store?.storeName ?? 'Coffee'} compact />
+            <BrandMark storeName={store?.storeName ?? 'Kampot Coffee'} compact />
           </Link>
 
           {/* Desktop Navigation (>=768px) */}
@@ -130,7 +131,8 @@ export function CustomerShell() {
                 <span>Bag</span>
                 {cartCount > 0 ? (
                   <span
-                    className="tabular-nums rounded-full px-2 py-0.5 text-[0.75rem] font-bold"
+                    key={cartCount}
+                    className="animate-pop tabular-nums rounded-full px-2 py-0.5 text-[0.75rem] font-bold"
                     style={{
                       backgroundColor: 'var(--accent-primary)',
                       color: 'var(--on-accent)'
@@ -175,7 +177,13 @@ export function CustomerShell() {
             />
           </div>
         ) : null}
-        <Outlet />
+        {isMapRoute ? (
+          <Outlet />
+        ) : (
+          <div key={location.pathname} className="animate-page-enter">
+            <Outlet />
+          </div>
+        )}
       </main>
 
       {/* Desktop Footer (Standalone Web only, hidden on full-screen /map) */}
@@ -191,8 +199,8 @@ export function CustomerShell() {
             <div className="flex items-center gap-3">
               <span>
                 {store
-                  ? `${store.storeName} · ${store.pickupAddress} · ${store.operatingHoursText}`
-                  : 'Coffee'}
+                  ? `${store.storeName} · Phnom Penh · ${store.operatingHoursText}`
+                  : 'Kampot Coffee · Phnom Penh'}
               </span>
               <Link
                 to="/map"
@@ -281,8 +289,8 @@ export function CustomerShell() {
                 borderColor: 'var(--bg-surface)',
                 transform: isActive ? 'scale(1.06)' : 'scale(1)',
                 boxShadow: isActive
-                  ? '0 0 0 2px var(--accent-primary), var(--shadow-fab)'
-                  : 'inset 0 1px 0 rgba(255, 255, 255, 0.25), var(--shadow-fab)'
+                  ? '0 0 0 2px var(--accent-primary), 0 4px 12px rgba(0, 0, 0, 0.14)'
+                  : '0 4px 12px rgba(0, 0, 0, 0.14)'
               })}
             >
               <MapPin className="h-6 w-6" strokeWidth={2.25} aria-hidden="true" />
@@ -375,7 +383,8 @@ function MobileTabLink({
         <Icon className="h-5 w-5" strokeWidth={active ? 2.25 : 1.85} aria-hidden="true" />
         {badge !== undefined ? (
           <span
-            className="tabular-nums absolute -right-2.5 -top-2 min-w-[17px] rounded-full px-1 text-center text-[0.625rem] font-bold leading-[17px]"
+            key={badge}
+            className="animate-pop tabular-nums absolute -right-2.5 -top-2 min-w-[17px] rounded-full px-1 text-center text-[0.625rem] font-bold leading-[17px]"
             style={{
               backgroundColor: 'var(--accent-primary)',
               color: 'var(--on-accent)'

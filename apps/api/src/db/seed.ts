@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { eq } from 'drizzle-orm';
+import { eq, like, or } from 'drizzle-orm';
 import { parseEnv, type AppEnv } from '../config/env.js';
 import { hashPassword } from '../lib/crypto.js';
 import { createDb, type AppDb } from './client.js';
@@ -8,6 +8,7 @@ import {
   categories,
   optionGroups,
   optionValues,
+  pickupLocations,
   productOptionGroups,
   products,
   staffUsers,
@@ -16,20 +17,108 @@ import {
 
 export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
   // 1. Store settings singleton
+  const kampotDefaults = {
+    storeName: 'Kampot Coffee',
+    tagline: 'Small-batch Cambodian espresso & cold craft, roasted for Phnom Penh.',
+    pickupAddress: 'Kampot Coffee — BKK1 Flagship, #28 Street 306, Boeung Keng Kang 1, Phnom Penh',
+    pickupInstructions:
+      'Order ahead and pick up at your chosen Kampot Coffee bar counter in Phnom Penh using your order number (e.g., KC-1004).',
+    operatingHoursText: 'Mon–Sun, 06:30 – 20:00'
+  };
+
   await db
     .insert(storeSettings)
     .values({
       id: 1,
-      storeName: 'Coffee',
-      tagline: 'Small-batch espresso & cold craft, brewed to order.',
-      pickupAddress: 'Coffee — Counter Pickup, 42 Artisan Lane, Suite 101',
-      pickupInstructions:
-        'Order ahead and pick up at the espresso bar counter using your order number (e.g., CF-1004).',
-      operatingHoursText: 'Mon–Sun, 07:00 – 19:00',
+      ...kampotDefaults,
       isOpen: true,
       currency: 'USD'
     })
     .onConflictDoNothing({ target: storeSettings.id });
+
+  await db
+    .update(storeSettings)
+    .set({
+      ...kampotDefaults,
+      updatedAt: new Date()
+    })
+    .where(or(eq(storeSettings.storeName, 'Coffee'), like(storeSettings.pickupAddress, '%42 Artisan Lane%')));
+
+  // 1b. Phnom Penh pickup locations
+  const locationSeeds = [
+    {
+      slug: 'bkk1-flagship',
+      name: 'Kampot Coffee — BKK1 Flagship',
+      district: 'Boeung Keng Kang 1',
+      address: '#28 Street 306, Sangkat Boeung Keng Kang 1, Khan Boeung Keng Kang, Phnom Penh',
+      pickupInstructions: 'Pick up at the main espresso bar inside the courtyard using your order number.',
+      operatingHoursText: 'Mon–Sun, 06:30 – 20:00',
+      latitude: 11.5529,
+      longitude: 104.9255,
+      isOpen: true,
+      isDefault: true,
+      sortOrder: 1
+    },
+    {
+      slug: 'toul-kork-tk',
+      name: 'Kampot Coffee — Toul Kork',
+      district: 'Toul Kork',
+      address: '#14 Street 315, near TK Avenue, Sangkat Boeung Kak 1, Khan Toul Kork, Phnom Penh',
+      pickupInstructions: 'Express counter pickup beside the Street 315 glass entrance.',
+      operatingHoursText: 'Mon–Sun, 06:30 – 20:30',
+      latitude: 11.5772,
+      longitude: 104.8989,
+      isOpen: true,
+      isDefault: false,
+      sortOrder: 2
+    },
+    {
+      slug: 'riverside-sisowath',
+      name: 'Kampot Coffee — Riverside',
+      district: 'Daun Penh',
+      address: '#183 Preah Sisowath Quay, near Wat Ounalom, Khan Daun Penh, Phnom Penh',
+      pickupInstructions: 'Collect your drinks at the riverside walk-up window.',
+      operatingHoursText: 'Mon–Sun, 06:30 – 21:00',
+      latitude: 11.5698,
+      longitude: 104.9312,
+      isOpen: true,
+      isDefault: false,
+      sortOrder: 3
+    },
+    {
+      slug: 'russian-market-ttp',
+      name: 'Kampot Coffee — Russian Market',
+      district: 'Toul Tom Poung',
+      address: '#45 Street 155, Sangkat Toul Tom Poung 1, Khan Chamkar Mon, Phnom Penh',
+      pickupInstructions: 'Grab-and-go pickup shelf at the roastery bar on Street 155.',
+      operatingHoursText: 'Mon–Sun, 07:00 – 19:30',
+      latitude: 11.5404,
+      longitude: 104.9145,
+      isOpen: true,
+      isDefault: false,
+      sortOrder: 4
+    },
+    {
+      slug: 'koh-pich',
+      name: 'Kampot Coffee — Koh Pich',
+      district: 'Tonle Bassac',
+      address: 'Elite Town Street, Koh Pich, Sangkat Tonle Bassac, Khan Chamkar Mon, Phnom Penh',
+      pickupInstructions: 'Counter pickup at the north promenade entrance facing the river.',
+      operatingHoursText: 'Mon–Sun, 07:00 – 21:00',
+      latitude: 11.5538,
+      longitude: 104.9412,
+      isOpen: true,
+      isDefault: false,
+      sortOrder: 5
+    }
+  ];
+
+  for (const loc of locationSeeds) {
+    await db
+      .insert(pickupLocations)
+      .values(loc)
+      .onConflictDoNothing({ target: pickupLocations.slug });
+  }
 
   // 2. Categories
   const categorySeeds = [

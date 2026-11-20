@@ -34,9 +34,9 @@ export function StaffLoginPage() {
 
   return (
     <div className="flex min-h-dvh items-center justify-center p-4">
-      <div className="surface-card w-full max-w-md space-y-5 rounded-2xl p-6">
+      <div className="animate-card-reveal surface-card w-full max-w-md space-y-5 rounded-2xl p-6">
         <div className="flex items-center justify-between">
-          <BrandMark storeName="Coffee Staff" />
+          <BrandMark storeName="Kampot Staff" compact />
           <Link
             to="/"
             className="text-[0.8125rem] font-medium underline-offset-4 hover:underline"

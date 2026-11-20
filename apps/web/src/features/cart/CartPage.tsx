@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MapPin, Pencil, Plus, ShoppingBag, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { formatUsdCents, type CartItemDto } from '@coffee/shared';
+import { estimateOrderPrepMinutes, formatEtaMinutesRange, formatUsdCents, type CartItemDto } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
@@ -12,18 +12,23 @@ import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { usePlatform } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
+import { usePickupLocation } from '../map/PickupLocationContext.js';
+import { PickupLocationPickerModal } from '../map/PickupLocationPickerModal.js';
 
 export function CartPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { isTelegram } = usePlatform();
   const { customer, isLoading: authLoading } = useCustomerAuth();
+  const { selectedLocation } = usePickupLocation();
   const { showToast } = useToast();
   const [removeTarget, setRemoveTarget] = useState<CartItemDto | null>(null);
+  const [locationPickerOpen, setLocationPickerOpen] = useState(false);
 
   const storeQuery = useQuery({
     queryKey: ['store'],
-    queryFn: async () => (await api.store.get()).store
+    queryFn: () => api.store.get(),
+    select: (data) => data.store
   });
 
   const cartQuery = useQuery({
@@ -128,6 +133,7 @@ export function CartPage() {
 
   const hasInvalidItems = cart.items.some((i) => !i.isValid);
   const storeClosed = store ? !store.isOpen : false;
+  const branchClosed = selectedLocation ? !selectedLocation.isOpen : false;
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -163,7 +169,7 @@ export function CartPage() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left Column: Items List */}
         <div className="space-y-4 lg:col-span-7">
-          {store ? (
+          {store || selectedLocation ? (
             <div
               className="flex items-center justify-between gap-3 rounded-2xl px-4 py-3"
               style={{ backgroundColor: 'var(--bg-subtle)' }}
@@ -176,18 +182,30 @@ export function CartPage() {
                 />
                 <div className="min-w-0">
                   <div className="text-[0.75rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    Pickup Counter
+                    Pickup Counter {selectedLocation ? `· ${selectedLocation.district}` : ''}
                   </div>
-                  <div className="truncate text-[0.875rem] font-semibold">{store.pickupAddress}</div>
+                  <div className="truncate text-[0.875rem] font-semibold">
+                    {selectedLocation?.name ?? store?.pickupAddress}
+                  </div>
                 </div>
               </div>
-              <Link
-                to="/map"
-                className="shrink-0 text-[0.8125rem] font-semibold hover:underline"
-                style={{ color: 'var(--accent-primary)' }}
-              >
-                Map
-              </Link>
+              <div className="flex shrink-0 items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setLocationPickerOpen(true)}
+                  className="text-[0.8125rem] font-semibold hover:underline cursor-pointer"
+                  style={{ color: 'var(--accent-primary)' }}
+                >
+                  Change
+                </button>
+                <Link
+                  to="/map"
+                  className="text-[0.8125rem] font-semibold hover:underline"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  Map
+                </Link>
+              </div>
             </div>
           ) : null}
 
@@ -321,6 +339,12 @@ export function CartPage() {
                   Free
                 </span>
               </div>
+              <div className="flex items-center justify-between">
+                <span style={{ color: 'var(--text-secondary)' }}>Est. Prep Time</span>
+                <span className="tabular-nums font-semibold">
+                  ~{formatEtaMinutesRange(estimateOrderPrepMinutes(cart.totalItemsCount))}
+                </span>
+              </div>
             </div>
 
             <div
@@ -338,19 +362,25 @@ export function CartPage() {
 
             <Button
               className="w-full rounded-full py-3 text-[0.9375rem]"
-              style={{ boxShadow: 'var(--shadow-fab)' }}
-              disabled={hasInvalidItems || storeClosed}
+              disabled={hasInvalidItems || storeClosed || branchClosed}
               onClick={() => navigate('/checkout')}
             >
               {hasInvalidItems
                 ? 'Remove Unavailable Items to Continue'
                 : storeClosed
                   ? 'Store Currently Closed'
-                  : 'Continue to Checkout'}
+                  : branchClosed
+                    ? 'Selected Branch Closed'
+                    : 'Continue to Checkout'}
             </Button>
           </div>
         </div>
       </div>
+
+      <PickupLocationPickerModal
+        open={locationPickerOpen}
+        onOpenChange={setLocationPickerOpen}
+      />
 
       {/* Confirm Remove Drink Modal */}
       <ModalDialog

@@ -1,13 +1,14 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
-import type {
-  OrderActorType,
-  OrderDto,
-  OrderItemDto,
-  OrderItemOptionDto,
-  OrderStatus,
-  OrderStatusEventDto,
-  PaymentSummaryDto,
-  Platform
+import {
+  estimateOrderPrepMinutes,
+  type OrderActorType,
+  type OrderDto,
+  type OrderItemDto,
+  type OrderItemOptionDto,
+  type OrderStatus,
+  type OrderStatusEventDto,
+  type PaymentSummaryDto,
+  type Platform
 } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
 import {
@@ -144,24 +145,72 @@ export async function loadOrdersDtos(
     eventsByOrderId.set(ev.orderId, list);
   }
 
-  return orderRows.map((o) => ({
-    id: o.id,
-    orderNumber: o.orderNumber,
-    customerId: o.customerId,
-    sourcePlatform: o.sourcePlatform as Platform,
-    pickupName: o.pickupName,
-    status: o.status as OrderStatus,
-    cancelReason: o.cancelReason,
-    subtotalCents: o.subtotalCents,
-    totalCents: o.totalCents,
-    currency: o.currency.trim(),
-    paidAt: o.paidAt ? o.paidAt.toISOString() : null,
-    createdAt: o.createdAt.toISOString(),
-    updatedAt: o.updatedAt.toISOString(),
-    items: itemsByOrderId.get(o.id) ?? [],
-    latestPayment: latestPaymentByOrderId.get(o.id) ?? null,
-    ...(filter.includeEvents ? { statusEvents: eventsByOrderId.get(o.id) ?? [] } : {})
-  }));
+  const needsQueueEta = orderRows.some(
+    (o) => o.status === 'pending_payment' || o.status === 'paid' || o.status === 'preparing'
+  );
+
+  const activeQueueRows = needsQueueEta
+    ? await db
+        .select({
+          id: orders.id,
+          pickupLocationId: orders.pickupLocationId,
+          createdAt: orders.createdAt
+        })
+        .from(orders)
+        .where(inArray(orders.status, ['paid', 'preparing']))
+    : [];
+
+  return orderRows.map((o) => {
+    const orderItemsList = itemsByOrderId.get(o.id) ?? [];
+    const totalDrinks = orderItemsList.reduce((sum, item) => sum + item.quantity, 0);
+    const status = o.status as OrderStatus;
+
+    let estimatedPrepMinutes: number | null = null;
+    let estimatedReadyAt: string | null = null;
+
+    if (status === 'pending_payment' || status === 'paid') {
+      const aheadCount = activeQueueRows.filter(
+        (q) =>
+          q.id !== o.id &&
+          (o.pickupLocationId ? q.pickupLocationId === o.pickupLocationId : true) &&
+          q.createdAt.getTime() < o.createdAt.getTime()
+      ).length;
+      estimatedPrepMinutes = estimateOrderPrepMinutes(totalDrinks, aheadCount);
+      const anchorMs = (o.paidAt ?? o.createdAt).getTime();
+      estimatedReadyAt = new Date(anchorMs + estimatedPrepMinutes * 60_000).toISOString();
+    } else if (status === 'preparing') {
+      const base = estimateOrderPrepMinutes(totalDrinks, 0);
+      estimatedPrepMinutes = Math.max(2, Math.ceil(base * 0.5));
+      estimatedReadyAt = new Date(o.updatedAt.getTime() + estimatedPrepMinutes * 60_000).toISOString();
+    } else if (status === 'ready_for_pickup') {
+      estimatedPrepMinutes = 0;
+      estimatedReadyAt = o.updatedAt.toISOString();
+    }
+
+    return {
+      id: o.id,
+      orderNumber: o.orderNumber,
+      customerId: o.customerId,
+      sourcePlatform: o.sourcePlatform as Platform,
+      pickupName: o.pickupName,
+      pickupLocationId: o.pickupLocationId,
+      pickupLocationName: o.pickupLocationNameSnapshot,
+      pickupLocationAddress: o.pickupLocationAddressSnapshot,
+      status,
+      cancelReason: o.cancelReason,
+      subtotalCents: o.subtotalCents,
+      totalCents: o.totalCents,
+      currency: o.currency.trim(),
+      paidAt: o.paidAt ? o.paidAt.toISOString() : null,
+      estimatedPrepMinutes,
+      estimatedReadyAt,
+      createdAt: o.createdAt.toISOString(),
+      updatedAt: o.updatedAt.toISOString(),
+      items: orderItemsList,
+      latestPayment: latestPaymentByOrderId.get(o.id) ?? null,
+      ...(filter.includeEvents ? { statusEvents: eventsByOrderId.get(o.id) ?? [] } : {})
+    };
+  });
 }
 
 export async function loadOrderDtoById(

@@ -1,4 +1,4 @@
-import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { createOrderSchema } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
@@ -10,13 +10,18 @@ import {
   orderItemOptions,
   orderItems,
   orders,
-  orderStatusEvents
+  orderStatusEvents,
+  pickupLocations
 } from '../../db/schema.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { validateAndPriceDrinkSelection } from '../../lib/pricing.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
-import { loadProductDetailBySlugOrId, loadStoreSettings } from '../catalog/queries.js';
+import {
+  loadPickupLocationById,
+  loadProductDetailBySlugOrId,
+  loadStoreSettings
+} from '../catalog/queries.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import { loadOrderDtoById, loadOrdersDtos } from './queries.js';
 
@@ -35,7 +40,51 @@ export function registerOrderRoutes(
     const createdOrder = await db.transaction(async (tx) => {
       const store = await loadStoreSettings(tx);
       if (!store.isOpen) {
-        throw conflict('STORE_CLOSED', 'Coffee is currently closed for new pickup orders.');
+        throw conflict('STORE_CLOSED', 'Kampot Coffee is currently closed for new pickup orders.');
+      }
+
+      let selectedLocation = body.pickupLocationId
+        ? await loadPickupLocationById(tx, body.pickupLocationId)
+        : null;
+
+      if (body.pickupLocationId) {
+        if (!selectedLocation) {
+          throw notFound('LOCATION_NOT_FOUND', 'Selected pickup location was not found.');
+        }
+        if (!selectedLocation.isOpen) {
+          throw conflict(
+            'LOCATION_CLOSED',
+            `${selectedLocation.name} is currently closed for pickup orders.`
+          );
+        }
+      } else {
+        const allLocs = await tx
+          .select()
+          .from(pickupLocations)
+          .orderBy(desc(pickupLocations.isDefault), asc(pickupLocations.sortOrder));
+        const openDefault = allLocs.find((l) => l.isOpen);
+        if (allLocs.length > 0 && !openDefault) {
+          throw conflict(
+            'LOCATION_CLOSED',
+            'All Kampot Coffee pickup locations in Phnom Penh are currently closed.'
+          );
+        }
+        if (openDefault) {
+          selectedLocation = {
+            id: openDefault.id,
+            slug: openDefault.slug,
+            name: openDefault.name,
+            district: openDefault.district,
+            address: openDefault.address,
+            pickupInstructions: openDefault.pickupInstructions,
+            operatingHoursText: openDefault.operatingHoursText,
+            latitude: openDefault.latitude,
+            longitude: openDefault.longitude,
+            isOpen: openDefault.isOpen,
+            isDefault: openDefault.isDefault,
+            sortOrder: openDefault.sortOrder
+          };
+        }
       }
 
       const [cart] = await tx
@@ -105,7 +154,7 @@ export function registerOrderRoutes(
       if (seqNum === undefined) {
         throw new Error('Failed to generate order number sequence.');
       }
-      const orderNumber = `CF-${seqNum}`;
+      const orderNumber = `KC-${seqNum}`;
 
       const [insertedOrder] = await tx
         .insert(orders)
@@ -114,6 +163,9 @@ export function registerOrderRoutes(
           customerId: auth.customerId,
           sourcePlatform: auth.platform,
           pickupName: body.pickupName,
+          pickupLocationId: selectedLocation?.id ?? null,
+          pickupLocationNameSnapshot: selectedLocation?.name ?? store.storeName,
+          pickupLocationAddressSnapshot: selectedLocation?.address ?? store.pickupAddress,
           status: 'pending_payment',
           subtotalCents,
           totalCents: subtotalCents,

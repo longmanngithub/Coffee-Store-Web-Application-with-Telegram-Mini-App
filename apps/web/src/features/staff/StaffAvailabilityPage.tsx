@@ -145,7 +145,7 @@ export function StaffAvailabilityPage() {
               role="tab"
               aria-selected={filterMode === 'all'}
               onClick={() => setFilterMode('all')}
-              className="min-h-[34px] rounded-full px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
+              className="min-h-[34px] rounded-full px-3.5 text-[0.8125rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
               style={{
                 backgroundColor: filterMode === 'all' ? 'var(--bg-surface)' : 'transparent',
                 color: filterMode === 'all' ? 'var(--text-primary)' : 'var(--text-secondary)'
@@ -158,7 +158,7 @@ export function StaffAvailabilityPage() {
               role="tab"
               aria-selected={filterMode === 'sold_out'}
               onClick={() => setFilterMode('sold_out')}
-              className="min-h-[34px] rounded-full px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
+              className="min-h-[34px] rounded-full px-3.5 text-[0.8125rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
               style={{
                 backgroundColor: filterMode === 'sold_out' ? 'var(--bg-surface)' : 'transparent',
                 color: filterMode === 'sold_out' ? 'var(--text-primary)' : 'var(--text-secondary)'
@@ -203,14 +203,16 @@ export function StaffAvailabilityPage() {
 
       {/* Summary Strip */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <SummaryMetric label="Drinks In Stock" value={summary.drinksInStock} accent="var(--accent-primary)" />
+        <SummaryMetric index={0} label="Drinks In Stock" value={summary.drinksInStock} accent="var(--accent-primary)" />
         <SummaryMetric
+          index={1}
           label="Drinks Sold Out"
           value={summary.drinksSoldOut}
           accent={summary.drinksSoldOut > 0 ? 'var(--signal-danger)' : undefined}
         />
-        <SummaryMetric label="Options In Stock" value={summary.modsInStock} accent="var(--accent-primary)" />
+        <SummaryMetric index={2} label="Options In Stock" value={summary.modsInStock} accent="var(--accent-primary)" />
         <SummaryMetric
+          index={3}
           label="Options Sold Out"
           value={summary.modsSoldOut}
           accent={summary.modsSoldOut > 0 ? 'var(--signal-danger)' : undefined}
@@ -230,7 +232,7 @@ export function StaffAvailabilityPage() {
 
       {/* Coffee Drinks Section */}
       {filteredProducts.length > 0 ? (
-        <section className="space-y-3" aria-label="Coffee drinks availability">
+        <section className="animate-section-reveal space-y-3" aria-label="Coffee drinks availability">
           <h2 className="text-[0.8125rem] font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
             Coffee Drinks ({filteredProducts.length})
           </h2>
@@ -246,7 +248,7 @@ export function StaffAvailabilityPage() {
               return (
                 <div
                   key={product.id}
-                  className="flex items-center justify-between gap-4 px-4 py-3.5 sm:px-5"
+                  className="flex items-center justify-between gap-4 px-4 py-3.5 transition-colors hover:bg-black/[0.015] dark:hover:bg-white/[0.015] sm:px-5"
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <div className="flex min-w-0 items-center gap-3.5">
@@ -301,7 +303,7 @@ export function StaffAvailabilityPage() {
 
       {/* Milk & Add-On Modifier Sections */}
       {filteredModifierGroups.length > 0 ? (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div className="animate-section-reveal grid grid-cols-1 gap-6 lg:grid-cols-2">
           {filteredModifierGroups.map((group) => (
             <section key={group.id} className="space-y-3" aria-label={`${group.name} availability`}>
               <h2
@@ -322,7 +324,7 @@ export function StaffAvailabilityPage() {
                   return (
                     <div
                       key={val.id}
-                      className="flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5"
+                      className="flex items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-black/[0.015] dark:hover:bg-white/[0.015] sm:px-5"
                       style={{ borderColor: 'var(--border-subtle)' }}
                     >
                       <div className="min-w-0">
@@ -395,7 +397,7 @@ function AvailabilitySwitch({
       }}
     >
       <span
-        className={`h-6 w-6 rounded-full bg-white shadow-sm transition-transform ${
+        className={`h-6 w-6 rounded-full bg-white shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
           checked ? 'translate-x-6' : 'translate-x-0'
         }`}
         aria-hidden="true"
@@ -405,21 +407,27 @@ function AvailabilitySwitch({
 }
 
 function SummaryMetric({
+  index = 0,
   label,
   value,
   accent
 }: {
+  index?: number;
   label: string;
   value: number;
   accent?: string;
 }) {
   return (
-    <div className="surface-card rounded-2xl p-4">
+    <div
+      className="animate-card-reveal surface-card rounded-2xl p-4 transition-transform duration-200 hover:-translate-y-0.5"
+      style={{ animationDelay: `${index * 45}ms` }}
+    >
       <div className="text-[0.75rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
         {label}
       </div>
       <div
-        className="tabular-nums mt-1 text-[1.375rem] font-extrabold tracking-tight"
+        key={value}
+        className="animate-pop tabular-nums mt-1 inline-block text-[1.375rem] font-extrabold tracking-tight"
         style={{ color: accent ?? 'var(--text-primary)' }}
       >
         {value}

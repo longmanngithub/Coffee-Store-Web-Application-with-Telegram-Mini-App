@@ -381,7 +381,8 @@ export function DrinkDetailPage() {
             </p>
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <span
-                className="tabular-nums text-[1.375rem] font-extrabold"
+                key={unitTotalCents}
+                className="animate-pop tabular-nums inline-block text-[1.375rem] font-extrabold"
                 style={{ color: 'var(--price-accent)' }}
               >
                 {formatUsdCents(unitTotalCents)}
@@ -405,7 +406,7 @@ export function DrinkDetailPage() {
               // Starbucks-style visual cup size selector
               if (group.code === 'size') {
                 return (
-                  <fieldset key={group.id} className="space-y-3">
+                  <fieldset key={group.id} className="animate-section-reveal space-y-3">
                     <legend className="flex items-baseline gap-2">
                       <span className="text-[1rem] font-bold tracking-tight">{group.name}</span>
                       <span
@@ -427,7 +428,7 @@ export function DrinkDetailPage() {
                             disabled={disabled}
                             aria-pressed={active}
                             onClick={() => handleOptionClick(group, val.id)}
-                            className="group flex min-w-[84px] flex-col items-center gap-2 rounded-2xl px-2 py-2 text-center transition-opacity cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                            className="group flex min-w-[84px] flex-col items-center gap-2 rounded-2xl px-2 py-2 text-center transition-transform duration-150 active:scale-95 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                           >
                             <CupSizeGraphic code={val.code} active={active} />
                             <div className="space-y-0.5">
@@ -464,9 +465,9 @@ export function DrinkDetailPage() {
                 );
               }
 
-              // Clean list rows for all other option groups (Screenshot 5 style)
+              // Clean list rows for all other option groups
               return (
-                <fieldset key={group.id} className="space-y-1.5">
+                <fieldset key={group.id} className="animate-section-reveal space-y-1.5">
                   <legend className="flex items-baseline gap-2 pb-1">
                     <span className="text-[1rem] font-bold tracking-tight">{group.name}</span>
                     <span
@@ -493,7 +494,7 @@ export function DrinkDetailPage() {
                           disabled={disabled}
                           aria-pressed={active}
                           onClick={() => handleOptionClick(group, val.id)}
-                          className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl px-1 py-2 text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                          className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl px-1 py-2 text-left transition-all duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                         >
                           <span className="flex items-center gap-3">
                             {/* Radio circle or Checkbox */}
@@ -593,10 +594,9 @@ export function DrinkDetailPage() {
           </div>
 
           {/* Floating Right-Aligned Add to Cart Pill */}
-          <div className="pointer-events-none fixed bottom-[calc(5.25rem+var(--safe-bottom))] right-4 z-20 md:sticky md:bottom-6 md:right-auto md:flex md:justify-end">
+          <div className="pointer-events-none fixed bottom-[calc(5.25rem+var(--safe-bottom))] right-4 z-30 md:sticky md:bottom-6 md:right-auto md:flex md:justify-end">
             <Button
-              className="pointer-events-auto rounded-full px-6 py-3 text-[0.9375rem] shadow-lg"
-              style={{ boxShadow: 'var(--shadow-fab)' }}
+              className="pointer-events-auto rounded-full px-6 py-3 text-[0.9375rem] shadow-md"
               disabled={!product.isAvailable}
               loading={addMutation.isPending}
               loadingLabel={editItemId ? 'Updating…' : 'Adding…'}

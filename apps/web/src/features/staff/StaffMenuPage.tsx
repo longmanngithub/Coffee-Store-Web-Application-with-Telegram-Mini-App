@@ -11,6 +11,7 @@ import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { SelectField } from '../../design-system/SelectField.js';
 import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
@@ -204,18 +205,21 @@ export function StaffMenuPage() {
       {/* Summary Metrics Strip */}
       {data ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <StatMiniCard label="Active Drinks" value={String(stats.total)} />
+          <StatMiniCard index={0} label="Active Drinks" value={String(stats.total)} />
           <StatMiniCard
+            index={1}
             label="In Stock"
             value={String(stats.available)}
             accent="var(--accent-primary)"
           />
           <StatMiniCard
+            index={2}
             label="Sold Out"
             value={String(stats.soldOut)}
             accent={stats.soldOut > 0 ? 'var(--signal-danger)' : undefined}
           />
           <StatMiniCard
+            index={3}
             label="Avg Base Price"
             value={formatUsdCents(stats.avgPriceCents)}
             accent="var(--price-accent)"
@@ -293,7 +297,7 @@ export function StaffMenuPage() {
           />
         ) : (
           <div
-            className="surface-card divide-y overflow-hidden rounded-3xl"
+            className="animate-section-reveal surface-card divide-y overflow-hidden rounded-3xl"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
             <div
@@ -313,7 +317,7 @@ export function StaffMenuPage() {
             {filteredProducts.map((product) => (
               <div
                 key={product.id}
-                className="grid grid-cols-1 items-center gap-3 p-4 md:grid-cols-12 md:gap-4 md:px-5"
+                className="grid grid-cols-1 items-center gap-3 p-4 transition-colors hover:bg-black/[0.015] dark:hover:bg-white/[0.015] md:grid-cols-12 md:gap-4 md:px-5"
                 style={{ borderColor: 'var(--border-subtle)' }}
               >
                 <div className="flex min-w-0 items-center gap-3.5 md:col-span-5">
@@ -388,6 +392,7 @@ export function StaffMenuPage() {
         open={modalOpen}
         onOpenChange={setModalOpen}
         title={editing ? `Edit ${editing.name}` : 'Add Prepared Coffee Drink'}
+        maxWidthClass="max-w-xl"
       >
         <form
           onSubmit={(e) => {
@@ -420,7 +425,7 @@ export function StaffMenuPage() {
                     );
                   }
                 }}
-                className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
+                className="h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
                 style={{
                   backgroundColor: 'var(--bg-canvas)',
                   borderColor: 'var(--border-subtle)',
@@ -440,7 +445,7 @@ export function StaffMenuPage() {
                 pattern="[a-z0-9-]+"
                 value={slug}
                 onChange={(e) => setSlug(e.target.value)}
-                className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
+                className="h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
                 style={{
                   backgroundColor: 'var(--bg-canvas)',
                   borderColor: 'var(--border-subtle)',
@@ -469,31 +474,25 @@ export function StaffMenuPage() {
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="space-y-1">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+            <div className="space-y-1 sm:col-span-5">
               <label htmlFor="drink-cat" className="block text-[0.8125rem] font-semibold">
                 Category
               </label>
-              <select
+              <SelectField
                 id="drink-cat"
                 value={categoryId}
                 onChange={(e) => setCategoryId(e.target.value)}
-                className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
-                style={{
-                  backgroundColor: 'var(--bg-canvas)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
               >
                 {data?.categories.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
                   </option>
                 ))}
-              </select>
+              </SelectField>
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1 sm:col-span-3">
               <label htmlFor="drink-price" className="block text-[0.8125rem] font-semibold">
                 Price (USD)
               </label>
@@ -505,7 +504,7 @@ export function StaffMenuPage() {
                 required
                 value={priceDollars}
                 onChange={(e) => setPriceDollars(e.target.value)}
-                className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
+                className="tabular-nums h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
                 style={{
                   backgroundColor: 'var(--bg-canvas)',
                   borderColor: 'var(--border-subtle)',
@@ -514,27 +513,21 @@ export function StaffMenuPage() {
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1 sm:col-span-4">
               <label htmlFor="drink-temp" className="block text-[0.8125rem] font-semibold">
                 Temperature
               </label>
-              <select
+              <SelectField
                 id="drink-temp"
                 value={temperatureMode}
                 onChange={(e) => setTemperatureMode(e.target.value as TemperatureMode)}
-                className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
-                style={{
-                  backgroundColor: 'var(--bg-canvas)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
               >
                 {TEMPERATURE_MODES.map((m) => (
                   <option key={m} value={m}>
                     {formatTemperatureLabel(m)}
                   </option>
                 ))}
-              </select>
+              </SelectField>
             </div>
           </div>
 
@@ -548,7 +541,7 @@ export function StaffMenuPage() {
               value={imagePath}
               onChange={(e) => setImagePath(e.target.value)}
               placeholder="/assets/drinks/caffe-latte.webp"
-              className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
+              className="h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
               style={{
                 backgroundColor: 'var(--bg-canvas)',
                 borderColor: 'var(--border-subtle)',
@@ -642,16 +635,21 @@ export function StaffMenuPage() {
 }
 
 function StatMiniCard({
+  index = 0,
   label,
   value,
   accent
 }: {
+  index?: number;
   label: string;
   value: string;
   accent?: string;
 }) {
   return (
-    <div className="surface-card rounded-2xl p-4">
+    <div
+      className="animate-card-reveal surface-card rounded-2xl p-4 transition-transform duration-200 hover:-translate-y-0.5"
+      style={{ animationDelay: `${index * 45}ms` }}
+    >
       <div className="text-[0.75rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
         {label}
       </div>
@@ -678,7 +676,7 @@ function FilterChip({
     <button
       type="button"
       onClick={onClick}
-      className="min-h-[36px] shrink-0 rounded-full px-3.5 py-1.5 text-[0.8125rem] font-semibold transition-colors cursor-pointer"
+      className="min-h-[36px] shrink-0 rounded-full px-3.5 py-1.5 text-[0.8125rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
       style={{
         backgroundColor: active ? 'var(--accent-primary)' : 'var(--bg-subtle)',
         color: active ? 'var(--on-accent)' : 'var(--text-primary)'

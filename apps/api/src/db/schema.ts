@@ -3,6 +3,7 @@ import {
   boolean,
   char,
   check,
+  doublePrecision,
   index,
   integer,
   pgSequence,
@@ -34,6 +35,30 @@ export const storeSettings = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
   (t) => [check('store_settings_singleton_check', sql`${t.id} = 1`)]
+).enableRLS();
+
+export const pickupLocations = pgTable(
+  'pickup_locations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    district: text('district').notNull(),
+    address: text('address').notNull(),
+    pickupInstructions: text('pickup_instructions').notNull(),
+    operatingHoursText: text('operating_hours_text').notNull(),
+    latitude: doublePrecision('latitude').notNull(),
+    longitude: doublePrecision('longitude').notNull(),
+    isOpen: boolean('is_open').notNull().default(true),
+    isDefault: boolean('is_default').notNull().default(false),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('pickup_locations_slug_uq').on(t.slug),
+    index('pickup_locations_sort_idx').on(t.sortOrder)
+  ]
 ).enableRLS();
 
 export const customers = pgTable('customers', {
@@ -273,6 +298,13 @@ export const orders = pgTable(
       .references(() => customers.id, { onDelete: 'restrict' }),
     sourcePlatform: text('source_platform').notNull(),
     pickupName: text('pickup_name').notNull(),
+    pickupLocationId: uuid('pickup_location_id').references(() => pickupLocations.id, {
+      onDelete: 'set null'
+    }),
+    pickupLocationNameSnapshot: text('pickup_location_name_snapshot'),
+    pickupLocationAddressSnapshot: text('pickup_location_address_snapshot'),
+    telegramChatId: text('telegram_chat_id'),
+    telegramMessageId: integer('telegram_message_id'),
     status: text('status').notNull(),
     cancelReason: text('cancel_reason'),
     subtotalCents: integer('subtotal_cents').notNull(),
@@ -286,6 +318,7 @@ export const orders = pgTable(
     uniqueIndex('orders_order_number_uq').on(t.orderNumber),
     index('orders_status_created_idx').on(t.status, t.createdAt),
     index('orders_customer_created_idx').on(t.customerId, t.createdAt),
+    index('orders_pickup_location_idx').on(t.pickupLocationId),
     check('orders_source_platform_check', sql`${t.sourcePlatform} IN ('web', 'telegram')`),
     check(
       'orders_status_check',

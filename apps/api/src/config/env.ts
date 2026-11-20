@@ -24,6 +24,8 @@ const envSchema = z.object({
       message: 'STRIPE_WEBHOOK_SECRET must start with whsec_.'
     }),
   TELEGRAM_BOT_TOKEN: z.string().trim().min(1, 'TELEGRAM_BOT_TOKEN is required'),
+  TELEGRAM_WEBHOOK_SECRET: z.string().trim().min(1).optional(),
+  TELEGRAM_WEBHOOK_URL: z.string().trim().url().optional(),
   TELEGRAM_INIT_DATA_MAX_AGE_SECONDS: z.coerce.number().int().min(60).max(86400).default(900),
   SEED_ADMIN_EMAIL: z
     .string()
@@ -75,6 +77,8 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
     STRIPE_SECRET_KEY: parsed.STRIPE_SECRET_KEY,
     STRIPE_WEBHOOK_SECRET: parsed.STRIPE_WEBHOOK_SECRET,
     TELEGRAM_BOT_TOKEN: parsed.TELEGRAM_BOT_TOKEN,
+    TELEGRAM_WEBHOOK_SECRET: parsed.TELEGRAM_WEBHOOK_SECRET,
+    TELEGRAM_WEBHOOK_URL: parsed.TELEGRAM_WEBHOOK_URL,
     TELEGRAM_INIT_DATA_MAX_AGE_SECONDS: parsed.TELEGRAM_INIT_DATA_MAX_AGE_SECONDS,
     SEED_ADMIN_EMAIL: parsed.SEED_ADMIN_EMAIL,
     SEED_ADMIN_PASSWORD: parsed.SEED_ADMIN_PASSWORD,

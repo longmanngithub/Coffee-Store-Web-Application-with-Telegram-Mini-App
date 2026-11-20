@@ -5,14 +5,16 @@ import {
   Coffee,
   Crosshair,
   ExternalLink,
+  MapPin,
   Navigation,
   Search,
   X
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { StoreOpenBadge } from '../../design-system/StatusBadge.js';
 import { api } from '../../lib/apiClient.js';
+import { usePickupLocation } from './PickupLocationContext.js';
 
 interface LatLngPoint {
   lat: number;
@@ -20,9 +22,9 @@ interface LatLngPoint {
   label?: string;
 }
 
-const DEFAULT_STORE_COORDS: LatLngPoint = {
-  lat: 11.5761,
-  lng: 104.9001
+const PHNOM_PENH_CENTER: LatLngPoint = {
+  lat: 11.558,
+  lng: 104.92
 };
 
 function haversineKm(a: LatLngPoint, b: LatLngPoint): number {
@@ -37,21 +39,27 @@ function haversineKm(a: LatLngPoint, b: LatLngPoint): number {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
-function createCoffeeMarkerIcon(): L.DivIcon {
+function formatDistanceLabel(km: number): string {
+  return km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`;
+}
+
+function createCoffeeMarkerIcon(selected: boolean): L.DivIcon {
+  const bg = selected ? '#007A3D' : '#2C3A32';
+  const size = selected ? 42 : 34;
   return L.divIcon({
     className: 'coffee-osm-pin',
-    iconSize: [44, 52],
-    iconAnchor: [22, 50],
-    popupAnchor: [0, -48],
+    iconSize: [size, size + 10],
+    iconAnchor: [size / 2, size + 8],
+    popupAnchor: [0, -(size + 6)],
     html: `
       <div style="display:flex;flex-direction:column;align-items:center;">
         <div style="
-          width:40px;height:40px;border-radius:9999px;
-          background:#007A3D;border:3px solid #FFFFFF;
-          box-shadow:0 6px 16px rgba(0,122,61,0.42);
+          width:${size}px;height:${size}px;border-radius:9999px;
+          background:${bg};border:${selected ? 3 : 2}px solid #FFFFFF;
+          box-shadow:0 3px 10px rgba(0,0,0,0.22);
           display:flex;align-items:center;justify-content:center;color:#FFFFFF;
         ">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="${selected ? 20 : 16}" height="${selected ? 20 : 16}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M17 8h1a4 4 0 1 1 0 8h-1"/>
             <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/>
             <line x1="6" x2="6" y1="2" y2="4"/>
@@ -61,9 +69,9 @@ function createCoffeeMarkerIcon(): L.DivIcon {
         </div>
         <div style="
           width:0;height:0;margin-top:-2px;
-          border-left:7px solid transparent;
-          border-right:7px solid transparent;
-          border-top:10px solid #007A3D;
+          border-left:6px solid transparent;
+          border-right:6px solid transparent;
+          border-top:9px solid ${bg};
         "></div>
       </div>
     `
@@ -79,7 +87,7 @@ function createUserMarkerIcon(): L.DivIcon {
       <div style="
         width:20px;height:20px;border-radius:9999px;
         background:#D96B1B;border:3px solid #FFFFFF;
-        box-shadow:0 0 0 6px rgba(217,107,27,0.22);
+        box-shadow:0 2px 6px rgba(0,0,0,0.25);
       "></div>
     `
   });
@@ -87,8 +95,9 @@ function createUserMarkerIcon(): L.DivIcon {
 
 async function geocodeAddress(query: string): Promise<LatLngPoint | null> {
   try {
+    const q = query.toLowerCase().includes('phnom penh') ? query : `${query}, Phnom Penh, Cambodia`;
     const res = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(query)}`,
+      `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`,
       {
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(5000)
@@ -114,44 +123,38 @@ async function geocodeAddress(query: string): Promise<LatLngPoint | null> {
 export function StoreMapPage() {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
-  const storeMarkerRef = useRef<L.Marker | null>(null);
+  const branchMarkersRef = useRef<Map<string, L.Marker>>(new Map());
   const userMarkerRef = useRef<L.Marker | null>(null);
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const [storeCoords, setStoreCoords] = useState<LatLngPoint>(DEFAULT_STORE_COORDS);
+  const { locations, selectedLocation, selectLocation } = usePickupLocation();
+
   const [userCoords, setUserCoords] = useState<LatLngPoint | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [searchFeedback, setSearchFeedback] = useState<string | null>(null);
   const [locating, setLocating] = useState(false);
 
   const storeQuery = useQuery({
     queryKey: ['store'],
-    queryFn: async () => (await api.store.get()).store,
+    queryFn: () => api.store.get(),
     staleTime: 30_000
   });
 
-  const store = storeQuery.data;
-
-  useEffect(() => {
-    if (!store?.pickupAddress) return;
-    let cancelled = false;
-    void geocodeAddress(store.pickupAddress).then((found) => {
-      if (!cancelled && found) {
-        setStoreCoords(found);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [store?.pickupAddress]);
+  const store = storeQuery.data?.store;
+  const activeBranch = selectedLocation ?? locations[0] ?? null;
+  const activeCoords: LatLngPoint = activeBranch
+    ? { lat: activeBranch.latitude, lng: activeBranch.longitude }
+    : PHNOM_PENH_CENTER;
 
   useEffect(() => {
     const el = mapContainerRef.current;
     if (!el || mapInstanceRef.current) return;
 
     const map = L.map(el, {
-      center: [storeCoords.lat, storeCoords.lng],
-      zoom: 16,
+      center: [PHNOM_PENH_CENTER.lat, PHNOM_PENH_CENTER.lng],
+      zoom: 13,
       zoomControl: false
     });
 
@@ -164,12 +167,7 @@ export function StoreMapPage() {
       L.control.zoom({ position: 'bottomright' }).addTo(map);
     }
 
-    const marker = L.marker([storeCoords.lat, storeCoords.lng], {
-      icon: createCoffeeMarkerIcon()
-    }).addTo(map);
-
     mapInstanceRef.current = map;
-    storeMarkerRef.current = marker;
 
     const resizeTimer = window.setTimeout(() => map.invalidateSize(), 150);
 
@@ -177,27 +175,85 @@ export function StoreMapPage() {
       window.clearTimeout(resizeTimer);
       map.remove();
       mapInstanceRef.current = null;
-      storeMarkerRef.current = null;
+      branchMarkersRef.current.clear();
       userMarkerRef.current = null;
     };
   }, []);
 
+  // Close search branch list on outside pointer press or Escape
+  useEffect(() => {
+    if (!searchOpen) return;
+    function handlePointerDown(e: MouseEvent) {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(e.target as Node)
+      ) {
+        setSearchOpen(false);
+      }
+    }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setSearchOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [searchOpen]);
+
+  // Render & sync all Phnom Penh branch pins
   useEffect(() => {
     const map = mapInstanceRef.current;
-    const marker = storeMarkerRef.current;
-    if (!map || !marker) return;
+    if (!map) return;
 
-    marker.setLatLng([storeCoords.lat, storeCoords.lng]);
-    if (store) {
+    const currentMarkers = branchMarkersRef.current;
+    const validIds = new Set(locations.map((l) => l.id));
+
+    for (const [id, marker] of currentMarkers.entries()) {
+      if (!validIds.has(id)) {
+        marker.remove();
+        currentMarkers.delete(id);
+      }
+    }
+
+    for (const loc of locations) {
+      const isSelected = activeBranch?.id === loc.id;
+      let marker = currentMarkers.get(loc.id);
+      if (!marker) {
+        marker = L.marker([loc.latitude, loc.longitude], {
+          icon: createCoffeeMarkerIcon(isSelected)
+        }).addTo(map);
+        marker.on('click', () => {
+          selectLocation(loc.id);
+          setSearchOpen(false);
+          map.flyTo([loc.latitude, loc.longitude], 15, { duration: 0.65 });
+        });
+        currentMarkers.set(loc.id, marker);
+      } else {
+        marker.setLatLng([loc.latitude, loc.longitude]);
+        marker.setIcon(createCoffeeMarkerIcon(isSelected));
+      }
+
+      marker.setZIndexOffset(isSelected ? 500 : 0);
       marker.bindPopup(
-        `<div style="font-family:var(--font-sans);min-width:160px;">
-          <strong style="color:#007A3D;font-size:14px;">${store.storeName}</strong>
-          <div style="font-size:12px;color:#4B5563;margin-top:2px;">${store.pickupAddress}</div>
+        `<div style="font-family:var(--font-sans);min-width:170px;">
+          <strong style="color:#007A3D;font-size:13px;">${loc.name}</strong>
+          <div style="font-size:11px;color:#6B7280;margin-top:2px;">${loc.district}</div>
+          <div style="font-size:12px;color:#374151;margin-top:2px;">${loc.address}</div>
         </div>`
       );
     }
-    map.setView([storeCoords.lat, storeCoords.lng], 16, { animate: true });
-  }, [storeCoords, store]);
+  }, [locations, activeBranch?.id, selectLocation]);
+
+  // Smoothly pan to selected Phnom Penh branch
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map || !activeBranch || userCoords) return;
+    map.flyTo([activeBranch.latitude, activeBranch.longitude], 14, { duration: 0.65 });
+  }, [activeBranch, userCoords]);
 
   useEffect(() => {
     const map = mapInstanceRef.current;
@@ -226,14 +282,13 @@ export function StoreMapPage() {
     }
 
     const bounds = L.latLngBounds(
-      [storeCoords.lat, storeCoords.lng],
+      [activeCoords.lat, activeCoords.lng],
       [userCoords.lat, userCoords.lng]
     );
-    map.fitBounds(bounds, { padding: [72, 72], maxZoom: 16 });
-  }, [userCoords, storeCoords]);
+    map.fitBounds(bounds, { padding: [80, 80], maxZoom: 16 });
+  }, [userCoords, activeCoords.lat, activeCoords.lng]);
 
-  async function handleSearchSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function runGeocodeSearch() {
     const q = searchQuery.trim();
     if (!q) return;
 
@@ -243,10 +298,16 @@ export function StoreMapPage() {
     setSearching(false);
 
     if (!result) {
-      setSearchFeedback('Address not found on OpenStreetMap. Try a city, street, or landmark.');
+      setSearchFeedback('Address not found in Phnom Penh. Try a street or landmark (e.g. TK Avenue, BKK1).');
       return;
     }
     setUserCoords(result);
+    setSearchOpen(true);
+  }
+
+  async function handleSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    await runGeocodeSearch();
   }
 
   function handleLocateMe() {
@@ -267,23 +328,59 @@ export function StoreMapPage() {
       },
       () => {
         setLocating(false);
-        setSearchFeedback('Unable to access your location. You can search an address above instead.');
+        setSearchFeedback('Unable to access your location. You can search a Phnom Penh landmark above instead.');
       },
       { enableHighAccuracy: true, timeout: 8000 }
     );
   }
 
   function handleRecenterStore() {
-    mapInstanceRef.current?.setView([storeCoords.lat, storeCoords.lng], 16, { animate: true });
-    storeMarkerRef.current?.openPopup();
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    map.flyTo([activeCoords.lat, activeCoords.lng], 15, { duration: 0.65 });
+    if (activeBranch) {
+      branchMarkersRef.current.get(activeBranch.id)?.openPopup();
+    }
   }
 
-  const distanceKm = userCoords ? haversineKm(userCoords, storeCoords) : null;
+  function handleSelectBranch(locId: string, lat: number, lng: number) {
+    selectLocation(locId);
+    setSearchQuery('');
+    setSearchOpen(false);
+    setSearchFeedback(null);
+    mapInstanceRef.current?.flyTo([lat, lng], 15, { duration: 0.65 });
+    branchMarkersRef.current.get(locId)?.openPopup();
+  }
+
+  const referencePoint = userCoords ?? PHNOM_PENH_CENTER;
+
+  const sortedLocations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return locations
+      .map((loc) => ({
+        loc,
+        distanceKm: haversineKm(referencePoint, { lat: loc.latitude, lng: loc.longitude })
+      }))
+      .sort((a, b) => a.distanceKm - b.distanceKm)
+      .filter(({ loc }) => {
+        if (!q) return true;
+        return (
+          loc.name.toLowerCase().includes(q) ||
+          loc.district.toLowerCase().includes(q) ||
+          loc.address.toLowerCase().includes(q)
+        );
+      });
+  }, [locations, referencePoint, searchQuery]);
+
+  const distanceKm =
+    userCoords && activeBranch
+      ? haversineKm(userCoords, { lat: activeBranch.latitude, lng: activeBranch.longitude })
+      : null;
   const walkMinutes = distanceKm !== null ? Math.max(1, Math.round((distanceKm / 4.8) * 60)) : null;
 
   const osmDirectionsUrl = userCoords
-    ? `https://www.openstreetmap.org/directions?engine=fossgis_osrm_foot&route=${userCoords.lat}%2C${userCoords.lng}%3B${storeCoords.lat}%2C${storeCoords.lng}`
-    : `https://www.openstreetmap.org/?mlat=${storeCoords.lat}&mlon=${storeCoords.lng}#map=17/${storeCoords.lat}/${storeCoords.lng}`;
+    ? `https://www.openstreetmap.org/directions?engine=fossgis_osrm_foot&route=${userCoords.lat}%2C${userCoords.lng}%3B${activeCoords.lat}%2C${activeCoords.lng}`
+    : `https://www.openstreetmap.org/?mlat=${activeCoords.lat}&mlon=${activeCoords.lng}#map=17/${activeCoords.lat}/${activeCoords.lng}`;
 
   return (
     <div className="relative h-[calc(100dvh-3.5rem)] w-full overflow-hidden">
@@ -291,11 +388,14 @@ export function StoreMapPage() {
       <div
         ref={mapContainerRef}
         className="h-full w-full"
-        aria-label="Full-screen OpenStreetMap showing coffee pickup location"
+        aria-label="Full-screen OpenStreetMap showing Kampot Coffee pickup locations in Phnom Penh"
       />
 
-      {/* Floating Search Bar (Top Left) */}
-      <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-2 sm:left-5 sm:right-auto sm:top-5 sm:w-[380px]">
+      {/* Floating Search Bar + Nearest-to-Farthest Branch List */}
+      <div
+        ref={searchContainerRef}
+        className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-2 sm:left-5 sm:right-auto sm:top-5 sm:w-[400px]"
+      >
         <form
           onSubmit={(e) => void handleSearchSubmit(e)}
           className="chrome-bar-bottom pointer-events-auto flex items-center gap-2 rounded-full border px-4 py-1.5 shadow-lg"
@@ -309,9 +409,15 @@ export function StoreMapPage() {
           <input
             type="search"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search address or landmark…"
-            aria-label="Search address on map"
+            onFocus={() => setSearchOpen(true)}
+            onClick={() => setSearchOpen(true)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setSearchOpen(true);
+            }}
+            placeholder="Search branches or Phnom Penh landmark…"
+            aria-label="Search Kampot Coffee branches or Phnom Penh address"
+            aria-expanded={searchOpen}
             className="min-h-[38px] w-full bg-transparent text-[0.875rem] outline-none"
             style={{ color: 'var(--text-primary)' }}
           />
@@ -342,6 +448,142 @@ export function StoreMapPage() {
           </button>
         </form>
 
+        {/* Nearest-to-Farthest Dropdown List when search bar is tapped */}
+        {searchOpen && locations.length > 0 ? (
+          <div
+            className="animate-section-reveal chrome-bar-bottom pointer-events-auto max-h-[52dvh] overflow-y-auto rounded-3xl border p-2.5 shadow-xl"
+            style={{ borderColor: 'var(--border-subtle)' }}
+            role="region"
+            aria-label="Phnom Penh pickup locations sorted nearest to farthest"
+          >
+            <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-0.5">
+              <div>
+                <div className="text-[0.8125rem] font-bold" style={{ color: 'var(--text-primary)' }}>
+                  Kampot Coffee Branches
+                </div>
+                <div className="text-[0.6875rem]" style={{ color: 'var(--text-secondary)' }}>
+                  {userCoords
+                    ? 'Sorted nearest to farthest from your location'
+                    : 'Sorted nearest to Phnom Penh center'}
+                </div>
+              </div>
+              {!userCoords ? (
+                <button
+                  type="button"
+                  onClick={handleLocateMe}
+                  disabled={locating}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-85 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--accent-tint)',
+                    color: 'var(--accent-primary)'
+                  }}
+                >
+                  <Crosshair className={`h-3 w-3 ${locating ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>Use GPS</span>
+                </button>
+              ) : null}
+            </div>
+
+            {sortedLocations.length > 0 ? (
+              <div className="space-y-1">
+                {sortedLocations.map(({ loc, distanceKm: km }, idx) => {
+                  const isSelected = activeBranch?.id === loc.id;
+                  return (
+                    <button
+                      key={loc.id}
+                      type="button"
+                      onClick={() => handleSelectBranch(loc.id, loc.latitude, loc.longitude)}
+                      className="flex w-full items-start justify-between gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors cursor-pointer"
+                      style={{
+                        backgroundColor: isSelected ? 'var(--accent-tint)' : 'transparent'
+                      }}
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className="truncate text-[0.875rem] font-bold"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {loc.name}
+                          </span>
+                          {idx === 0 && userCoords ? (
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[0.625rem] font-bold uppercase"
+                              style={{
+                                backgroundColor: 'var(--accent-primary)',
+                                color: 'var(--on-accent)'
+                              }}
+                            >
+                              Nearest
+                            </span>
+                          ) : null}
+                          {!loc.isOpen ? (
+                            <span
+                              className="rounded-full px-1.5 py-0.5 text-[0.625rem] font-semibold"
+                              style={{
+                                backgroundColor: 'var(--signal-danger-bg)',
+                                color: 'var(--signal-danger)'
+                              }}
+                            >
+                              Closed
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="truncate text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                          {loc.district} · {loc.address}
+                        </p>
+                      </div>
+
+                      <div className="shrink-0 text-right">
+                        <div
+                          className="tabular-nums text-[0.75rem] font-bold"
+                          style={{
+                            color: isSelected ? 'var(--accent-primary)' : 'var(--text-primary)'
+                          }}
+                        >
+                          {formatDistanceLabel(km)}
+                        </div>
+                        {isSelected ? (
+                          <div
+                            className="text-[0.6875rem] font-semibold"
+                            style={{ color: 'var(--accent-primary)' }}
+                          >
+                            Selected
+                          </div>
+                        ) : null}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="px-3 py-2 text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                No branch name matched "{searchQuery.trim()}".
+              </div>
+            )}
+
+            {searchQuery.trim() ? (
+              <button
+                type="button"
+                onClick={() => void runGeocodeSearch()}
+                disabled={searching}
+                className="mt-1.5 flex w-full items-center gap-2 rounded-2xl border-t px-3 py-2.5 text-left text-[0.8125rem] font-semibold transition-opacity hover:opacity-85 cursor-pointer"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--accent-primary)'
+                }}
+              >
+                <MapPin className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {searching
+                    ? 'Searching Phnom Penh map…'
+                    : `Find address "${searchQuery.trim()}" on map`}
+                </span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         {searchFeedback ? (
           <div
             role="status"
@@ -356,15 +598,15 @@ export function StoreMapPage() {
         ) : null}
       </div>
 
-      {/* Floating Map Controls (Cleanly positioned below search bar on mobile, top-right on desktop) */}
-      <div className="absolute right-3 top-[4.75rem] z-20 flex flex-col gap-2.5 sm:right-5 sm:top-5">
+      {/* Floating Map Controls */}
+      <div className="absolute right-3 top-[4.75rem] z-10 flex flex-col gap-2.5 sm:right-5 sm:top-5">
         <button
           type="button"
           onClick={handleLocateMe}
           disabled={locating}
           aria-label="Use my current location"
           title="My location"
-          className="chrome-bar-bottom flex h-11 w-11 items-center justify-center rounded-full border shadow-lg transition-transform active:scale-95 cursor-pointer"
+          className="chrome-bar-bottom flex h-11 w-11 items-center justify-center rounded-full border shadow-md transition-transform duration-150 hover:scale-105 active:scale-95 cursor-pointer"
           style={{
             borderColor: 'var(--border-subtle)',
             color: 'var(--accent-primary)'
@@ -375,67 +617,75 @@ export function StoreMapPage() {
         <button
           type="button"
           onClick={handleRecenterStore}
-          aria-label="Center on coffee shop"
-          title="Center on coffee shop"
-          className="flex h-11 w-11 items-center justify-center rounded-full shadow-lg transition-transform active:scale-95 cursor-pointer"
+          aria-label="Center on selected Kampot Coffee branch"
+          title="Center on branch"
+          className="flex h-11 w-11 items-center justify-center rounded-full shadow-md transition-transform duration-150 hover:scale-105 active:scale-95 cursor-pointer"
           style={{
             backgroundColor: 'var(--accent-primary)',
-            color: 'var(--on-accent)',
-            boxShadow: 'var(--shadow-fab)'
+            color: 'var(--on-accent)'
           }}
         >
           <Coffee className="h-5 w-5" aria-hidden="true" />
         </button>
       </div>
 
-      {/* Floating Store Detail Sheet (Bottom above tab bar on Mobile, Docked Bottom-Left on Desktop) */}
-      <div className="pointer-events-none absolute inset-x-3 bottom-[calc(5.25rem+var(--safe-bottom))] z-20 md:bottom-6 md:left-5 md:right-auto md:w-[380px]">
+      {/* Floating Store Detail Sheet (no horizontal location scroll) */}
+      <div className="pointer-events-none absolute inset-x-3 bottom-[calc(5.25rem+var(--safe-bottom))] z-10 md:bottom-6 md:left-5 md:right-auto md:w-[400px]">
         <div
-          className="pointer-events-auto rounded-3xl p-4 shadow-2xl backdrop-blur-xl sm:p-5"
+          className="animate-section-reveal pointer-events-auto space-y-3.5 rounded-3xl p-4 shadow-2xl backdrop-blur-xl sm:p-5"
           style={{
-            backgroundColor: 'rgba(18, 25, 21, 0.92)',
+            backgroundColor: 'rgba(18, 25, 21, 0.94)',
             color: '#FFFFFF',
-            border: '1px solid rgba(255, 255, 255, 0.1)'
+            border: '1px solid rgba(255, 255, 255, 0.12)'
           }}
         >
           <div className="flex items-start gap-3.5">
             <div
               className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl"
-              style={{ backgroundColor: '#007A3D' }}
+              style={{
+                backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                border: '1px solid rgba(255, 255, 255, 0.12)'
+              }}
             >
-              <Coffee className="h-6 w-6 text-white" aria-hidden="true" />
+              <img
+                src="/assets/brand/logo-dark.svg"
+                alt=""
+                aria-hidden="true"
+                className="h-9 w-9 object-contain"
+              />
             </div>
 
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
                 <h1 className="truncate text-[1rem] font-bold tracking-tight">
-                  {store?.storeName ?? 'Coffee'}
+                  {activeBranch?.name ?? store?.storeName ?? 'Kampot Coffee'}
                 </h1>
-                {store ? <StoreOpenBadge isOpen={store.isOpen} /> : null}
+                {activeBranch ? (
+                  <StoreOpenBadge isOpen={activeBranch.isOpen && (store?.isOpen ?? true)} />
+                ) : store ? (
+                  <StoreOpenBadge isOpen={store.isOpen} />
+                ) : null}
               </div>
 
               <p className="mt-1 text-[0.8125rem] leading-snug text-white/80">
-                {store?.pickupAddress ?? 'Counter Pickup'}
+                {activeBranch?.address ?? store?.pickupAddress ?? 'Phnom Penh Counter Pickup'}
               </p>
 
               <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.75rem] text-white/65">
                 <span className="inline-flex items-center gap-1">
                   <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{store?.operatingHoursText ?? 'Daily 07:00 – 19:00'}</span>
+                  <span>{activeBranch?.operatingHoursText ?? store?.operatingHoursText ?? 'Daily 06:30 – 20:00'}</span>
                 </span>
                 {distanceKm !== null ? (
                   <span className="tabular-nums rounded-full bg-white/15 px-2 py-0.5 font-semibold text-white">
-                    {distanceKm < 1
-                      ? `${Math.round(distanceKm * 1000)} m`
-                      : `${distanceKm.toFixed(1)} km`}{' '}
-                    · ~{walkMinutes} min
+                    {formatDistanceLabel(distanceKm)} · ~{walkMinutes} min
                   </span>
                 ) : null}
               </div>
             </div>
           </div>
 
-          <div className="mt-3.5 flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5">
             <a
               href={osmDirectionsUrl}
               target="_blank"
@@ -448,9 +698,14 @@ export function StoreMapPage() {
             </a>
             <Link
               to="/"
+              onClick={() => {
+                if (activeBranch) {
+                  selectLocation(activeBranch.id);
+                }
+              }}
               className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-full bg-white/12 px-4 text-[0.875rem] font-semibold text-white transition-colors hover:bg-white/20"
             >
-              <span>Order Pickup</span>
+              <span>Order Here</span>
             </Link>
           </div>
         </div>

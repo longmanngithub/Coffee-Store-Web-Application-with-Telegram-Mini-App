@@ -2,6 +2,7 @@ import { asc, eq, inArray } from 'drizzle-orm';
 import type {
   OptionGroupDto,
   OptionSelectionType,
+  PickupLocationDto,
   ProductDetailDto,
   ProductSummaryDto,
   StoreSettingsDto,
@@ -13,11 +14,49 @@ import {
   categories,
   optionGroups,
   optionValues,
+  pickupLocations,
   productOptionGroups,
   products,
   storeSettings
 } from '../../db/schema.js';
 import type { PriceableOptionGroup, PriceableProduct } from '../../lib/pricing.js';
+
+function mapPickupLocationDto(row: typeof pickupLocations.$inferSelect): PickupLocationDto {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    district: row.district,
+    address: row.address,
+    pickupInstructions: row.pickupInstructions,
+    operatingHoursText: row.operatingHoursText,
+    latitude: row.latitude,
+    longitude: row.longitude,
+    isOpen: row.isOpen,
+    isDefault: row.isDefault,
+    sortOrder: row.sortOrder
+  };
+}
+
+export async function loadPickupLocations(db: DbOrTx): Promise<PickupLocationDto[]> {
+  const rows = await db
+    .select()
+    .from(pickupLocations)
+    .orderBy(asc(pickupLocations.sortOrder), asc(pickupLocations.name));
+  return rows.map(mapPickupLocationDto);
+}
+
+export async function loadPickupLocationById(
+  db: DbOrTx,
+  id: string
+): Promise<PickupLocationDto | null> {
+  const [row] = await db
+    .select()
+    .from(pickupLocations)
+    .where(eq(pickupLocations.id, id))
+    .limit(1);
+  return row ? mapPickupLocationDto(row) : null;
+}
 
 export async function loadStoreSettings(db: DbOrTx): Promise<StoreSettingsDto> {
   const [row] = await db

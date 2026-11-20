@@ -80,7 +80,7 @@ export function verifyTelegramInitData(
     throw unauthorized('INVALID_TELEGRAM_INIT_DATA', 'Missing Telegram user identifier.');
   }
 
-  const firstName = typeof u.first_name === 'string' && u.first_name.trim() ? u.first_name.trim() : 'Coffee Guest';
+  const firstName = typeof u.first_name === 'string' && u.first_name.trim() ? u.first_name.trim() : 'Kampot Coffee Guest';
   const lastName = typeof u.last_name === 'string' && u.last_name.trim() ? u.last_name.trim() : undefined;
   const username = typeof u.username === 'string' && u.username.trim() ? u.username.trim() : undefined;
   const allowsWriteToPm = u.allows_write_to_pm === true;

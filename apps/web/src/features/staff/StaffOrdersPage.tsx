@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronUp, LayoutGrid, List, RefreshCw } from 'lucide-react';
+import { ChevronDown, LayoutGrid, List, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { formatUsdCents, type OrderDto, type OrderStatus } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
@@ -116,7 +116,7 @@ export function StaffOrdersPage() {
               role="tab"
               aria-selected={viewMode === 'active'}
               onClick={() => setViewMode('active')}
-              className="min-h-[36px] rounded-full px-3.5 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[36px] rounded-full px-3.5 text-[0.875rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
               style={{
                 backgroundColor: viewMode === 'active' ? 'var(--bg-surface)' : 'transparent'
               }}
@@ -128,7 +128,7 @@ export function StaffOrdersPage() {
               role="tab"
               aria-selected={viewMode === 'history'}
               onClick={() => setViewMode('history')}
-              className="min-h-[36px] rounded-full px-3.5 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[36px] rounded-full px-3.5 text-[0.875rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
               style={{
                 backgroundColor: viewMode === 'history' ? 'var(--bg-surface)' : 'transparent'
               }}
@@ -148,7 +148,7 @@ export function StaffOrdersPage() {
                 type="button"
                 aria-pressed={historyLayout === 'list'}
                 onClick={() => setHistoryLayout('list')}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-[0.8125rem] font-semibold cursor-pointer"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-[0.8125rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
                 style={{
                   backgroundColor: historyLayout === 'list' ? 'var(--bg-surface)' : 'transparent',
                   color: historyLayout === 'list' ? 'var(--text-primary)' : 'var(--text-secondary)'
@@ -161,7 +161,7 @@ export function StaffOrdersPage() {
                 type="button"
                 aria-pressed={historyLayout === 'cards'}
                 onClick={() => setHistoryLayout('cards')}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-[0.8125rem] font-semibold cursor-pointer"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-[0.8125rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
                 style={{
                   backgroundColor: historyLayout === 'cards' ? 'var(--bg-surface)' : 'transparent',
                   color: historyLayout === 'cards' ? 'var(--text-primary)' : 'var(--text-secondary)'
@@ -206,7 +206,7 @@ export function StaffOrdersPage() {
                   key={col.status}
                   type="button"
                   onClick={() => setMobileColumn(col.status)}
-                  className="min-h-[44px] rounded-xl px-2 py-1.5 text-[0.8125rem] font-semibold cursor-pointer"
+                  className="min-h-[44px] rounded-xl px-2 py-1.5 text-[0.8125rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
                   style={{
                     backgroundColor: selected ? 'var(--accent-primary)' : 'var(--bg-subtle)',
                     color: selected ? 'var(--on-accent)' : 'var(--text-primary)'
@@ -228,7 +228,8 @@ export function StaffOrdersPage() {
                   <div className="flex items-center justify-between">
                     <h2 className="text-[1rem] font-semibold">{col.title}</h2>
                     <span
-                      className="tabular-nums rounded-full px-2.5 py-0.5 text-[0.8125rem] font-semibold"
+                      key={colOrders.length}
+                      className="animate-pop tabular-nums rounded-full px-2.5 py-0.5 text-[0.8125rem] font-semibold"
                       style={{ backgroundColor: 'var(--bg-subtle)' }}
                     >
                       {colOrders.length}
@@ -247,15 +248,26 @@ export function StaffOrdersPage() {
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      {colOrders.map((order) => (
-                        <div key={order.id} className="surface-card space-y-3 rounded-2xl p-4">
-                          <div className="flex items-center justify-between text-[0.8125rem]">
-                            <span style={{ color: 'var(--text-secondary)' }}>
-                              {order.pickupName} ·{' '}
-                              {order.sourcePlatform === 'telegram' ? 'Telegram' : 'Web'}
-                            </span>
+                      {colOrders.map((order, idx) => (
+                        <div
+                          key={order.id}
+                          className="animate-card-reveal surface-card space-y-3 rounded-2xl p-4 transition-transform duration-200 hover:-translate-y-0.5"
+                          style={{ animationDelay: `${Math.min(idx, 6) * 40}ms` }}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[0.8125rem]">
+                            <div className="min-w-0">
+                              <div className="truncate font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                {order.pickupName} ·{' '}
+                                {order.sourcePlatform === 'telegram' ? 'Telegram' : 'Web'}
+                              </div>
+                              {order.pickupLocationName ? (
+                                <div className="truncate text-[0.75rem]" style={{ color: 'var(--accent-primary)' }}>
+                                  {order.pickupLocationName}
+                                </div>
+                              ) : null}
+                            </div>
                             <span
-                              className="tabular-nums font-medium"
+                              className="tabular-nums shrink-0 font-medium"
                               style={{ color: 'var(--text-secondary)' }}
                             >
                               {formatElapsed(order.paidAt ?? order.createdAt)}
@@ -407,25 +419,19 @@ export function StaffOrdersPage() {
                     >
                       {formatUsdCents(order.totalCents)}
                     </span>
-                    {expanded ? (
-                      <ChevronUp
-                        className="h-4 w-4 shrink-0"
-                        style={{ color: 'var(--text-secondary)' }}
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <ChevronDown
-                        className="h-4 w-4 shrink-0"
-                        style={{ color: 'var(--text-secondary)' }}
-                        aria-hidden="true"
-                      />
-                    )}
+                    <ChevronDown
+                      className={`h-4 w-4 shrink-0 transition-transform duration-200 ${
+                        expanded ? 'rotate-180' : ''
+                      }`}
+                      style={{ color: 'var(--text-secondary)' }}
+                      aria-hidden="true"
+                    />
                   </div>
                 </button>
 
                 {expanded ? (
                   <div
-                    className="space-y-2.5 px-4 pb-4 pt-1 md:px-5"
+                    className="animate-section-reveal space-y-2.5 px-4 pb-4 pt-1 md:px-5"
                     style={{ backgroundColor: 'var(--bg-canvas)' }}
                   >
                     <div className="space-y-1.5 pt-2">
@@ -474,7 +480,7 @@ export function StaffOrdersPage() {
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {orders.map((order) => {
+          {orders.map((order, idx) => {
             const totalCups = order.items.reduce((sum, i) => sum + i.quantity, 0);
             const dateStr = new Date(order.createdAt).toLocaleString(undefined, {
               month: 'short',
@@ -485,7 +491,8 @@ export function StaffOrdersPage() {
             return (
               <article
                 key={order.id}
-                className="surface-card flex flex-col justify-between gap-4 rounded-3xl p-5"
+                className="animate-card-reveal surface-card flex flex-col justify-between gap-4 rounded-3xl p-5 transition-transform duration-200 hover:-translate-y-0.5"
+                style={{ animationDelay: `${Math.min(idx, 6) * 40}ms` }}
               >
                 <div className="space-y-3.5">
                   {/* Card Header */}

@@ -20,6 +20,7 @@ import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
 import {
+  loadPickupLocations,
   loadProductDetailBySlugOrId,
   loadProductSummaries,
   loadStoreSettings
@@ -29,8 +30,9 @@ export function registerCatalogRoutes(fastify: FastifyInstance, db: AppDb, env: 
   const { authenticateStaff, requireAdmin } = createAuthMiddleware(db, env);
 
   fastify.get('/api/menu', async (): Promise<MenuResponseDto> => {
-    const [store, categoryRows, productRows] = await Promise.all([
+    const [store, locations, categoryRows, productRows] = await Promise.all([
       loadStoreSettings(db),
+      loadPickupLocations(db),
       db
         .select()
         .from(categories)
@@ -41,6 +43,7 @@ export function registerCatalogRoutes(fastify: FastifyInstance, db: AppDb, env: 
 
     return {
       store,
+      locations,
       categories: categoryRows.map((c) => ({
         id: c.id,
         slug: c.slug,

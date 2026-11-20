@@ -63,7 +63,8 @@ export const updateCartItemSchema = z
   );
 
 export const createOrderSchema = z.object({
-  pickupName: z.string().trim().min(1).max(80)
+  pickupName: z.string().trim().min(1).max(80),
+  pickupLocationId: z.string().uuid().optional()
 });
 
 export const updateOrderStatusSchema = z.object({
@@ -87,6 +88,19 @@ export const updateStoreSettingsSchema = z
   })
   .refine((data) => Object.keys(data).length > 0, {
     message: 'At least one setting field must be provided.'
+  });
+
+export const updatePickupLocationSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    district: z.string().trim().min(1).max(80).optional(),
+    address: z.string().trim().min(1).max(250).optional(),
+    pickupInstructions: z.string().trim().min(1).max(400).optional(),
+    operatingHoursText: z.string().trim().min(1).max(120).optional(),
+    isOpen: z.boolean().optional()
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one location field must be provided.'
   });
 
 export const toggleAvailabilitySchema = z.object({

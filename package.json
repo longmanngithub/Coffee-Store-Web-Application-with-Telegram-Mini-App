@@ -11,6 +11,7 @@
     "test": "pnpm -r --if-present test",
     "db:generate": "pnpm --filter @coffee/api db:generate",
     "db:migrate": "pnpm --filter @coffee/api db:migrate",
-    "db:seed": "pnpm --filter @coffee/api db:seed"
+    "db:seed": "pnpm --filter @coffee/api db:seed",
+    "telegram:setup": "pnpm --filter @coffee/api telegram:setup"
   }
 }
