@@ -40,17 +40,17 @@ ALTER TABLE "orders" ADD COLUMN "pickup_location_name_snapshot" text;--> stateme
 ALTER TABLE "orders" ADD COLUMN "pickup_location_address_snapshot" text;--> statement-breakpoint
 ALTER TABLE "orders" ADD COLUMN "telegram_chat_id" text;--> statement-breakpoint
 ALTER TABLE "orders" ADD COLUMN "telegram_message_id" integer;--> statement-breakpoint
-CREATE UNIQUE INDEX "pickup_locations_slug_uq" ON "pickup_locations" USING btree ("slug");--> statement-breakpoint
-CREATE INDEX "pickup_locations_sort_idx" ON "pickup_locations" USING btree ("sort_order");--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "pickup_locations_slug_uq" ON "pickup_locations" USING btree ("slug");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "pickup_locations_sort_idx" ON "pickup_locations" USING btree ("sort_order");--> statement-breakpoint
 ALTER TABLE "orders" ADD CONSTRAINT "orders_pickup_location_id_pickup_locations_id_fk" FOREIGN KEY ("pickup_location_id") REFERENCES "public"."pickup_locations"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "cart_item_options_option_value_idx" ON "cart_item_options" USING btree ("option_value_id");--> statement-breakpoint
-CREATE INDEX "cart_items_product_idx" ON "cart_items" USING btree ("product_id");--> statement-breakpoint
-CREATE INDEX "order_items_product_idx" ON "order_items" USING btree ("product_id");--> statement-breakpoint
-CREATE INDEX "orders_pickup_location_idx" ON "orders" USING btree ("pickup_location_id");--> statement-breakpoint
-CREATE INDEX "product_option_groups_option_group_idx" ON "product_option_groups" USING btree ("option_group_id");--> statement-breakpoint
-CREATE INDEX "product_option_groups_default_value_idx" ON "product_option_groups" USING btree ("default_option_value_id");--> statement-breakpoint
-CREATE INDEX "sessions_customer_idx" ON "sessions" USING btree ("customer_id");--> statement-breakpoint
-CREATE INDEX "sessions_staff_user_idx" ON "sessions" USING btree ("staff_user_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "cart_item_options_option_value_idx" ON "cart_item_options" USING btree ("option_value_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "cart_items_product_idx" ON "cart_items" USING btree ("product_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "order_items_product_idx" ON "order_items" USING btree ("product_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "orders_pickup_location_idx" ON "orders" USING btree ("pickup_location_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "product_option_groups_option_group_idx" ON "product_option_groups" USING btree ("option_group_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "product_option_groups_default_value_idx" ON "product_option_groups" USING btree ("default_option_value_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "sessions_customer_idx" ON "sessions" USING btree ("customer_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "sessions_staff_user_idx" ON "sessions" USING btree ("staff_user_id");--> statement-breakpoint
 UPDATE "store_settings"
 SET
   "store_name" = 'Kampot Coffee',
