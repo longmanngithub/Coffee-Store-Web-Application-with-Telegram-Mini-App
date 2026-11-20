@@ -230,6 +230,135 @@
   }
 }
 
+@keyframes fpProgressSweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  55% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes fpSteamRise {
+  0%, 100% {
+    transform: translateY(0px);
+    opacity: 0.4;
+  }
+  50% {
+    transform: translateY(-3px);
+    opacity: 0.95;
+  }
+}
+
+.fp-segment-indeterminate {
+  animation: fpProgressSweep 1.65s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+.fp-steam-1 {
+  animation: fpSteamRise 2s ease-in-out infinite;
+}
+
+.fp-steam-2 {
+  animation: fpSteamRise 2s ease-in-out 0.35s infinite;
+}
+
+.fp-steam-3 {
+  animation: fpSteamRise 2s ease-in-out 0.7s infinite;
+}
+
+@keyframes fpMapPulse {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.75;
+  }
+  70% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+@keyframes fpFloatSoft {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes fpCheckDraw {
+  from {
+    stroke-dashoffset: 32;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes fpSheetEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 36px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes fpPanelEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(-14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes fpChevronNudge {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(2px);
+  }
+}
+
+.fp-map-pulse {
+  animation: fpMapPulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.fp-float-soft {
+  animation: fpFloatSoft 2.8s ease-in-out infinite;
+}
+
+.fp-check-draw {
+  stroke-dasharray: 32;
+  animation: fpCheckDraw 520ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both;
+}
+
+.fp-sheet-enter {
+  animation: fpSheetEnter 420ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.fp-panel-enter {
+  animation: fpPanelEnter 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fp-chevron-nudge {
+  animation: fpChevronNudge 2.2s ease-in-out infinite;
+}
+
 .animate-page-enter {
   animation: pageEnter 220ms ease-out;
 }
@@ -345,6 +474,17 @@
     box-shadow: none !important;
     border: 1px solid #d4d4d4 !important;
     border-radius: 12px !important;
+  }
+
+  .modal-print-content {
+    position: static !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    padding: 0 !important;
+    margin: 0 auto !important;
   }
 }
 

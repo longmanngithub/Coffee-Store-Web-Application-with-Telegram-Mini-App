@@ -3,44 +3,48 @@ import {
   ArrowLeft,
   Bell,
   Check,
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Coffee,
+  Copy,
   CreditCard,
+  Crosshair,
   ExternalLink,
   MapPin,
   Navigation,
-  PackageCheck,
-  XCircle
+  ReceiptText
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { formatUsdCents, type OrderStatus } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
+import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { ReceiptPrinter } from '../../design-system/ReceiptPrinter.js';
-import { OrderStatusBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api } from '../../lib/apiClient.js';
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
-
-const PICKUP_STEPS: Array<{
-  key: OrderStatus;
-  label: string;
-  Icon: typeof Clock;
-}> = [
-  { key: 'paid', label: 'Confirmed', Icon: CheckCircle2 },
-  { key: 'preparing', label: 'Preparing', Icon: Coffee },
-  { key: 'ready_for_pickup', label: 'Ready', Icon: PackageCheck },
-  { key: 'completed', label: 'Picked Up', Icon: Check }
-];
+import { OrderPickupMap } from './OrderPickupMap.js';
+import { OrderStatusRing } from './OrderStatusArtwork.js';
 
 function formatShortTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleTimeString(undefined, {
+    hour: 'numeric',
+    minute: '2-digit'
+  });
+}
+
+function formatOrderDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
     hour: 'numeric',
     minute: '2-digit'
   });
@@ -57,6 +61,56 @@ function splitLegacyPickupAddress(raw: string): { title: string; address: string
   return { title: 'Kampot Coffee', address: raw };
 }
 
+function getStatusCardCopy(
+  status: OrderStatus,
+  remainingMinutes: number,
+  orderNumber: string,
+  updatedAt: string,
+  cancelReason: string | null
+): { primary: string; title: string; subtitle: string } {
+  const minLow = Math.max(1, remainingMinutes);
+  const minHigh = minLow + 3;
+
+  switch (status) {
+    case 'pending_payment':
+      return {
+        primary: 'Pay now',
+        title: 'Awaiting payment',
+        subtitle: 'Complete payment so our baristas receive your cup ticket.'
+      };
+    case 'paid':
+      return {
+        primary: `${minLow} — ${minHigh} mins`,
+        title: 'Order confirmed',
+        subtitle: 'Your cup ticket is queued at the espresso bar counter.'
+      };
+    case 'preparing':
+      return {
+        primary: `${minLow} — ${minHigh} mins`,
+        title: 'Preparing your order',
+        subtitle: `When it's ready, pick up at the counter with #${orderNumber}.`
+      };
+    case 'ready_for_pickup':
+      return {
+        primary: 'Ready now',
+        title: 'Waiting at the counter',
+        subtitle: `Show order #${orderNumber} to your barista to collect.`
+      };
+    case 'completed':
+      return {
+        primary: 'Picked up',
+        title: `Completed at ${formatShortTime(updatedAt)}`,
+        subtitle: 'Thank you for ordering from Kampot Coffee!'
+      };
+    case 'canceled':
+      return {
+        primary: 'Canceled',
+        title: 'Order canceled',
+        subtitle: cancelReason ?? 'This order was canceled.'
+      };
+  }
+}
+
 export function OrderDetailPage() {
   const { orderId = '' } = useParams();
   const [searchParams] = useSearchParams();
@@ -65,12 +119,48 @@ export function OrderDetailPage() {
   const { customer, markWriteAccessGranted } = useCustomerAuth();
   const { locations } = usePickupLocation();
   const { showToast } = useToast();
+
   const [enablingAlerts, setEnablingAlerts] = useState(false);
+  const [copiedOrderNumber, setCopiedOrderNumber] = useState(false);
+  const [receiptOpen, setReceiptOpen] = useState(false);
+  const [addressExpanded, setAddressExpanded] = useState(false);
+  const [itemsExpanded, setItemsExpanded] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 768px)').matches
+      : false
+  );
+
+  // Mobile pull-down sheet state: false = order details open, true = pulled down to view map
+  const [sheetCollapsed, setSheetCollapsed] = useState(false);
+  const [dragOffsetPx, setDragOffsetPx] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const [recenterSignal, setRecenterSignal] = useState(0);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const sheetScrollRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startY: number;
+    startTime: number;
+    startCollapsed: boolean;
+    moved: boolean;
+  } | null>(null);
 
   const justPlaced = searchParams.get('placed') === '1';
 
   usePlatformBackButton(true, () => navigate('/orders'));
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   const storeQuery = useQuery({
     queryKey: ['store'],
@@ -96,6 +186,90 @@ export function OrderDetailPage() {
     return () => window.clearInterval(timer);
   }, [activeEtaStatus]);
 
+  // Open the printed receipt popup automatically right after checkout placement
+  useEffect(() => {
+    if (justPlaced && orderQuery.data) {
+      setReceiptOpen(true);
+    }
+  }, [justPlaced, orderQuery.data?.id]);
+
+  // Compute max downward travel on mobile so the status card peeks cleanly near the bottom safe area
+  function getCollapseTravelPx(): number {
+    const h = containerRef.current?.clientHeight ?? window.innerHeight - 56;
+    const peekHeight = 176;
+    const sheetTopOffset = 104;
+    return Math.max(180, h - sheetTopOffset - peekHeight);
+  }
+
+  function handleHandlePointerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    if (isDesktop) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if ((e.target as HTMLElement).closest('button, a')) return;
+
+    const startCollapsed = sheetCollapsed;
+    const startY = e.clientY;
+    const pointerId = e.pointerId;
+    dragStateRef.current = {
+      pointerId,
+      startY,
+      startTime: Date.now(),
+      startCollapsed,
+      moved: false
+    };
+    setIsDragging(true);
+    setDragOffsetPx(0);
+
+    const handleWindowMove = (ev: PointerEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag || drag.pointerId !== ev.pointerId) return;
+
+      const dy = ev.clientY - drag.startY;
+      if (Math.abs(dy) > 10) {
+        drag.moved = true;
+      }
+
+      const travel = getCollapseTravelPx();
+      if (!drag.startCollapsed) {
+        const clamped = dy < 0 ? Math.max(-28, dy * 0.25) : Math.min(travel + 28, dy);
+        setDragOffsetPx(clamped);
+      } else {
+        const clamped = dy > 0 ? Math.min(28, dy * 0.25) : Math.max(-(travel + 28), dy);
+        setDragOffsetPx(clamped);
+      }
+    };
+
+    const handleWindowEnd = (ev: PointerEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag || drag.pointerId !== ev.pointerId) return;
+
+      window.removeEventListener('pointermove', handleWindowMove);
+      window.removeEventListener('pointerup', handleWindowEnd);
+      window.removeEventListener('pointercancel', handleWindowEnd);
+
+      const dy = ev.clientY - drag.startY;
+      const dt = Math.max(1, Date.now() - drag.startTime);
+      const velocity = dy / dt;
+      const threshold = 36;
+
+      if (!drag.moved) {
+        setSheetCollapsed((prev) => !prev);
+      } else if (!drag.startCollapsed && (dy > threshold || velocity > 0.35)) {
+        setSheetCollapsed(true);
+        if (sheetScrollRef.current) sheetScrollRef.current.scrollTop = 0;
+      } else if (drag.startCollapsed && (dy < -threshold || velocity < -0.35)) {
+        setSheetCollapsed(false);
+      }
+
+      dragStateRef.current = null;
+      setIsDragging(false);
+      setDragOffsetPx(0);
+    };
+
+    window.addEventListener('pointermove', handleWindowMove);
+    window.addEventListener('pointerup', handleWindowEnd);
+    window.addEventListener('pointercancel', handleWindowEnd);
+  }
+
   async function handleEnableTelegramAlerts() {
     setEnablingAlerts(true);
     try {
@@ -112,43 +286,52 @@ export function OrderDetailPage() {
     }
   }
 
+  async function handleCopyOrderNumber(orderNumber: string) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(orderNumber);
+      }
+      setCopiedOrderNumber(true);
+      showToast(`Copied #${orderNumber}`);
+      window.setTimeout(() => setCopiedOrderNumber(false), 2000);
+    } catch {
+      showToast('Unable to copy order number', 'error');
+    }
+  }
+
   if (orderQuery.isLoading) {
     return (
-      <div
-        className="h-72 animate-pulse rounded-2xl"
-        style={{ backgroundColor: 'var(--bg-subtle)' }}
-      />
+      <div className="mx-auto max-w-5xl space-y-4 px-4 py-5 md:grid md:grid-cols-[440px_1fr] md:gap-6 md:space-y-0">
+        <div
+          className="h-[520px] animate-pulse rounded-[28px]"
+          style={{ backgroundColor: 'var(--bg-subtle)' }}
+        />
+        <div
+          className="hidden h-[520px] animate-pulse rounded-[28px] md:block"
+          style={{ backgroundColor: 'var(--bg-subtle)' }}
+        />
+      </div>
     );
   }
 
   if (orderQuery.isError || !orderQuery.data) {
     return (
-      <ErrorBanner
-        title="Order not found"
-        message={orderQuery.error instanceof Error ? orderQuery.error.message : 'Unable to load order.'}
-      />
+      <div className="mx-auto max-w-xl px-4 py-5">
+        <ErrorBanner
+          title="Order not found"
+          message={orderQuery.error instanceof Error ? orderQuery.error.message : 'Unable to load order.'}
+        />
+      </div>
     );
   }
 
   const order = orderQuery.data;
   const store = storeQuery.data;
   const totalDrinks = order.items.reduce((sum, item) => sum + item.quantity, 0);
-  const currentStepIdx = PICKUP_STEPS.findIndex((s) => s.key === order.status);
-  const progressPct =
-    currentStepIdx <= 0 ? 0 : Math.min(100, (currentStepIdx / (PICKUP_STEPS.length - 1)) * 100);
-  const topAccentColor =
-    order.status === 'paid' || order.status === 'ready_for_pickup'
-      ? 'var(--accent-primary)'
-      : order.status === 'pending_payment' || order.status === 'preparing'
-        ? 'var(--signal-preparing)'
-        : order.status === 'canceled'
-          ? 'var(--signal-danger)'
-          : 'var(--border-subtle)';
 
   const remainingMinutes = order.estimatedReadyAt
     ? Math.max(1, Math.ceil((new Date(order.estimatedReadyAt).getTime() - nowMs) / 60_000))
     : (order.estimatedPrepMinutes ?? 5);
-  const readyTimeLabel = order.estimatedReadyAt ? formatShortTime(order.estimatedReadyAt) : null;
 
   const matchedBranch =
     locations.find((l) => l.id === order.pickupLocationId) ??
@@ -164,7 +347,12 @@ export function OrderDetailPage() {
     order.pickupLocationAddress ?? matchedBranch?.address ?? legacyParsed?.address ?? '';
   const branchHours = matchedBranch?.operatingHoursText ?? store?.operatingHoursText;
   const branchInstructions = matchedBranch?.pickupInstructions ?? store?.pickupInstructions;
-  const osmUrl = matchedBranch
+  const hasMapCoords = Boolean(
+    matchedBranch &&
+      Number.isFinite(matchedBranch.latitude) &&
+      Number.isFinite(matchedBranch.longitude)
+  );
+  const osmUrl = hasMapCoords && matchedBranch
     ? `https://www.openstreetmap.org/?mlat=${matchedBranch.latitude}&mlon=${matchedBranch.longitude}#map=17/${matchedBranch.latitude}/${matchedBranch.longitude}`
     : null;
 
@@ -174,392 +362,132 @@ export function OrderDetailPage() {
     !customer.allowsWriteToPm &&
     (order.status === 'paid' || order.status === 'preparing');
 
-  const eventTimeByStatus = new Map<string, string>();
-  for (const ev of order.statusEvents ?? []) {
-    if (!eventTimeByStatus.has(ev.toStatus)) {
-      eventTimeByStatus.set(ev.toStatus, formatShortTime(ev.createdAt));
-    }
-  }
+  const cardCopy = getStatusCardCopy(
+    order.status,
+    remainingMinutes,
+    order.orderNumber,
+    order.updatedAt,
+    order.cancelReason
+  );
+  const placedDateLabel = formatOrderDate(order.paidAt ?? order.createdAt);
 
-  return (
-    <div className="mx-auto max-w-2xl space-y-5">
-      {!isTelegram ? (
-        <Link
-          to="/orders"
-          className="no-print inline-flex min-h-[36px] items-center gap-1.5 text-[0.9375rem] font-medium hover:underline"
+  const paymentLabel =
+    order.status === 'pending_payment'
+      ? 'Pending'
+      : order.status === 'canceled'
+        ? 'Canceled'
+        : 'Stripe Sandbox';
+
+  const baseTranslatePx = sheetCollapsed ? getCollapseTravelPx() : 0;
+  const currentTranslatePx = Math.max(-28, baseTranslatePx + dragOffsetPx);
+
+  const mapCenterOffsetLat = isDesktop ? 0 : sheetCollapsed ? -0.0005 : -0.0022;
+  const mapZoom = isDesktop || sheetCollapsed ? 16 : 15;
+
+  const statusCardNode = (
+    <div
+      className="animate-card-reveal flex items-center justify-between gap-4 rounded-l-[24px] rounded-r-[48px] border py-4 pl-5 pr-3.5 transition-shadow duration-300 sm:py-4.5 sm:pl-6 sm:pr-4"
+      style={{
+        backgroundColor: 'var(--bg-surface)',
+        borderColor: 'var(--border-subtle)',
+        boxShadow: isDesktop
+          ? 'var(--shadow-card)'
+          : '0 10px 28px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06)'
+      }}
+    >
+      <div key={order.status} className="animate-section-reveal min-w-0 flex-1">
+        <div className="font-display tabular-nums text-[1.625rem] font-extrabold leading-[1.1] tracking-tight sm:text-[1.875rem]">
+          {cardCopy.primary}
+        </div>
+        <div
+          className="mt-2 text-[0.9375rem] font-bold leading-snug"
+          style={{
+            color:
+              order.status === 'canceled'
+                ? 'var(--signal-danger)'
+                : order.status === 'ready_for_pickup'
+                  ? 'var(--signal-ready)'
+                  : 'var(--text-primary)'
+          }}
+        >
+          {cardCopy.title}
+        </div>
+        <p
+          className="mt-0.5 text-[0.8125rem] leading-snug"
           style={{ color: 'var(--text-secondary)' }}
         >
-          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-          <span>Back to Orders</span>
-        </Link>
+          {cardCopy.subtitle}
+        </p>
+      </div>
+
+      <OrderStatusRing status={order.status} />
+    </div>
+  );
+
+  const orderDetailsContentNode = (
+    <div className="space-y-4">
+      {/* Pending Payment Action Card */}
+      {order.status === 'pending_payment' ? (
+        <section className="surface-card rounded-[20px] p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div
+                className="text-[0.75rem] font-medium"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Amount due
+              </div>
+              <div className="tabular-nums text-[1.125rem] font-extrabold">
+                {formatUsdCents(order.totalCents)}
+              </div>
+            </div>
+            <div className="text-right">
+              <div
+                className="text-[0.75rem] font-medium"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Est. prep
+              </div>
+              <div className="inline-flex items-center gap-1 tabular-nums text-[0.8125rem] font-semibold">
+                <Clock className="h-3.5 w-3.5" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                <span>~{order.estimatedPrepMinutes ?? 5} min</span>
+              </div>
+            </div>
+          </div>
+          <Button
+            className="mt-3.5 w-full"
+            onClick={() => navigate(`/checkout?orderId=${order.id}`)}
+          >
+            Complete Payment · {formatUsdCents(order.totalCents)}
+          </Button>
+          <p
+            className="mt-2 text-center text-[0.75rem]"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            Stripe sandbox checkout · No real charge
+          </p>
+        </section>
       ) : null}
 
-      {/* Unified Live Status, ETA & Progress Hero Card */}
-      <section
-        className="no-print surface-card overflow-hidden rounded-[28px]"
-        aria-label="Order status and estimated pickup time"
-      >
-        <div
-          className="h-[3px] w-full"
-          style={{ backgroundColor: topAccentColor }}
-          aria-hidden="true"
-        />
-
-        <div className="px-5 pt-5 pb-4 sm:px-6 sm:pt-6">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div
-                className="text-[0.6875rem] font-semibold uppercase tracking-[0.08em]"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                Pickup Order
-              </div>
-              <h1 className="font-display mt-0.5 text-[1.5rem] font-extrabold leading-tight tracking-tight sm:text-[1.75rem]">
-                <span className="font-mono-ticket">{order.orderNumber}</span>
-              </h1>
-              <p className="mt-1 text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                For{' '}
-                <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {order.pickupName}
-                </span>{' '}
-                · {totalDrinks} {totalDrinks === 1 ? 'drink' : 'drinks'}
-              </p>
-            </div>
-            <div className="shrink-0 pt-0.5">
-              <OrderStatusBadge status={order.status} />
-            </div>
-          </div>
-        </div>
-
-        {/* Focal Status / ETA Band */}
-        {order.status === 'canceled' ? (
-          <div
-            className="border-t px-5 py-4 sm:px-6"
-            style={{
-              borderColor: 'var(--border-subtle)',
-              backgroundColor: 'var(--signal-danger-bg)'
-            }}
-          >
-            <div className="flex items-start gap-3">
-              <XCircle
-                className="mt-0.5 h-5 w-5 shrink-0"
-                style={{ color: 'var(--signal-danger)' }}
-                aria-hidden="true"
-              />
-              <div>
-                <div
-                  className="text-[0.9375rem] font-bold"
-                  style={{ color: 'var(--signal-danger)' }}
-                >
-                  Order Canceled
-                </div>
-                <p className="text-[0.8125rem]" style={{ color: 'var(--text-primary)' }}>
-                  {order.cancelReason ?? 'This order was canceled.'}
-                </p>
-              </div>
-            </div>
-          </div>
-        ) : order.status === 'pending_payment' ? (
-          <div
-            className="border-t px-5 py-5 sm:px-6"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            <div className="flex items-start gap-3">
-              <div
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
-                style={{
-                  backgroundColor: 'var(--signal-preparing-bg)',
-                  color: 'var(--signal-preparing)'
-                }}
-              >
-                <CreditCard className="h-5 w-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <div
-                  className="text-[0.9375rem] font-bold leading-snug"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  Complete Payment to Start Brewing
-                </div>
-                <p
-                  className="mt-0.5 text-[0.8125rem] leading-relaxed"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  Confirm payment so our baristas receive your cup ticket.
-                </p>
-              </div>
-            </div>
-
-            <div
-              className="mt-4 flex items-center justify-between gap-3 rounded-2xl px-4 py-3"
-              style={{ backgroundColor: 'var(--bg-subtle)' }}
-            >
-              <div>
-                <div
-                  className="text-[0.6875rem] font-semibold uppercase tracking-[0.06em]"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  Amount Due
-                </div>
-                <div
-                  className="mt-0.5 tabular-nums text-[0.9375rem] font-extrabold"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  {formatUsdCents(order.totalCents)}
-                </div>
-              </div>
-              <div
-                className="h-7 w-px shrink-0"
-                style={{ backgroundColor: 'var(--border-subtle)' }}
-                aria-hidden="true"
-              />
-              <div className="text-right">
-                <div
-                  className="text-[0.6875rem] font-semibold uppercase tracking-[0.06em]"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  Est. Prep
-                </div>
-                <div
-                  className="mt-0.5 inline-flex items-center justify-end gap-1 tabular-nums text-[0.8125rem] font-semibold"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  <Clock
-                    className="h-3.5 w-3.5 shrink-0"
-                    style={{ color: 'var(--text-secondary)' }}
-                    aria-hidden="true"
-                  />
-                  <span>~{order.estimatedPrepMinutes ?? 5} min after payment</span>
-                </div>
-              </div>
-            </div>
-
-            <Button
-              className="mt-4 w-full"
-              onClick={() => navigate(`/checkout?orderId=${order.id}`)}
-            >
-              Complete Payment
-            </Button>
-            <p
-              className="mt-2 text-center text-[0.75rem]"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              Stripe sandbox checkout · No real charge
-            </p>
-          </div>
-        ) : order.status === 'paid' || order.status === 'preparing' ? (
-          <div
-            className="border-t px-5 py-5 sm:px-6"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            <div className="flex items-end justify-between gap-4">
-              <div>
-                <div
-                  className="inline-flex items-center gap-1.5 text-[0.6875rem] font-semibold uppercase tracking-[0.08em]"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  <span
-                    className="h-1.5 w-1.5 rounded-full"
-                    style={{
-                      backgroundColor:
-                        order.status === 'preparing'
-                          ? 'var(--signal-preparing)'
-                          : 'var(--accent-primary)'
-                    }}
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {order.status === 'preparing' ? 'Now Crafting' : 'Estimated Pickup'}
-                  </span>
-                </div>
-                <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
-                  <span className="font-display text-[2rem] font-extrabold leading-none tracking-tight sm:text-[2.25rem]">
-                    {remainingMinutes}
-                  </span>
-                  <span
-                    className="text-[0.9375rem] font-semibold"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    {remainingMinutes === 1 ? 'min' : 'mins'}
-                  </span>
-                </div>
-              </div>
-
-              {readyTimeLabel ? (
-                <div className="shrink-0 text-right">
-                  <div
-                    className="text-[0.6875rem] font-semibold uppercase tracking-[0.08em]"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    Est. Ready
-                  </div>
-                  <div
-                    className="mt-1.5 tabular-nums text-[1.125rem] font-bold leading-none"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    {readyTimeLabel}
-                  </div>
-                </div>
-              ) : null}
-            </div>
-
-            <p
-              className="mt-2.5 text-[0.8125rem] leading-relaxed"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              {order.status === 'preparing'
-                ? 'Your barista is crafting your drinks right now.'
-                : 'Ticket queued at the espresso bar counter.'}
-            </p>
-          </div>
-        ) : order.status === 'ready_for_pickup' ? (
-          <div
-            className="border-t px-5 py-5 sm:px-6"
-            style={{
-              borderColor: 'var(--border-subtle)',
-              backgroundColor: 'var(--signal-ready-bg)'
-            }}
-          >
-            <div className="flex items-center gap-3.5">
-              <div
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
-                style={{
-                  backgroundColor: 'var(--accent-primary)',
-                  color: 'var(--on-accent)'
-                }}
-              >
-                <PackageCheck className="h-5 w-5" aria-hidden="true" />
-              </div>
-              <div>
-                <div
-                  className="text-[0.6875rem] font-semibold uppercase tracking-[0.08em]"
-                  style={{ color: 'var(--signal-ready)' }}
-                >
-                  Ready Now
-                </div>
-                <div className="text-[1rem] font-extrabold">Waiting at the Pickup Counter</div>
-                <p className="text-[0.8125rem]" style={{ color: 'var(--text-primary)' }}>
-                  Show ticket <span className="font-mono-ticket font-bold">{order.orderNumber}</span> to your barista.
-                </p>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div
-            className="border-t px-5 py-4 sm:px-6"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
-                  style={{
-                    backgroundColor: 'var(--accent-tint)',
-                    color: 'var(--accent-primary)'
-                  }}
-                >
-                  <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
-                </div>
-                <div>
-                  <div className="text-[0.9375rem] font-bold">Picked Up — Enjoy!</div>
-                  <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                    Thank you for visiting Kampot Coffee.
-                  </p>
-                </div>
-              </div>
-              <span
-                className="shrink-0 tabular-nums text-[0.8125rem] font-semibold"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                {formatShortTime(order.updatedAt)}
-              </span>
-            </div>
-          </div>
-        )}
-
-        {/* Connected 4-Stage Progress Stepper Band */}
-        {order.status !== 'canceled' && order.status !== 'pending_payment' ? (
-          <div
-            className="border-t px-5 py-4 sm:px-6"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            <div className="relative">
-              {/* Connector track */}
-              <div
-                className="pointer-events-none absolute left-[12.5%] right-[12.5%] top-[15px] h-[3px] rounded-full"
-                style={{ backgroundColor: 'color-mix(in srgb, var(--text-secondary) 22%, transparent)' }}
-                aria-hidden="true"
-              >
-                <div
-                  className="h-full rounded-full transition-all duration-700 ease-out"
-                  style={{
-                    width: `${progressPct}%`,
-                    backgroundColor: 'var(--accent-primary)'
-                  }}
-                />
-              </div>
-
-              <ol className="relative z-10 grid grid-cols-4 gap-1.5">
-                {PICKUP_STEPS.map((step, idx) => {
-                  const reached = currentStepIdx >= idx;
-                  const isPast = currentStepIdx > idx;
-                  const isCurrent = currentStepIdx === idx && order.status !== 'completed';
-                  const StepIcon = isPast ? Check : step.Icon;
-                  const stepTime = eventTimeByStatus.get(step.key);
-
-                  return (
-                    <li key={step.key} className="flex flex-col items-center text-center">
-                      <span
-                        className="flex h-8 w-8 items-center justify-center rounded-full border-[1.5px] transition-all duration-500"
-                        style={{
-                          backgroundColor: reached ? 'var(--accent-primary)' : 'var(--bg-surface)',
-                          borderColor: reached
-                            ? 'var(--accent-primary)'
-                            : 'color-mix(in srgb, var(--text-secondary) 28%, transparent)',
-                          color: reached ? 'var(--on-accent)' : 'var(--text-secondary)',
-                          boxShadow: isCurrent ? '0 0 0 4px var(--accent-tint)' : undefined
-                        }}
-                      >
-                        <StepIcon className="h-4 w-4" aria-hidden="true" />
-                      </span>
-                      <span
-                        className="mt-1.5 text-[0.75rem] font-semibold leading-tight transition-colors duration-300"
-                        style={{ color: reached ? 'var(--text-primary)' : 'var(--text-secondary)' }}
-                      >
-                        {step.label}
-                      </span>
-                      <span
-                        className="min-h-[1rem] tabular-nums text-[0.6875rem] leading-tight"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        {reached && stepTime ? stepTime : ''}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ol>
-            </div>
-          </div>
-        ) : null}
-      </section>
-
-      {/* Optional Telegram Ready-for-Pickup DM Permission */}
+      {/* Optional Telegram Pickup Alerts Banner */}
       {showTelegramAlertPrompt ? (
-        <div
-          className="no-print surface-card flex flex-col gap-3 rounded-2xl p-4 sm:flex-row sm:items-center sm:justify-between"
-        >
-          <div className="flex items-start gap-2.5">
-            <Bell
-              className="mt-0.5 h-4 w-4 shrink-0"
-              style={{ color: 'var(--accent-primary)' }}
-              aria-hidden="true"
-            />
+        <div className="surface-card flex flex-col gap-3 rounded-[20px] p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+              style={{
+                backgroundColor: 'var(--accent-tint)',
+                color: 'var(--accent-primary)'
+              }}
+            >
+              <Bell className="h-4 w-4" aria-hidden="true" />
+            </div>
             <div>
-              <div className="text-[0.9375rem] font-semibold">
-                Get a Telegram alert when your drink is ready
+              <div className="text-[0.875rem] font-bold">
+                Get notified when your coffee is ready
               </div>
               <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                Allow our bot to message you when order {order.orderNumber} hits the counter.
+                Allow our Telegram bot to message you for #{order.orderNumber}.
               </p>
             </div>
           </div>
@@ -569,87 +497,656 @@ export function OrderDetailPage() {
             loading={enablingAlerts}
             onClick={() => void handleEnableTelegramAlerts()}
           >
-            Enable Pickup Alerts
+            Enable Alerts
           </Button>
         </div>
       ) : null}
 
-      {/* Redesigned Pickup Location Card */}
-      {store || branchTitle ? (
-        <section className="no-print surface-card rounded-[28px] p-4 sm:p-5">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div className="flex items-start gap-3">
-              <div
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
-                style={{
-                  backgroundColor: 'var(--accent-tint)',
-                  color: 'var(--accent-primary)'
-                }}
-              >
-                <MapPin className="h-5 w-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0 space-y-1">
-                <div className="text-[0.9375rem] font-bold">{branchTitle}</div>
-                {branchAddress ? (
-                  <p className="text-[0.8125rem] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-                    {branchAddress}
-                  </p>
-                ) : null}
-                {branchHours ? (
-                  <div
-                    className="inline-flex items-center gap-1 text-[0.75rem] font-medium"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span>{branchHours}</span>
-                  </div>
-                ) : null}
-                {branchInstructions ? (
-                  <p className="text-[0.75rem] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-                    {branchInstructions}
-                  </p>
-                ) : null}
-              </div>
+      {/* Foodpanda Order Details (flat, no card background) */}
+      <section className="overflow-hidden" aria-label="Order details">
+        <div className="px-1 pt-1 pb-4">
+          <h1 className="font-display text-[1.1875rem] font-extrabold tracking-tight">
+            Order details
+          </h1>
+
+          <dl className="mt-4 space-y-4 text-[0.875rem]">
+            {/* Order number row with Foodpanda-style light pill */}
+            <div className="flex items-center justify-between gap-3">
+              <dt style={{ color: 'var(--text-secondary)' }}>Order number</dt>
+              <dd>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyOrderNumber(order.orderNumber)}
+                  aria-label={`Copy order number ${order.orderNumber}`}
+                  className="font-mono-ticket inline-flex min-h-[30px] items-center gap-1.5 rounded-full px-3 py-1 text-[0.75rem] font-bold transition-opacity cursor-pointer hover:opacity-85"
+                  style={{
+                    backgroundColor: 'var(--accent-tint)',
+                    color: 'var(--accent-primary)'
+                  }}
+                >
+                  {copiedOrderNumber ? (
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>#{order.orderNumber}</span>
+                </button>
+              </dd>
             </div>
 
-            <div className="flex w-full items-center gap-2 sm:w-auto sm:shrink-0">
-              {osmUrl ? (
-                <a
-                  href={osmUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1 rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90 sm:flex-none"
+            {/* Order from */}
+            <div className="space-y-1">
+              <dt style={{ color: 'var(--text-secondary)' }}>Order from</dt>
+              <dd>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isDesktop) {
+                      setRecenterSignal((n) => n + 1);
+                    } else {
+                      setSheetCollapsed(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 text-left font-bold underline underline-offset-4 transition-opacity cursor-pointer hover:opacity-80"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <span>{branchTitle}</span>
+                </button>
+              </dd>
+            </div>
+
+            {/* Pickup address row with expandable More toggle */}
+            {branchAddress ? (
+              <div className="space-y-1.5">
+                <div className="flex items-start justify-between gap-4">
+                  <dt className="shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                    Pickup address
+                  </dt>
+                  <dd className="min-w-0 text-right">
+                    <span
+                      className={addressExpanded ? 'block font-medium' : 'block truncate font-medium'}
+                    >
+                      {branchAddress}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAddressExpanded((v) => !v)}
+                      className="mt-0.5 inline-flex items-center gap-1 text-[0.8125rem] font-bold cursor-pointer"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <span>{addressExpanded ? 'Less' : 'More'}</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform duration-200 ${addressExpanded ? 'rotate-180' : ''}`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </dd>
+                </div>
+
+                <div
+                  className="grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
                   style={{
-                    backgroundColor: 'var(--bg-subtle)',
+                    gridTemplateRows: addressExpanded ? '1fr' : '0fr',
+                    opacity: addressExpanded ? 1 : 0
+                  }}
+                >
+                  <div className="overflow-hidden">
+                    <div
+                      className="mt-1 space-y-2 rounded-2xl p-3 text-[0.8125rem]"
+                      style={{ backgroundColor: 'var(--bg-subtle)' }}
+                    >
+                      {branchHours ? (
+                        <div className="flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+                          <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>{branchHours}</span>
+                        </div>
+                      ) : null}
+                      {branchInstructions ? (
+                        <p style={{ color: 'var(--text-secondary)' }}>{branchInstructions}</p>
+                      ) : null}
+                      <div className="flex items-center gap-2 pt-1">
+                        {osmUrl ? (
+                          <a
+                            href={osmUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3.5 py-1 text-[0.75rem] font-semibold transition-transform active:scale-95"
+                            style={{
+                              backgroundColor: 'var(--accent-primary)',
+                              color: 'var(--on-accent)'
+                            }}
+                          >
+                            <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Directions</span>
+                            <ExternalLink className="h-3 w-3 opacity-80" aria-hidden="true" />
+                          </a>
+                        ) : null}
+                        <Link
+                          to="/map"
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3.5 py-1 text-[0.75rem] font-semibold transition-transform active:scale-95"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-primary)'
+                          }}
+                        >
+                          <MapPin className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+                          <span>Full Map</span>
+                        </Link>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Pickup for */}
+            <div className="flex items-baseline justify-between gap-4">
+              <dt style={{ color: 'var(--text-secondary)' }}>Pickup for</dt>
+              <dd className="text-right font-medium">
+                {order.pickupName} · <span className="tabular-nums">{placedDateLabel}</span>
+              </dd>
+            </div>
+
+            {/* Total (incl. tax) */}
+            <div className="flex items-baseline justify-between gap-4 pt-1">
+              <dt style={{ color: 'var(--text-secondary)' }}>Total (incl. tax)</dt>
+              <dd className="tabular-nums text-[0.9375rem] font-extrabold">
+                {formatUsdCents(order.totalCents)}
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        {/* Foodpanda Collapsible "View details (N items)" Section */}
+        <div className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+          <button
+            type="button"
+            onClick={() => setItemsExpanded((v) => !v)}
+            aria-expanded={itemsExpanded}
+            className="flex w-full items-center justify-between gap-3 px-1 py-4 text-left transition-colors cursor-pointer hover:opacity-85"
+          >
+            <span className="text-[0.9375rem] font-bold">
+              View details{' '}
+              <span className="font-normal" style={{ color: 'var(--text-secondary)' }}>
+                ({totalDrinks} {totalDrinks === 1 ? 'item' : 'items'})
+              </span>
+            </span>
+            <ChevronDown
+              className={`h-4 w-4 transition-transform duration-200 ${itemsExpanded ? 'rotate-180' : ''}`}
+              style={{ color: 'var(--text-secondary)' }}
+              aria-hidden="true"
+            />
+          </button>
+
+          <div
+            className="grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
+            style={{
+              gridTemplateRows: itemsExpanded ? '1fr' : '0fr',
+              opacity: itemsExpanded ? 1 : 0
+            }}
+          >
+            <div className="overflow-hidden">
+              <div className="px-1 pb-2">
+                <div
+                  className="divide-y border-t"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  {order.items.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="animate-section-reveal flex items-start gap-3 py-3.5"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        animationDelay: `${Math.min(idx, 6) * 45}ms`
+                      }}
+                    >
+                      <span
+                        className="mt-0.5 flex h-7 min-w-[28px] shrink-0 items-center justify-center rounded-lg px-1.5 tabular-nums text-[0.75rem] font-extrabold"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          color: 'var(--accent-primary)'
+                        }}
+                      >
+                        {item.quantity}x
+                      </span>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[0.9375rem] font-bold leading-snug">
+                          {item.productName}
+                        </div>
+                        {item.options.length > 0 ? (
+                          <p
+                            className="mt-0.5 text-[0.8125rem] leading-snug"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            {item.options.map((o) => o.optionLabel).join(' · ')}
+                          </p>
+                        ) : null}
+                        {item.specialInstructions ? (
+                          <p
+                            className="mt-1.5 inline-block rounded-lg px-2.5 py-1 text-[0.75rem] font-medium"
+                            style={{
+                              backgroundColor: 'var(--bg-subtle)',
+                              color: 'var(--text-primary)'
+                            }}
+                          >
+                            Note: {item.specialInstructions}
+                          </p>
+                        ) : null}
+                      </div>
+
+                      <span className="shrink-0 tabular-nums text-[0.9375rem] font-semibold">
+                        {formatUsdCents(item.lineTotalCents)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Price Breakdown */}
+                <div
+                  className="space-y-2 border-t pt-3.5 text-[0.875rem]"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="flex items-center justify-between">
+                    <span style={{ color: 'var(--text-secondary)' }}>Subtotal</span>
+                    <span className="tabular-nums font-medium">
+                      {formatUsdCents(order.subtotalCents)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span style={{ color: 'var(--text-secondary)' }}>Pickup fee</span>
+                    <span className="font-semibold" style={{ color: 'var(--accent-primary)' }}>
+                      Free
+                    </span>
+                  </div>
+                </div>
+
+                {/* Paid With Strip */}
+                <div
+                  className="mt-3.5 flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 text-[0.8125rem]"
+                  style={{ backgroundColor: 'var(--bg-subtle)' }}
+                >
+                  <div className="flex items-center gap-2 font-semibold">
+                    <CreditCard
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: 'var(--text-secondary)' }}
+                      aria-hidden="true"
+                    />
+                    <span>Paid with {paymentLabel}</span>
+                  </div>
+                  <span className="tabular-nums font-bold">
+                    {formatUsdCents(order.totalCents)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Order Again CTA */}
+      <div className="pt-1">
+        <Link
+          to="/"
+          className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full border px-5 py-2.5 text-[0.9375rem] font-semibold transition-colors hover:opacity-90"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-primary)'
+          }}
+        >
+          <Coffee className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+          <span>Order again from Menu</span>
+        </Link>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      {isDesktop ? (
+        /* DESKTOP (>=768px): Split-Screen Left Order Panel + Right Interactive Live Map */
+        <div
+          className="no-print grid h-[calc(100dvh-3.5rem)] w-full grid-cols-[420px_1fr] overflow-hidden lg:grid-cols-[468px_1fr]"
+          style={{ backgroundColor: 'var(--bg-canvas)' }}
+        >
+          {/* Left Order Details Panel */}
+          <aside
+            className="fp-panel-enter flex h-full flex-col overflow-y-auto border-r px-6 py-5"
+            style={{
+              backgroundColor: 'var(--bg-canvas)',
+              borderColor: 'var(--border-subtle)'
+            }}
+          >
+            {/* Desktop Panel Top Bar */}
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <Link
+                to="/orders"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[0.875rem] font-semibold transition-opacity hover:opacity-85"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              >
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                <span>Orders</span>
+              </Link>
+
+              <button
+                type="button"
+                onClick={() => setReceiptOpen(true)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-4 py-1.5 text-[0.875rem] font-bold transition-transform cursor-pointer hover:opacity-90 active:scale-95"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              >
+                <ReceiptText
+                  className="h-4 w-4"
+                  style={{ color: 'var(--accent-primary)' }}
+                  aria-hidden="true"
+                />
+                <span>Receipt</span>
+              </button>
+            </div>
+
+            {/* Foodpanda Status Card */}
+            <div className="mb-5">{statusCardNode}</div>
+
+            {/* Order Details Stack */}
+            <div className="pb-6">{orderDetailsContentNode}</div>
+          </aside>
+
+          {/* Right Full-Height Interactive Map Pane */}
+          <div
+            className="relative h-full w-full overflow-hidden"
+            style={{ backgroundColor: 'var(--bg-subtle)' }}
+          >
+            {hasMapCoords && matchedBranch ? (
+              <OrderPickupMap
+                latitude={matchedBranch.latitude}
+                longitude={matchedBranch.longitude}
+                branchName={branchTitle}
+                centerOffsetLat={mapCenterOffsetLat}
+                zoom={mapZoom}
+                recenterSignal={recenterSignal}
+              />
+            ) : (
+              <div
+                className="flex h-full w-full items-center justify-center p-8 text-center"
+                style={{
+                  background:
+                    'radial-gradient(circle at 50% 45%, var(--accent-tint), transparent 60%), var(--bg-subtle)'
+                }}
+              >
+                <div className="max-w-xs space-y-2">
+                  <MapPin
+                    className="mx-auto h-8 w-8"
+                    style={{ color: 'var(--accent-primary)' }}
+                    aria-hidden="true"
+                  />
+                  <div className="text-[1rem] font-bold">{branchTitle}</div>
+                  {branchAddress ? (
+                    <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
+                      {branchAddress}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            )}
+
+            {/* Floating Recenter Button */}
+            {hasMapCoords ? (
+              <button
+                type="button"
+                onClick={() => setRecenterSignal((n) => n + 1)}
+                aria-label="Recenter map on pickup branch"
+                className="chrome-bar-bottom absolute right-5 top-5 z-20 flex h-10 w-10 items-center justify-center rounded-xl border shadow-md transition-transform cursor-pointer hover:opacity-95 active:scale-95"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              >
+                <Crosshair className="h-4 w-4" aria-hidden="true" />
+              </button>
+            ) : null}
+
+            {/* Floating Pickup Branch Summary Bar Over Map Bottom */}
+            <div
+              className="animate-card-reveal chrome-bar-bottom absolute inset-x-5 bottom-5 z-20 mx-auto flex max-w-lg items-center justify-between gap-4 rounded-2xl border px-4 py-3 shadow-lg"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                animationDelay: '120ms'
+              }}
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <div
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+                  style={{
+                    backgroundColor: 'var(--accent-tint)',
+                    color: 'var(--accent-primary)'
+                  }}
+                >
+                  <MapPin className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <div className="truncate text-[0.875rem] font-bold">{branchTitle}</div>
+                  {branchAddress ? (
+                    <div
+                      className="truncate text-[0.75rem]"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {branchAddress}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                {osmUrl ? (
+                  <a
+                    href={osmUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3.5 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90"
+                    style={{
+                      backgroundColor: 'var(--accent-primary)',
+                      color: 'var(--on-accent)'
+                    }}
+                  >
+                    <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Directions</span>
+                    <ExternalLink className="h-3 w-3 opacity-80" aria-hidden="true" />
+                  </a>
+                ) : null}
+                <Link
+                  to="/map"
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-full border px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
                     color: 'var(--text-primary)'
                   }}
                 >
-                  <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Directions</span>
-                  <ExternalLink className="h-3 w-3 opacity-75" aria-hidden="true" />
-                </a>
-              ) : null}
-              <Link
-                to="/map"
-                className="inline-flex min-h-[36px] flex-1 items-center justify-center rounded-full px-3.5 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90 sm:flex-none"
-                style={{
-                  backgroundColor: 'var(--accent-tint)',
-                  color: 'var(--accent-primary)'
-                }}
-              >
-                View Map
-              </Link>
+                  <span>Full Map</span>
+                </Link>
+              </div>
             </div>
           </div>
-        </section>
-      ) : null}
+        </div>
+      ) : (
+        /* MOBILE (<768px): Full-Viewport Interactive Map + Pull-Down Order Detail Sheet */
+        <div
+          ref={containerRef}
+          className="no-print relative h-[calc(100dvh-3.5rem)] w-full overflow-hidden"
+          style={{ backgroundColor: 'var(--bg-subtle)' }}
+        >
+          {/* Full-Viewport Interactive Map Behind the Order Detail Sheet */}
+          <div className="absolute inset-0 z-0">
+            {hasMapCoords && matchedBranch ? (
+              <OrderPickupMap
+                latitude={matchedBranch.latitude}
+                longitude={matchedBranch.longitude}
+                branchName={branchTitle}
+                centerOffsetLat={mapCenterOffsetLat}
+                zoom={mapZoom}
+                recenterSignal={recenterSignal}
+              />
+            ) : (
+              <div
+                className="h-full w-full"
+                style={{
+                  background:
+                    'radial-gradient(circle at 30% 25%, var(--accent-tint), transparent 60%), var(--bg-subtle)'
+                }}
+              />
+            )}
+          </div>
 
-      {/* Thermal Receipt & Printing Animation */}
-      <ReceiptPrinter
-        order={order}
-        store={store}
-        autoAnimate={justPlaced || order.status === 'paid'}
-      />
-    </div>
+          {/* Top Floating Controls Over the Map (Back + Receipt) */}
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-20 mx-auto flex max-w-xl items-center justify-between gap-3 px-4 pt-3.5">
+            {!isTelegram ? (
+              <Link
+                to="/orders"
+                aria-label="Back to orders"
+                className="pointer-events-auto flex h-10 w-10 items-center justify-center rounded-full border shadow-md transition-transform active:scale-95"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              >
+                <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+              </Link>
+            ) : (
+              <span />
+            )}
+
+            <div className="pointer-events-auto flex items-center gap-2">
+              {sheetCollapsed && hasMapCoords ? (
+                <button
+                  type="button"
+                  onClick={() => setRecenterSignal((n) => n + 1)}
+                  aria-label="Recenter map on pickup branch"
+                  className="flex h-[38px] w-[38px] items-center justify-center rounded-xl border shadow-md transition-transform cursor-pointer active:scale-95"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                >
+                  <Crosshair className="h-4 w-4" aria-hidden="true" />
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={() => setReceiptOpen(true)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-4 py-1.5 text-[0.875rem] font-bold shadow-md transition-transform cursor-pointer hover:opacity-95 active:scale-95"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              >
+                <ReceiptText
+                  className="h-4 w-4"
+                  style={{ color: 'var(--accent-primary)' }}
+                  aria-hidden="true"
+                />
+                <span>Receipt</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Draggable Pull-Down Order Detail Sheet */}
+          <div
+            className={`fp-sheet-enter absolute inset-x-0 bottom-0 top-[104px] z-20 mx-auto flex max-w-xl flex-col ${
+              isDragging
+                ? ''
+                : 'transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none'
+            }`}
+            style={{
+              transform: `translate3d(0, ${currentTranslatePx}px, 0)`
+            }}
+          >
+            {/* Drag Handle + Floating Foodpanda Status Card (Drag Zone) */}
+            <div
+              onPointerDown={handleHandlePointerDown}
+              className="touch-none select-none px-4 pb-3 pt-1 cursor-grab active:cursor-grabbing"
+              role="region"
+              aria-label="Drag handle to pull down order details and view map"
+            >
+              <div className="mb-2 flex items-center justify-center">
+                <button
+                  type="button"
+                  onClick={() => setSheetCollapsed((prev) => !prev)}
+                  className="inline-flex min-h-[28px] items-center gap-1 rounded-full border px-3 py-0.5 text-[0.6875rem] font-semibold shadow-sm transition-transform cursor-pointer active:scale-95"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)'
+                  }}
+                >
+                  {sheetCollapsed ? (
+                    <>
+                      <ChevronUp className="fp-chevron-nudge h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Pull up for order details</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="fp-chevron-nudge h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Pull down to view map</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {statusCardNode}
+            </div>
+
+            {/* Scrollable Sheet Body */}
+            <div
+              ref={sheetScrollRef}
+              onPointerDown={sheetCollapsed ? handleHandlePointerDown : undefined}
+              className="flex-1 overflow-y-auto overscroll-contain rounded-t-[28px] border-t px-4 pt-4 shadow-[0_-8px_28px_rgba(0,0,0,0.08)]"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-subtle)',
+                paddingBottom: 'calc(1.75rem + var(--safe-bottom))'
+              }}
+            >
+              {/* Top sheet grabber bar */}
+              <div
+                onPointerDown={handleHandlePointerDown}
+                className="mx-auto mb-3.5 flex w-16 touch-none justify-center py-1 cursor-grab active:cursor-grabbing"
+                aria-hidden="true"
+              >
+                <span
+                  className="h-1 w-10 rounded-full"
+                  style={{ backgroundColor: 'var(--border-subtle)' }}
+                />
+              </div>
+
+              {orderDetailsContentNode}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Thermal Receipt Popup with Printing Animation */}
+      <ModalDialog
+        open={receiptOpen}
+        onOpenChange={setReceiptOpen}
+        title={`Receipt · #${order.orderNumber}`}
+        description="Show this digital ticket at the pickup counter."
+        maxWidthClass="max-w-md"
+      >
+        <ReceiptPrinter order={order} store={store} autoAnimate />
+      </ModalDialog>
+    </>
   );
 }

@@ -26,6 +26,8 @@ export function CustomerShell() {
   const { customer, authError, refreshCustomer } = useCustomerAuth();
   const location = useLocation();
   const isMapRoute = location.pathname === '/map';
+  const isOrderDetailRoute = /^\/orders\/[^/]+$/.test(location.pathname);
+  const isFullBleedRoute = isMapRoute || isOrderDetailRoute;
   const activeMobileTab = getActiveMobileTab(location.pathname);
 
   useCustomerOrderStream(Boolean(customer));
@@ -156,16 +158,16 @@ export function CustomerShell() {
         </div>
       </header>
 
-      {/* Main Content — edge-to-edge on /map, padded container elsewhere */}
+      {/* Main Content — edge-to-edge on /map & /orders/:orderId, padded container elsewhere */}
       <main
         className={
-          isMapRoute
+          isFullBleedRoute
             ? 'relative w-full flex-1'
             : 'mx-auto w-full max-w-6xl flex-1 px-4 pb-32 pt-5 sm:px-6 md:pb-14'
         }
       >
         {authError ? (
-          <div className={isMapRoute ? 'p-4' : 'mb-5'}>
+          <div className={isFullBleedRoute ? 'p-4' : 'mb-5'}>
             <ErrorBanner
               title="Telegram verification failed"
               message={authError}
@@ -177,7 +179,7 @@ export function CustomerShell() {
             />
           </div>
         ) : null}
-        {isMapRoute ? (
+        {isFullBleedRoute ? (
           <Outlet />
         ) : (
           <div key={location.pathname} className="animate-page-enter">
@@ -186,8 +188,8 @@ export function CustomerShell() {
         )}
       </main>
 
-      {/* Desktop Footer (Standalone Web only, hidden on full-screen /map) */}
-      {!isTelegram && !isMapRoute ? (
+      {/* Desktop Footer (Standalone Web only, hidden on full-screen /map & /orders/:orderId) */}
+      {!isTelegram && !isFullBleedRoute ? (
         <footer
           className="hidden border-t py-6 md:block"
           style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
@@ -222,7 +224,8 @@ export function CustomerShell() {
         </footer>
       ) : null}
 
-      {/* Mobile & Telegram Concentric Floating Dock with Pop-Out Map Button (<768px) */}
+      {/* Mobile & Telegram Concentric Floating Dock with Pop-Out Map Button (<768px, hidden on order detail) */}
+      {!isOrderDetailRoute ? (
       <nav
         aria-label="Mobile navigation"
         className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-4 pt-5 md:hidden"
@@ -319,6 +322,7 @@ export function CustomerShell() {
           />
         </div>
       </nav>
+      ) : null}
     </div>
   );
 }
