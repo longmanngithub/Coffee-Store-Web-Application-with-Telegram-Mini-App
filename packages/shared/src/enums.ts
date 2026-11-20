@@ -27,6 +27,15 @@ export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 export const STAFF_ROLES = ['staff', 'admin'] as const;
 export type StaffRole = (typeof STAFF_ROLES)[number];
 
+export const USER_ROLES = ['customer', 'staff', 'admin'] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const AUTH_METHOD_TYPES = ['email', 'google', 'facebook', 'telegram'] as const;
+export type AuthMethodType = (typeof AUTH_METHOD_TYPES)[number];
+
+export const ADMIN_CUSTOMER_PLATFORM_FILTERS = ['all', 'web', 'telegram', 'linked'] as const;
+export type AdminCustomerPlatformFilter = (typeof ADMIN_CUSTOMER_PLATFORM_FILTERS)[number];
+
 export const PLATFORMS = ['web', 'telegram'] as const;
 export type Platform = (typeof PLATFORMS)[number];
 

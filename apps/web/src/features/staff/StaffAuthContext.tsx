@@ -9,6 +9,7 @@ import {
 } from 'react';
 import type { StaffUserDto } from '@coffee/shared';
 import { api } from '../../lib/apiClient.js';
+import { authClient, toApiClientError } from '../../lib/authClient.js';
 
 interface StaffAuthContextValue {
   staff: StaffUserDto | null;
@@ -41,13 +42,27 @@ export function StaffAuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const login = useCallback(async (payload: { email: string; password: string }) => {
-    const res = await api.staffAuth.login(payload);
-    setStaff(res.staff);
-    return res.staff;
+    const signInRes = await authClient.signIn.email({
+      email: payload.email.trim(),
+      password: payload.password
+    });
+    if (signInRes.error) {
+      throw toApiClientError(signInRes.error, 'Incorrect email or password.');
+    }
+
+    try {
+      const res = await api.staffAuth.me();
+      setStaff(res.staff);
+      return res.staff;
+    } catch (err) {
+      await authClient.signOut().catch(() => {});
+      setStaff(null);
+      throw err;
+    }
   }, []);
 
   const logout = useCallback(async () => {
-    await api.staffAuth.logout();
+    await authClient.signOut();
     setStaff(null);
   }, []);
 

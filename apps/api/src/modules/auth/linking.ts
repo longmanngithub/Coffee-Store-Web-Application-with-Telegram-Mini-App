@@ -1,0 +1,522 @@
+import crypto from 'node:crypto';
+import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
+import type { AccountLinkCodeDto, Platform } from '@coffee/shared';
+import type { AppDb } from '../../db/client.js';
+import {
+  accountLinkTokens,
+  authIdentities,
+  cartItemOptions,
+  cartItems,
+  carts,
+  customers,
+  orders,
+  sessions
+} from '../../db/schema.js';
+import { hashToken } from '../../lib/crypto.js';
+import { badRequest, conflict, notFound } from '../../lib/errors.js';
+
+const LINK_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const LINK_CODE_LENGTH = 8;
+const LINK_CODE_TTL_MS = 10 * 60 * 1000;
+
+export function normalizeLinkCode(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+}
+
+export function formatLinkCode(normalized: string): string {
+  if (normalized.length === 8) {
+    return `${normalized.slice(0, 4)}-${normalized.slice(4)}`;
+  }
+  return normalized;
+}
+
+function generateRawLinkCode(): string {
+  const bytes = crypto.randomBytes(LINK_CODE_LENGTH);
+  let code = '';
+  for (let i = 0; i < LINK_CODE_LENGTH; i++) {
+    code += LINK_CODE_ALPHABET[bytes[i]! % LINK_CODE_ALPHABET.length]!;
+  }
+  return code;
+}
+
+function cartLineSignature(
+  productId: string,
+  optionValueIds: string[],
+  specialInstructions: string | null
+): string {
+  const sortedOpts = [...new Set(optionValueIds)].sort().join(',');
+  return `${productId}::${sortedOpts}::${specialInstructions ?? ''}`;
+}
+
+export async function generateAccountLinkCode(
+  db: AppDb,
+  params: {
+    customerId: string;
+    platform: Platform;
+    botUsername?: string;
+  }
+): Promise<AccountLinkCodeDto> {
+  const { customerId, platform, botUsername } = params;
+
+  const [customerRow] = await db
+    .select({
+      id: customers.id,
+      betterAuthUserId: customers.betterAuthUserId
+    })
+    .from(customers)
+    .where(eq(customers.id, customerId))
+    .limit(1);
+
+  if (!customerRow) {
+    throw notFound('CUSTOMER_NOT_FOUND', 'Customer account not found.');
+  }
+
+  const [tgIdentity] = await db
+    .select({ id: authIdentities.id })
+    .from(authIdentities)
+    .where(and(eq(authIdentities.customerId, customerId), eq(authIdentities.provider, 'telegram')))
+    .limit(1);
+
+  if (customerRow.betterAuthUserId && tgIdentity) {
+    throw conflict('ALREADY_LINKED', 'Your Web and Telegram accounts are already linked.');
+  }
+
+  if (platform === 'web' && !customerRow.betterAuthUserId) {
+    throw badRequest('WEB_ACCOUNT_REQUIRED', 'Sign in with a Web account before generating a link code.');
+  }
+
+  if (platform === 'telegram' && !tgIdentity) {
+    throw badRequest('TELEGRAM_ACCOUNT_REQUIRED', 'A Telegram identity is required.');
+  }
+
+  const rawCode = generateRawLinkCode();
+  const codeHash = hashToken(rawCode);
+  const expiresAt = new Date(Date.now() + LINK_CODE_TTL_MS);
+
+  await db.transaction(async (tx) => {
+    await tx
+      .delete(accountLinkTokens)
+      .where(
+        and(
+          eq(accountLinkTokens.initiatorCustomerId, customerId),
+          isNull(accountLinkTokens.consumedAt)
+        )
+      );
+
+    await tx.insert(accountLinkTokens).values({
+      codeHash,
+      initiatorCustomerId: customerId,
+      initiatorPlatform: platform,
+      expiresAt
+    });
+  });
+
+  const cleanBotUsername = botUsername?.replace(/^@/, '').trim();
+  const deepLinkUrl =
+    platform === 'web' && cleanBotUsername
+      ? `https://t.me/${cleanBotUsername}?start=link_${rawCode}`
+      : null;
+
+  return {
+    code: formatLinkCode(rawCode),
+    expiresAt: expiresAt.toISOString(),
+    deepLinkUrl
+  };
+}
+
+export async function redeemAccountLinkCode(
+  db: AppDb,
+  params: {
+    rawCode: string;
+    redeemerCustomerId: string;
+    redeemerPlatform: Platform;
+  }
+): Promise<{ targetCustomerId: string; merged: boolean }> {
+  const normalized = normalizeLinkCode(params.rawCode);
+  if (normalized.length < 6 || normalized.length > 32) {
+    throw badRequest('INVALID_LINK_CODE', 'Please enter a valid account link code.');
+  }
+
+  const codeHash = hashToken(normalized);
+  const now = new Date();
+
+  const [token] = await db
+    .select()
+    .from(accountLinkTokens)
+    .where(eq(accountLinkTokens.codeHash, codeHash))
+    .limit(1);
+
+  if (!token || token.consumedAt !== null || token.expiresAt <= now) {
+    throw badRequest(
+      'INVALID_OR_EXPIRED_LINK_CODE',
+      'This link code is invalid or has expired. Generate a new code and try again.'
+    );
+  }
+
+  if (token.initiatorPlatform === params.redeemerPlatform) {
+    throw badRequest(
+      'LINK_PLATFORM_MISMATCH',
+      token.initiatorPlatform === 'web'
+        ? 'Open the Telegram Mini App (or bot link) to redeem a Web link code.'
+        : 'Sign in on the Website to redeem a Telegram link code.'
+    );
+  }
+
+  return db.transaction(async (tx) => {
+    const [consumed] = await tx
+      .update(accountLinkTokens)
+      .set({ consumedAt: now })
+      .where(
+        and(
+          eq(accountLinkTokens.id, token.id),
+          isNull(accountLinkTokens.consumedAt),
+          gt(accountLinkTokens.expiresAt, now)
+        )
+      )
+      .returning({ id: accountLinkTokens.id });
+
+    if (!consumed) {
+      throw badRequest(
+        'INVALID_OR_EXPIRED_LINK_CODE',
+        'This link code was already used or has expired.'
+      );
+    }
+
+    const webCustomerId =
+      token.initiatorPlatform === 'web' ? token.initiatorCustomerId : params.redeemerCustomerId;
+    const telegramCustomerId =
+      token.initiatorPlatform === 'telegram' ? token.initiatorCustomerId : params.redeemerCustomerId;
+
+    if (webCustomerId === telegramCustomerId) {
+      return { targetCustomerId: webCustomerId, merged: false };
+    }
+
+    const [webCustomer] = await tx
+      .select()
+      .from(customers)
+      .where(eq(customers.id, webCustomerId))
+      .limit(1);
+
+    const [telegramCustomer] = await tx
+      .select()
+      .from(customers)
+      .where(eq(customers.id, telegramCustomerId))
+      .limit(1);
+
+    if (!webCustomer || !telegramCustomer) {
+      throw notFound('CUSTOMER_NOT_FOUND', 'One of the accounts to link could not be found.');
+    }
+
+    if (!webCustomer.betterAuthUserId) {
+      throw badRequest('WEB_ACCOUNT_REQUIRED', 'The Web account is missing Better Auth credentials.');
+    }
+
+    const [existingWebTg] = await tx
+      .select({ id: authIdentities.id })
+      .from(authIdentities)
+      .where(
+        and(eq(authIdentities.customerId, webCustomer.id), eq(authIdentities.provider, 'telegram'))
+      )
+      .limit(1);
+
+    if (existingWebTg) {
+      throw conflict('WEB_ALREADY_LINKED', 'This Web account is already linked to a Telegram account.');
+    }
+
+    if (telegramCustomer.betterAuthUserId) {
+      throw conflict(
+        'TELEGRAM_ALREADY_LINKED',
+        'This Telegram account is already linked to another Web account.'
+      );
+    }
+
+    const [tgIdentity] = await tx
+      .select({ id: authIdentities.id })
+      .from(authIdentities)
+      .where(
+        and(
+          eq(authIdentities.customerId, telegramCustomer.id),
+          eq(authIdentities.provider, 'telegram')
+        )
+      )
+      .limit(1);
+
+    if (!tgIdentity) {
+      throw badRequest('TELEGRAM_ACCOUNT_REQUIRED', 'Telegram identity could not be found.');
+    }
+
+    // Reassign orders, Telegram identity, and Telegram sessions onto canonical Web customer
+    await tx
+      .update(orders)
+      .set({ customerId: webCustomer.id, updatedAt: now })
+      .where(eq(orders.customerId, telegramCustomer.id));
+
+    await tx
+      .update(authIdentities)
+      .set({ customerId: webCustomer.id, updatedAt: now })
+      .where(eq(authIdentities.customerId, telegramCustomer.id));
+
+    await tx
+      .update(sessions)
+      .set({ customerId: webCustomer.id })
+      .where(eq(sessions.customerId, telegramCustomer.id));
+
+    // Merge carts cleanly, combining identical drink configurations up to max qty 20
+    const [sourceCart] = await tx
+      .select({ id: carts.id })
+      .from(carts)
+      .where(eq(carts.customerId, telegramCustomer.id))
+      .limit(1);
+
+    if (sourceCart) {
+      const sourceItems = await tx
+        .select()
+        .from(cartItems)
+        .where(eq(cartItems.cartId, sourceCart.id));
+
+      if (sourceItems.length > 0) {
+        await tx
+          .insert(carts)
+          .values({ customerId: webCustomer.id })
+          .onConflictDoNothing({ target: carts.customerId });
+
+        const [targetCart] = await tx
+          .select({ id: carts.id })
+          .from(carts)
+          .where(eq(carts.customerId, webCustomer.id))
+          .limit(1);
+
+        if (targetCart) {
+          const targetItems = await tx
+            .select()
+            .from(cartItems)
+            .where(eq(cartItems.cartId, targetCart.id));
+
+          const allItemIds = [...sourceItems.map((i) => i.id), ...targetItems.map((i) => i.id)];
+          const allOptRows =
+            allItemIds.length > 0
+              ? await tx
+                  .select()
+                  .from(cartItemOptions)
+                  .where(inArray(cartItemOptions.cartItemId, allItemIds))
+              : [];
+
+          const optsByItemId = new Map<string, string[]>();
+          for (const opt of allOptRows) {
+            const list = optsByItemId.get(opt.cartItemId) ?? [];
+            list.push(opt.optionValueId);
+            optsByItemId.set(opt.cartItemId, list);
+          }
+
+          const targetBySig = new Map<string, (typeof targetItems)[number]>();
+          for (const ti of targetItems) {
+            const sig = cartLineSignature(
+              ti.productId,
+              optsByItemId.get(ti.id) ?? [],
+              ti.specialInstructions
+            );
+            targetBySig.set(sig, ti);
+          }
+
+          for (const si of sourceItems) {
+            const sig = cartLineSignature(
+              si.productId,
+              optsByItemId.get(si.id) ?? [],
+              si.specialInstructions
+            );
+            const match = targetBySig.get(sig);
+            if (match) {
+              const mergedQty = Math.min(20, match.quantity + si.quantity);
+              await tx
+                .update(cartItems)
+                .set({ quantity: mergedQty, updatedAt: now })
+                .where(eq(cartItems.id, match.id));
+              await tx.delete(cartItems).where(eq(cartItems.id, si.id));
+            } else {
+              await tx
+                .update(cartItems)
+                .set({ cartId: targetCart.id, updatedAt: now })
+                .where(eq(cartItems.id, si.id));
+            }
+          }
+
+          await tx.update(carts).set({ updatedAt: now }).where(eq(carts.id, targetCart.id));
+        }
+      }
+
+      await tx.delete(carts).where(eq(carts.id, sourceCart.id));
+    }
+
+    if (!webCustomer.phone && telegramCustomer.phone) {
+      await tx
+        .update(customers)
+        .set({ phone: telegramCustomer.phone, updatedAt: now })
+        .where(eq(customers.id, webCustomer.id));
+    }
+
+    await tx
+      .delete(accountLinkTokens)
+      .where(eq(accountLinkTokens.initiatorCustomerId, telegramCustomer.id));
+    await tx.delete(customers).where(eq(customers.id, telegramCustomer.id));
+
+    return { targetCustomerId: webCustomer.id, merged: true };
+  });
+}
+
+export async function redeemLinkCodeFromTelegramBot(
+  db: AppDb,
+  params: {
+    rawCode: string;
+    telegramUser: {
+      id: number;
+      firstName?: string;
+      lastName?: string;
+      username?: string;
+    };
+  }
+): Promise<{ targetCustomerId: string; merged: boolean }> {
+  const telegramUserId = String(params.telegramUser.id);
+  const displayName =
+    [params.telegramUser.firstName, params.telegramUser.lastName]
+      .filter((part): part is string => Boolean(part && part.trim().length > 0))
+      .join(' ')
+      .trim() ||
+    (params.telegramUser.username ? `@${params.telegramUser.username}` : 'Telegram Guest');
+
+  const tgCustomerId = await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({
+        identityId: authIdentities.id,
+        customerId: authIdentities.customerId
+      })
+      .from(authIdentities)
+      .where(
+        and(
+          eq(authIdentities.provider, 'telegram'),
+          eq(authIdentities.providerUserId, telegramUserId)
+        )
+      )
+      .limit(1);
+
+    if (existing) {
+      await tx
+        .update(authIdentities)
+        .set({
+          telegramUsername: params.telegramUser.username ?? null,
+          allowsWriteToPm: true,
+          updatedAt: new Date()
+        })
+        .where(eq(authIdentities.id, existing.identityId));
+      return existing.customerId;
+    }
+
+    const [createdCustomer] = await tx
+      .insert(customers)
+      .values({ displayName })
+      .returning({ id: customers.id });
+
+    if (!createdCustomer) {
+      throw new Error('Failed to create Telegram customer record.');
+    }
+
+    await tx.insert(authIdentities).values({
+      customerId: createdCustomer.id,
+      provider: 'telegram',
+      providerUserId: telegramUserId,
+      telegramUsername: params.telegramUser.username ?? null,
+      allowsWriteToPm: true
+    });
+
+    return createdCustomer.id;
+  });
+
+  return redeemAccountLinkCode(db, {
+    rawCode: params.rawCode,
+    redeemerCustomerId: tgCustomerId,
+    redeemerPlatform: 'telegram'
+  });
+}
+
+export async function unlinkTelegramAccount(
+  db: AppDb,
+  params: {
+    customerId: string;
+  }
+): Promise<{ customerId: string }> {
+  return db.transaction(async (tx) => {
+    const [customerRow] = await tx
+      .select({
+        id: customers.id,
+        displayName: customers.displayName,
+        betterAuthUserId: customers.betterAuthUserId
+      })
+      .from(customers)
+      .where(eq(customers.id, params.customerId))
+      .limit(1);
+
+    if (!customerRow) {
+      throw notFound('CUSTOMER_NOT_FOUND', 'Customer account not found.');
+    }
+
+    if (!customerRow.betterAuthUserId) {
+      throw badRequest(
+        'WEB_ACCOUNT_REQUIRED',
+        'A linked Web account is required before unlinking Telegram.'
+      );
+    }
+
+    const [tgIdentity] = await tx
+      .select({
+        id: authIdentities.id,
+        telegramUsername: authIdentities.telegramUsername
+      })
+      .from(authIdentities)
+      .where(
+        and(eq(authIdentities.customerId, customerRow.id), eq(authIdentities.provider, 'telegram'))
+      )
+      .limit(1);
+
+    if (!tgIdentity) {
+      throw badRequest('TELEGRAM_NOT_LINKED', 'No Telegram account is currently linked.');
+    }
+
+    const detachedDisplayName = tgIdentity.telegramUsername
+      ? `@${tgIdentity.telegramUsername}`
+      : customerRow.displayName || 'Telegram Guest';
+
+    const [detachedCustomer] = await tx
+      .insert(customers)
+      .values({
+        displayName: detachedDisplayName,
+        betterAuthUserId: null
+      })
+      .returning({ id: customers.id });
+
+    if (!detachedCustomer) {
+      throw new Error('Failed to create detached customer profile for Telegram identity.');
+    }
+
+    await tx
+      .update(authIdentities)
+      .set({
+        customerId: detachedCustomer.id,
+        updatedAt: new Date()
+      })
+      .where(eq(authIdentities.id, tgIdentity.id));
+
+    await tx
+      .delete(sessions)
+      .where(and(eq(sessions.customerId, customerRow.id), eq(sessions.platform, 'telegram')));
+
+    await tx
+      .delete(accountLinkTokens)
+      .where(
+        and(
+          eq(accountLinkTokens.initiatorCustomerId, customerRow.id),
+          isNull(accountLinkTokens.consumedAt)
+        )
+      );
+
+    return { customerId: customerRow.id };
+  });
+}

@@ -12,6 +12,7 @@ import {
   payments,
   stripeWebhookEvents
 } from '../../db/schema.js';
+import type { BetterAuthInstance } from '../../lib/auth.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
@@ -51,11 +52,12 @@ export function registerPaymentRoutes(
   fastify: FastifyInstance,
   db: AppDb,
   env: AppEnv,
+  betterAuth: BetterAuthInstance,
   stripeGateway: StripeGateway,
   telegramNotifier: TelegramNotifier,
   realtimeHub?: OrderRealtimeHub
 ): void {
-  const { authenticateCustomer } = createAuthMiddleware(db, env);
+  const { authenticateCustomer } = createAuthMiddleware(db, env, betterAuth);
 
   fastify.post<{ Params: { orderId: string } }>(
     '/api/orders/:orderId/payment-intent',

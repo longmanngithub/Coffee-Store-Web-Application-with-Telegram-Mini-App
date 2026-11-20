@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Bell,
@@ -23,12 +23,13 @@ import { ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { ReceiptPrinter } from '../../design-system/ReceiptPrinter.js';
 import { useToast } from '../../design-system/ToastContext.js';
-import { api } from '../../lib/apiClient.js';
+import { api, ApiClientError } from '../../lib/apiClient.js';
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
 import { OrderPickupMap } from './OrderPickupMap.js';
 import { OrderStatusRing } from './OrderStatusArtwork.js';
+import { SlideToConfirmPickup } from './SlideToConfirmPickup.js';
 
 function formatShortTime(iso: string): string {
   const date = new Date(iso);
@@ -115,6 +116,7 @@ export function OrderDetailPage() {
   const { orderId = '' } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const { adapter, isTelegram } = usePlatform();
   const { customer, markWriteAccessGranted } = useCustomerAuth();
   const { locations } = usePickupLocation();
@@ -174,6 +176,23 @@ export function OrderDetailPage() {
     enabled: Boolean(orderId && customer)
   });
 
+  const confirmPickupMutation = useMutation({
+    mutationFn: () => api.orders.confirmPickup(orderId),
+    onSuccess: (res) => {
+      adapter.triggerHaptic('success');
+      qc.setQueryData(['order', orderId], res.order);
+      void qc.invalidateQueries({ queryKey: ['orders'] });
+      showToast('Pickup confirmed — enjoy your coffee!');
+    },
+    onError: (err) => {
+      adapter.triggerHaptic('error');
+      showToast(
+        err instanceof ApiClientError ? err.message : 'Unable to confirm pickup.',
+        'error'
+      );
+    }
+  });
+
   const activeEtaStatus =
     orderQuery.data?.status === 'paid' || orderQuery.data?.status === 'preparing';
 
@@ -193,10 +212,11 @@ export function OrderDetailPage() {
     }
   }, [justPlaced, orderQuery.data?.id]);
 
-  // Compute max downward travel on mobile so the status card peeks cleanly near the bottom safe area
+  // Compute max downward travel on mobile so the status card peeks cleanly above the bottom safe area (and floating pickup bar when ready)
   function getCollapseTravelPx(): number {
     const h = containerRef.current?.clientHeight ?? window.innerHeight - 56;
-    const peekHeight = 176;
+    const isReadyForPickup = orderQuery.data?.status === 'ready_for_pickup';
+    const peekHeight = isReadyForPickup ? 264 : 176;
     const sheetTopOffset = 104;
     return Math.max(180, h - sheetTopOffset - peekHeight);
   }
@@ -813,51 +833,67 @@ export function OrderDetailPage() {
         >
           {/* Left Order Details Panel */}
           <aside
-            className="fp-panel-enter flex h-full flex-col overflow-y-auto border-r px-6 py-5"
+            className="fp-panel-enter flex h-full flex-col overflow-hidden border-r"
             style={{
               backgroundColor: 'var(--bg-canvas)',
               borderColor: 'var(--border-subtle)'
             }}
           >
-            {/* Desktop Panel Top Bar */}
-            <div className="mb-4 flex items-center justify-between gap-3">
-              <Link
-                to="/orders"
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[0.875rem] font-semibold transition-opacity hover:opacity-85"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
-              >
-                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                <span>Orders</span>
-              </Link>
+            <div className="flex-1 overflow-y-auto px-6 py-5">
+              {/* Desktop Panel Top Bar */}
+              <div className="mb-4 flex items-center justify-between gap-3">
+                <Link
+                  to="/orders"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[0.875rem] font-semibold transition-opacity hover:opacity-85"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                >
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  <span>Orders</span>
+                </Link>
 
-              <button
-                type="button"
-                onClick={() => setReceiptOpen(true)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-4 py-1.5 text-[0.875rem] font-bold transition-transform cursor-pointer hover:opacity-90 active:scale-95"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
-              >
-                <ReceiptText
-                  className="h-4 w-4"
-                  style={{ color: 'var(--accent-primary)' }}
-                  aria-hidden="true"
-                />
-                <span>Receipt</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setReceiptOpen(true)}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-4 py-1.5 text-[0.875rem] font-bold transition-transform cursor-pointer hover:opacity-90 active:scale-95"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                >
+                  <ReceiptText
+                    className="h-4 w-4"
+                    style={{ color: 'var(--accent-primary)' }}
+                    aria-hidden="true"
+                  />
+                  <span>Receipt</span>
+                </button>
+              </div>
+
+              {/* Foodpanda Status Card */}
+              <div className="mb-5">{statusCardNode}</div>
+
+              {/* Order Details Stack */}
+              <div className="pb-6">{orderDetailsContentNode}</div>
             </div>
 
-            {/* Foodpanda Status Card */}
-            <div className="mb-5">{statusCardNode}</div>
-
-            {/* Order Details Stack */}
-            <div className="pb-6">{orderDetailsContentNode}</div>
+            {order.status === 'ready_for_pickup' ? (
+              <div
+                className="chrome-bar-bottom shrink-0 border-t px-6 py-3.5"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <SlideToConfirmPickup
+                  compact
+                  orderNumber={order.orderNumber}
+                  loading={confirmPickupMutation.isPending}
+                  onConfirm={() => confirmPickupMutation.mutate()}
+                />
+              </div>
+            ) : null}
           </aside>
 
           {/* Right Full-Height Interactive Map Pane */}
@@ -1112,11 +1148,18 @@ export function OrderDetailPage() {
             <div
               ref={sheetScrollRef}
               onPointerDown={sheetCollapsed ? handleHandlePointerDown : undefined}
-              className="flex-1 overflow-y-auto overscroll-contain rounded-t-[28px] border-t px-4 pt-4 shadow-[0_-8px_28px_rgba(0,0,0,0.08)]"
+              className={`flex-1 overflow-y-auto overscroll-contain rounded-t-[28px] border-t px-4 pt-4 shadow-[0_-8px_28px_rgba(0,0,0,0.08)] transition-opacity duration-200 ${
+                sheetCollapsed && !isDragging
+                  ? 'pointer-events-none opacity-0'
+                  : 'opacity-100'
+              }`}
               style={{
                 backgroundColor: 'var(--bg-canvas)',
                 borderColor: 'var(--border-subtle)',
-                paddingBottom: 'calc(1.75rem + var(--safe-bottom))'
+                paddingBottom:
+                  order.status === 'ready_for_pickup'
+                    ? 'calc(6.5rem + var(--safe-bottom))'
+                    : 'calc(1.75rem + var(--safe-bottom))'
               }}
             >
               {/* Top sheet grabber bar */}
@@ -1134,6 +1177,26 @@ export function OrderDetailPage() {
               {orderDetailsContentNode}
             </div>
           </div>
+
+          {/* Floating Bottom Slide-to-Confirm Pickup Bar (Thumb-reachable whether sheet is expanded or collapsed) */}
+          {order.status === 'ready_for_pickup' ? (
+            <div
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-30 mx-auto max-w-xl px-4 pt-3"
+              style={{ paddingBottom: 'calc(0.875rem + var(--safe-bottom))' }}
+            >
+              <div
+                className="chrome-bar-bottom pointer-events-auto rounded-full border p-1.5 shadow-xl"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <SlideToConfirmPickup
+                  compact
+                  orderNumber={order.orderNumber}
+                  loading={confirmPickupMutation.isPending}
+                  onConfirm={() => confirmPickupMutation.mutate()}
+                />
+              </div>
+            </div>
+          ) : null}
         </div>
       )}
 

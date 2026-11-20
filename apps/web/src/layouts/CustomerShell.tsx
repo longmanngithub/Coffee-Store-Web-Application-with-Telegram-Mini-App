@@ -213,13 +213,36 @@ export function CustomerShell() {
                 <span>View Map</span>
               </Link>
             </div>
-            <Link
-              to="/staff/dashboard"
-              className="font-medium underline-offset-4 hover:underline"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              Staff Portal
-            </Link>
+            <div className="flex flex-wrap items-center gap-4">
+              <Link
+                to="/legal/terms"
+                className="font-medium underline-offset-4 hover:underline"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Terms
+              </Link>
+              <Link
+                to="/legal/privacy"
+                className="font-medium underline-offset-4 hover:underline"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Privacy
+              </Link>
+              <Link
+                to="/legal/compliance"
+                className="font-medium underline-offset-4 hover:underline"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Compliance &amp; Allergens
+              </Link>
+              <Link
+                to="/staff/dashboard"
+                className="font-medium underline-offset-4 hover:underline"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Staff Portal
+              </Link>
+            </div>
           </div>
         </footer>
       ) : null}

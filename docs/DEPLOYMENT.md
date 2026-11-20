@@ -102,7 +102,13 @@ node apps/api/dist/server.js
 | `STRIPE_SECRET_KEY` | API | **MUST start with `sk_test_`** (`env.ts` fails fast on `sk_live_`). |
 | `STRIPE_WEBHOOK_SECRET` | API | **MUST start with `whsec_`** from your Stripe Sandbox webhook endpoint. |
 | `TELEGRAM_BOT_TOKEN` | API | Secret token from `@BotFather`. Never expose to frontend. |
+| `TELEGRAM_BOT_USERNAME` | API | Optional bot username (without `@`) for `t.me/<bot>?start=link_<code>` deep links. |
 | `TELEGRAM_INIT_DATA_MAX_AGE_SECONDS` | API | Default `900` (15 minutes). |
+| `BETTER_AUTH_SECRET` | API | Random secret (`>= 32` chars); **required in production** (`env.ts` enforces). |
+| `BETTER_AUTH_URL` | API | Set to production URL in Production (e.g., `https://coffee.example.com`); omit on Vercel Previews. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | API | Optional Google OAuth credentials (enables "Continue with Google"). |
+| `FACEBOOK_CLIENT_ID` / `FACEBOOK_CLIENT_SECRET` | API | Optional Facebook Login credentials (enables "Continue with Facebook"). |
+| `SMTP_USER` / `SMTP_PASS` | API | Optional Gmail SMTP credentials (Gmail address + Google App Password) for verification/password-reset emails (`SMTP_HOST` defaults to `smtp.gmail.com`, `SMTP_PORT` to `465`, `EMAIL_FROM` to `Kampot Coffee <SMTP_USER>`; logs links to console when unset). |
 | `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | Seed | Initial Owner account; change password immediately. |
 | `SEED_STAFF_EMAIL` / `SEED_STAFF_PASSWORD` | Seed | Initial Barista account; change password immediately. |
 | `VITE_API_BASE_URL` | Web Build | Leave empty for same-origin proxy, or set `https://api.example.com`. |
@@ -135,4 +141,4 @@ node apps/api/dist/server.js
 - **Health Check:** Monitor `GET /api/health` (`200 { ok: true, database: "connected", stripeMode: "sandbox" }`).
 - **Database Backups:** Enable automated daily snapshots on managed PostgreSQL (or schedule daily `pg_dump` to encrypted offsite storage on VPS).
 - **Sandbox Order Spam Protection:** Because Stripe Sandbox accepts public test cards (`4242...`) without charging real money, keep the Admin **Accepting Pickup Orders (`isOpen`)** toggle off when the bar is not actively staffed, or share the staging URL privately while testing.
-- **MVP Scope Boundaries:** No automated email password-reset (requires adding transactional SMTP later), no live payment acceptance, and separate Telegram vs. standalone Web customer identities.
+- **Auth & Account Linking:** Web Customers and Staff/Admin authenticate through Better Auth (Email/Password + optional Google & Facebook OAuth + Gmail SMTP verification/password-reset emails), Telegram Mini App auto-authenticates via `initData`, and customers can optionally link their Web and Telegram accounts via one-time codes or bot deep links. No live payment acceptance is enabled.

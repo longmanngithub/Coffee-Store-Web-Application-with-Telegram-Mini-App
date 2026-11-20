@@ -18,6 +18,7 @@ import {
   optionValues,
   products
 } from '../../db/schema.js';
+import type { BetterAuthInstance } from '../../lib/auth.js';
 import { AppError, badRequest, notFound } from '../../lib/errors.js';
 import { validateAndPriceDrinkSelection } from '../../lib/pricing.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
@@ -177,8 +178,13 @@ function optionSignature(ids: string[]): string {
   return [...new Set(ids)].sort().join(',');
 }
 
-export function registerCartRoutes(fastify: FastifyInstance, db: AppDb, env: AppEnv): void {
-  const { authenticateCustomer } = createAuthMiddleware(db, env);
+export function registerCartRoutes(
+  fastify: FastifyInstance,
+  db: AppDb,
+  env: AppEnv,
+  betterAuth: BetterAuthInstance
+): void {
+  const { authenticateCustomer } = createAuthMiddleware(db, env, betterAuth);
 
   fastify.get('/api/cart', async (request) => {
     const auth = await authenticateCustomer(request);

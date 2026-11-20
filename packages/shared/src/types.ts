@@ -1,11 +1,13 @@
 import type {
+  AuthMethodType,
   OptionSelectionType,
   OrderActorType,
   OrderStatus,
   PaymentStatus,
   Platform,
   StaffRole,
-  TemperatureMode
+  TemperatureMode,
+  UserRole
 } from './enums.js';
 
 export interface ApiErrorEnvelope {
@@ -210,10 +212,69 @@ export interface CustomerDto {
   id: string;
   displayName: string;
   email: string | null;
+  emailVerified: boolean;
+  image: string | null;
   phone: string | null;
+  role: UserRole;
   platform: Platform;
+  hasWebAccount: boolean;
+  hasTelegramAccount: boolean;
+  authMethods: AuthMethodType[];
   telegramUsername: string | null;
   allowsWriteToPm: boolean;
+}
+
+export interface AuthProvidersDto {
+  emailPassword: boolean;
+  google: boolean;
+  facebook: boolean;
+  telegramBotUsername: string | null;
+}
+
+export interface AccountLinkCodeDto {
+  code: string;
+  expiresAt: string;
+  deepLinkUrl: string | null;
+}
+
+export interface AdminCustomerDto {
+  id: string;
+  displayName: string;
+  email: string | null;
+  emailVerified: boolean;
+  image: string | null;
+  phone: string | null;
+  hasWebAccount: boolean;
+  hasTelegramAccount: boolean;
+  authMethods: AuthMethodType[];
+  telegramUserId: string | null;
+  telegramUsername: string | null;
+  allowsWriteToPm: boolean;
+  ordersCount: number;
+  paidOrdersCount: number;
+  totalSpentCents: number;
+  lastOrderAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminCustomersSummaryDto {
+  totalCustomers: number;
+  webCount: number;
+  telegramCount: number;
+  linkedCount: number;
+}
+
+export interface AdminCustomersListResponseDto {
+  summary: AdminCustomersSummaryDto;
+  users: AdminCustomerDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface AdminCustomerDetailResponseDto {
+  user: AdminCustomerDto;
+  orders: OrderDto[];
 }
 
 export interface StaffUserDto {

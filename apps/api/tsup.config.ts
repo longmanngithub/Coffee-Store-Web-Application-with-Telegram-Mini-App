@@ -11,10 +11,12 @@ export default defineConfig({
     'fastify',
     'stripe',
     'drizzle-orm',
+    'nodemailer',
     'zod',
     '@fastify/cookie',
     '@fastify/cors',
     '@fastify/helmet',
-    '@fastify/rate-limit'
+    '@fastify/rate-limit',
+    /^better-auth/
   ]
 });

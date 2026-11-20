@@ -1,5 +1,10 @@
 import type {
+  AccountLinkCodeDto,
+  AdminCustomerDetailResponseDto,
+  AdminCustomerPlatformFilter,
+  AdminCustomersListResponseDto,
   ApiErrorEnvelope,
+  AuthProvidersDto,
   CartDto,
   CategoryDto,
   CustomerDto,
@@ -136,25 +141,7 @@ export const api = {
   },
 
   auth: {
-    webRegister: (payload: {
-      email: string;
-      password: string;
-      displayName: string;
-      phone?: string;
-    }) =>
-      request<{ customer: CustomerDto }>('/api/auth/web/register', {
-        method: 'POST',
-        body: JSON.stringify(payload)
-      }),
-    webLogin: (payload: { email: string; password: string }) =>
-      request<{ customer: CustomerDto }>('/api/auth/web/login', {
-        method: 'POST',
-        body: JSON.stringify(payload)
-      }),
-    webLogout: () =>
-      request<{ ok: boolean }>('/api/auth/web/logout', {
-        method: 'POST'
-      }),
+    providers: () => request<AuthProvidersDto>('/api/auth/providers'),
     telegramVerify: (initData: string) =>
       request<{ sessionToken: string; customer: CustomerDto }>('/api/auth/telegram/verify', {
         method: 'POST',
@@ -162,6 +149,19 @@ export const api = {
       }),
     telegramWriteAccess: () =>
       request<{ allowsWriteToPm: boolean }>('/api/auth/telegram/write-access', {
+        method: 'POST'
+      }),
+    createLinkCode: () =>
+      request<AccountLinkCodeDto>('/api/auth/link/code', {
+        method: 'POST'
+      }),
+    redeemLinkCode: (code: string) =>
+      request<{ customer: CustomerDto; merged: boolean }>('/api/auth/link/redeem', {
+        method: 'POST',
+        body: JSON.stringify({ code })
+      }),
+    unlinkTelegram: () =>
+      request<{ customer: CustomerDto }>('/api/auth/unlink/telegram', {
         method: 'POST'
       }),
     me: () => request<{ customer: CustomerDto }>('/api/auth/me')
@@ -212,20 +212,44 @@ export const api = {
     cancelUnpaid: (orderId: string) =>
       request<{ ok: boolean }>(`/api/orders/${orderId}/cancel-unpaid`, {
         method: 'POST'
+      }),
+    confirmPickup: (orderId: string) =>
+      request<{ order: OrderDto }>(`/api/orders/${orderId}/confirm-pickup`, {
+        method: 'POST'
       })
   },
 
   staffAuth: {
-    login: (payload: { email: string; password: string }) =>
-      request<{ staff: StaffUserDto }>('/api/auth/staff/login', {
-        method: 'POST',
-        body: JSON.stringify(payload)
-      }),
-    logout: () =>
-      request<{ ok: boolean }>('/api/auth/staff/logout', {
-        method: 'POST'
-      }),
     me: () => request<{ staff: StaffUserDto }>('/api/auth/staff/me')
+  },
+
+  staffCustomers: {
+    list: (params: {
+      search?: string;
+      platform?: AdminCustomerPlatformFilter;
+      limit?: number;
+      offset?: number;
+    }) => {
+      const qs = new URLSearchParams();
+      if (params.search && params.search.trim().length > 0) {
+        qs.set('search', params.search.trim());
+      }
+      if (params.platform && params.platform !== 'all') {
+        qs.set('platform', params.platform);
+      }
+      if (params.limit !== undefined) {
+        qs.set('limit', String(params.limit));
+      }
+      if (params.offset !== undefined) {
+        qs.set('offset', String(params.offset));
+      }
+      const query = qs.toString();
+      return request<AdminCustomersListResponseDto>(
+        query ? `/api/staff/customers?${query}` : '/api/staff/customers'
+      );
+    },
+    get: (customerId: string) =>
+      request<AdminCustomerDetailResponseDto>(`/api/staff/customers/${customerId}`)
   },
 
   staffOrders: {

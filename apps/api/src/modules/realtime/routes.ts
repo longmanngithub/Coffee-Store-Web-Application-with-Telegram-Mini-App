@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
+import type { BetterAuthInstance } from '../../lib/auth.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
 import type { OrderRealtimeEvent, OrderRealtimeHub } from './hub.js';
 
@@ -10,9 +11,10 @@ export function registerRealtimeRoutes(
   fastify: FastifyInstance,
   db: AppDb,
   env: AppEnv,
+  betterAuth: BetterAuthInstance,
   hub: OrderRealtimeHub
 ): void {
-  const { authenticateCustomer, authenticateStaff } = createAuthMiddleware(db, env);
+  const { authenticateCustomer, authenticateStaff } = createAuthMiddleware(db, env, betterAuth);
   const activeCleanups = new Set<() => void>();
 
   fastify.addHook('onClose', async () => {

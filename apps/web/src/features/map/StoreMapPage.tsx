@@ -1,5 +1,4 @@
 import { useQuery } from '@tanstack/react-query';
-import L from 'leaflet';
 import {
   Clock,
   Coffee,
@@ -10,88 +9,26 @@ import {
   Search,
   X
 } from 'lucide-react';
+import * as maplibregl from 'maplibre-gl';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { StoreOpenBadge } from '../../design-system/StatusBadge.js';
 import { api } from '../../lib/apiClient.js';
+import { formatDistanceLabel, haversineKm, type LatLngPoint } from './geo.js';
+import {
+  createBranchPopupHtml,
+  createCoffeeMarkerElement,
+  createUserMarkerElement,
+  createUserPopupHtml,
+  ensureMapLibreWorker,
+  OPENFREEMAP_STYLE_URL
+} from './openFreeMap.js';
 import { usePickupLocation } from './PickupLocationContext.js';
-
-interface LatLngPoint {
-  lat: number;
-  lng: number;
-  label?: string;
-}
 
 const PHNOM_PENH_CENTER: LatLngPoint = {
   lat: 11.558,
   lng: 104.92
 };
-
-function haversineKm(a: LatLngPoint, b: LatLngPoint): number {
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const R = 6371;
-  const dLat = toRad(b.lat - a.lat);
-  const dLng = toRad(b.lng - a.lng);
-  const sinLat = Math.sin(dLat / 2);
-  const sinLng = Math.sin(dLng / 2);
-  const h =
-    sinLat * sinLat + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * sinLng * sinLng;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}
-
-function formatDistanceLabel(km: number): string {
-  return km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`;
-}
-
-function createCoffeeMarkerIcon(selected: boolean): L.DivIcon {
-  const bg = selected ? '#007A3D' : '#2C3A32';
-  const size = selected ? 42 : 34;
-  return L.divIcon({
-    className: 'coffee-osm-pin',
-    iconSize: [size, size + 10],
-    iconAnchor: [size / 2, size + 8],
-    popupAnchor: [0, -(size + 6)],
-    html: `
-      <div style="display:flex;flex-direction:column;align-items:center;">
-        <div style="
-          width:${size}px;height:${size}px;border-radius:9999px;
-          background:${bg};border:${selected ? 3 : 2}px solid #FFFFFF;
-          box-shadow:0 3px 10px rgba(0,0,0,0.22);
-          display:flex;align-items:center;justify-content:center;color:#FFFFFF;
-        ">
-          <svg width="${selected ? 20 : 16}" height="${selected ? 20 : 16}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M17 8h1a4 4 0 1 1 0 8h-1"/>
-            <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/>
-            <line x1="6" x2="6" y1="2" y2="4"/>
-            <line x1="10" x2="10" y1="2" y2="4"/>
-            <line x1="14" x2="14" y1="2" y2="4"/>
-          </svg>
-        </div>
-        <div style="
-          width:0;height:0;margin-top:-2px;
-          border-left:6px solid transparent;
-          border-right:6px solid transparent;
-          border-top:9px solid ${bg};
-        "></div>
-      </div>
-    `
-  });
-}
-
-function createUserMarkerIcon(): L.DivIcon {
-  return L.divIcon({
-    className: 'user-osm-pin',
-    iconSize: [22, 22],
-    iconAnchor: [11, 11],
-    html: `
-      <div style="
-        width:20px;height:20px;border-radius:9999px;
-        background:#D96B1B;border:3px solid #FFFFFF;
-        box-shadow:0 2px 6px rgba(0,0,0,0.25);
-      "></div>
-    `
-  });
-}
 
 async function geocodeAddress(query: string): Promise<LatLngPoint | null> {
   try {
@@ -122,19 +59,26 @@ async function geocodeAddress(query: string): Promise<LatLngPoint | null> {
 
 export function StoreMapPage() {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const mapInstanceRef = useRef<L.Map | null>(null);
-  const branchMarkersRef = useRef<Map<string, L.Marker>>(new Map());
-  const userMarkerRef = useRef<L.Marker | null>(null);
+  const mapInstanceRef = useRef<maplibregl.Map | null>(null);
+  const branchMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
+  const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const { locations, selectedLocation, selectLocation } = usePickupLocation();
+  const {
+    locations,
+    selectedLocation,
+    selectLocation,
+    userCoords,
+    setUserCoords,
+    locating,
+    locationError,
+    selectNearestBranch
+  } = usePickupLocation();
 
-  const [userCoords, setUserCoords] = useState<LatLngPoint | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [searchFeedback, setSearchFeedback] = useState<string | null>(null);
-  const [locating, setLocating] = useState(false);
 
   const storeQuery = useQuery({
     queryKey: ['store'],
@@ -152,32 +96,41 @@ export function StoreMapPage() {
     const el = mapContainerRef.current;
     if (!el || mapInstanceRef.current) return;
 
-    const map = L.map(el, {
-      center: [PHNOM_PENH_CENTER.lat, PHNOM_PENH_CENTER.lng],
-      zoom: 13,
-      zoomControl: false
-    });
+    let map: maplibregl.Map | null = null;
+    try {
+      ensureMapLibreWorker();
+      map = new maplibregl.Map({
+        container: el,
+        style: OPENFREEMAP_STYLE_URL,
+        center: [PHNOM_PENH_CENTER.lng, PHNOM_PENH_CENTER.lat],
+        zoom: 13,
+        attributionControl: { compact: true }
+      });
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-      maxZoom: 19
-    }).addTo(map);
+      if (window.innerWidth >= 768) {
+        map.addControl(
+          new maplibregl.NavigationControl({ showCompass: false }),
+          'bottom-right'
+        );
+      }
 
-    if (window.innerWidth >= 768) {
-      L.control.zoom({ position: 'bottomright' }).addTo(map);
+      mapInstanceRef.current = map;
+      const resizeTimer = window.setTimeout(() => map?.resize(), 150);
+
+      return () => {
+        window.clearTimeout(resizeTimer);
+        for (const marker of branchMarkersRef.current.values()) {
+          marker.remove();
+        }
+        branchMarkersRef.current.clear();
+        userMarkerRef.current?.remove();
+        userMarkerRef.current = null;
+        map?.remove();
+        mapInstanceRef.current = null;
+      };
+    } catch {
+      return undefined;
     }
-
-    mapInstanceRef.current = map;
-
-    const resizeTimer = window.setTimeout(() => map.invalidateSize(), 150);
-
-    return () => {
-      window.clearTimeout(resizeTimer);
-      map.remove();
-      mapInstanceRef.current = null;
-      branchMarkersRef.current.clear();
-      userMarkerRef.current = null;
-    };
   }, []);
 
   // Close search branch list on outside pointer press or Escape
@@ -204,47 +157,47 @@ export function StoreMapPage() {
     };
   }, [searchOpen]);
 
-  // Render & sync all Phnom Penh branch pins
+  // Render & sync all Phnom Penh branch pins on OpenFreeMap
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
 
     const currentMarkers = branchMarkersRef.current;
-    const validIds = new Set(locations.map((l) => l.id));
-
-    for (const [id, marker] of currentMarkers.entries()) {
-      if (!validIds.has(id)) {
-        marker.remove();
-        currentMarkers.delete(id);
-      }
+    for (const marker of currentMarkers.values()) {
+      marker.remove();
     }
+    currentMarkers.clear();
 
     for (const loc of locations) {
       const isSelected = activeBranch?.id === loc.id;
-      let marker = currentMarkers.get(loc.id);
-      if (!marker) {
-        marker = L.marker([loc.latitude, loc.longitude], {
-          icon: createCoffeeMarkerIcon(isSelected)
-        }).addTo(map);
-        marker.on('click', () => {
-          selectLocation(loc.id);
-          setSearchOpen(false);
-          map.flyTo([loc.latitude, loc.longitude], 15, { duration: 0.65 });
-        });
-        currentMarkers.set(loc.id, marker);
-      } else {
-        marker.setLatLng([loc.latitude, loc.longitude]);
-        marker.setIcon(createCoffeeMarkerIcon(isSelected));
-      }
+      const pinEl = createCoffeeMarkerElement(isSelected, loc.name);
+      pinEl.style.zIndex = isSelected ? '20' : '10';
 
-      marker.setZIndexOffset(isSelected ? 500 : 0);
-      marker.bindPopup(
-        `<div style="font-family:var(--font-sans);min-width:170px;">
-          <strong style="color:#007A3D;font-size:13px;">${loc.name}</strong>
-          <div style="font-size:11px;color:#6B7280;margin-top:2px;">${loc.district}</div>
-          <div style="font-size:12px;color:#374151;margin-top:2px;">${loc.address}</div>
-        </div>`
-      );
+      const popup = new maplibregl.Popup({
+        offset: isSelected ? 48 : 40,
+        closeButton: false,
+        maxWidth: '240px'
+      }).setHTML(createBranchPopupHtml(loc.name, loc.district, loc.address));
+
+      const marker = new maplibregl.Marker({
+        element: pinEl,
+        anchor: 'bottom'
+      })
+        .setLngLat([loc.longitude, loc.latitude])
+        .setPopup(popup)
+        .addTo(map);
+
+      pinEl.addEventListener('click', () => {
+        selectLocation(loc.id);
+        setSearchOpen(false);
+        map.flyTo({
+          center: [loc.longitude, loc.latitude],
+          zoom: 15,
+          duration: 650
+        });
+      });
+
+      currentMarkers.set(loc.id, marker);
     }
   }, [locations, activeBranch?.id, selectLocation]);
 
@@ -252,9 +205,14 @@ export function StoreMapPage() {
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || !activeBranch || userCoords) return;
-    map.flyTo([activeBranch.latitude, activeBranch.longitude], 14, { duration: 0.65 });
+    map.flyTo({
+      center: [activeBranch.longitude, activeBranch.latitude],
+      zoom: 14,
+      duration: 650
+    });
   }, [activeBranch, userCoords]);
 
+  // Render user location pin & fit bounds between user and active branch
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
@@ -267,25 +225,33 @@ export function StoreMapPage() {
       return;
     }
 
-    if (!userMarkerRef.current) {
-      userMarkerRef.current = L.marker([userCoords.lat, userCoords.lng], {
-        icon: createUserMarkerIcon()
-      }).addTo(map);
-    } else {
-      userMarkerRef.current.setLatLng([userCoords.lat, userCoords.lng]);
+    if (userMarkerRef.current) {
+      userMarkerRef.current.remove();
+      userMarkerRef.current = null;
     }
+
+    const marker = new maplibregl.Marker({
+      element: createUserMarkerElement(),
+      anchor: 'center'
+    })
+      .setLngLat([userCoords.lng, userCoords.lat])
+      .addTo(map);
 
     if (userCoords.label) {
-      userMarkerRef.current.bindPopup(
-        `<div style="font-size:12px;max-width:200px;"><strong>Selected location</strong><br/>${userCoords.label}</div>`
-      );
+      const popup = new maplibregl.Popup({
+        offset: 16,
+        closeButton: false,
+        maxWidth: '220px'
+      }).setHTML(createUserPopupHtml(userCoords.label));
+      marker.setPopup(popup);
     }
 
-    const bounds = L.latLngBounds(
-      [activeCoords.lat, activeCoords.lng],
-      [userCoords.lat, userCoords.lng]
-    );
-    map.fitBounds(bounds, { padding: [80, 80], maxZoom: 16 });
+    userMarkerRef.current = marker;
+
+    const bounds = new maplibregl.LngLatBounds();
+    bounds.extend([activeCoords.lng, activeCoords.lat]);
+    bounds.extend([userCoords.lng, userCoords.lat]);
+    map.fitBounds(bounds, { padding: 80, maxZoom: 16, duration: 650 });
   }, [userCoords, activeCoords.lat, activeCoords.lng]);
 
   async function runGeocodeSearch() {
@@ -310,36 +276,32 @@ export function StoreMapPage() {
     await runGeocodeSearch();
   }
 
-  function handleLocateMe() {
-    if (!('geolocation' in navigator)) {
-      setSearchFeedback('Geolocation is not supported in this browser.');
-      return;
-    }
-    setLocating(true);
+  async function handleLocateMe() {
     setSearchFeedback(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLocating(false);
-        setUserCoords({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          label: 'Your current location'
-        });
-      },
-      () => {
-        setLocating(false);
-        setSearchFeedback('Unable to access your location. You can search a Phnom Penh landmark above instead.');
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
+    const nearest = await selectNearestBranch({ selectOnSuccess: true });
+    if (!nearest && locationError) {
+      setSearchFeedback(locationError);
+    }
+  }
+
+  function openMarkerPopup(markerId: string) {
+    const marker = branchMarkersRef.current.get(markerId);
+    const popup = marker?.getPopup();
+    if (marker && popup && !popup.isOpen()) {
+      marker.togglePopup();
+    }
   }
 
   function handleRecenterStore() {
     const map = mapInstanceRef.current;
     if (!map) return;
-    map.flyTo([activeCoords.lat, activeCoords.lng], 15, { duration: 0.65 });
+    map.flyTo({
+      center: [activeCoords.lng, activeCoords.lat],
+      zoom: 15,
+      duration: 650
+    });
     if (activeBranch) {
-      branchMarkersRef.current.get(activeBranch.id)?.openPopup();
+      openMarkerPopup(activeBranch.id);
     }
   }
 
@@ -348,8 +310,12 @@ export function StoreMapPage() {
     setSearchQuery('');
     setSearchOpen(false);
     setSearchFeedback(null);
-    mapInstanceRef.current?.flyTo([lat, lng], 15, { duration: 0.65 });
-    branchMarkersRef.current.get(locId)?.openPopup();
+    mapInstanceRef.current?.flyTo({
+      center: [lng, lat],
+      zoom: 15,
+      duration: 650
+    });
+    openMarkerPopup(locId);
   }
 
   const referencePoint = userCoords ?? PHNOM_PENH_CENTER;
@@ -378,17 +344,17 @@ export function StoreMapPage() {
       : null;
   const walkMinutes = distanceKm !== null ? Math.max(1, Math.round((distanceKm / 4.8) * 60)) : null;
 
-  const osmDirectionsUrl = userCoords
-    ? `https://www.openstreetmap.org/directions?engine=fossgis_osrm_foot&route=${userCoords.lat}%2C${userCoords.lng}%3B${activeCoords.lat}%2C${activeCoords.lng}`
-    : `https://www.openstreetmap.org/?mlat=${activeCoords.lat}&mlon=${activeCoords.lng}#map=17/${activeCoords.lat}/${activeCoords.lng}`;
+  const directionsUrl = userCoords
+    ? `https://www.google.com/maps/dir/?api=1&origin=${userCoords.lat},${userCoords.lng}&destination=${activeCoords.lat},${activeCoords.lng}&travelmode=walking`
+    : `https://www.google.com/maps/search/?api=1&query=${activeCoords.lat},${activeCoords.lng}`;
 
   return (
     <div className="relative h-[calc(100dvh-3.5rem)] w-full overflow-hidden">
-      {/* Full-Screen Interactive OpenStreetMap */}
+      {/* Full-Screen Interactive OpenFreeMap (MapLibre GL JS) */}
       <div
         ref={mapContainerRef}
         className="h-full w-full"
-        aria-label="Full-screen OpenStreetMap showing Kampot Coffee pickup locations in Phnom Penh"
+        aria-label="Full-screen OpenFreeMap showing Kampot Coffee pickup locations in Phnom Penh"
       />
 
       {/* Floating Search Bar + Nearest-to-Farthest Branch List */}
@@ -629,7 +595,7 @@ export function StoreMapPage() {
         </button>
       </div>
 
-      {/* Floating Store Detail Sheet (no horizontal location scroll) */}
+      {/* Floating Store Detail Sheet */}
       <div className="pointer-events-none absolute inset-x-3 bottom-[calc(5.25rem+var(--safe-bottom))] z-10 md:bottom-6 md:left-5 md:right-auto md:w-[400px]">
         <div
           className="animate-section-reveal pointer-events-auto space-y-3.5 rounded-3xl p-4 shadow-2xl backdrop-blur-xl sm:p-5"
@@ -687,7 +653,7 @@ export function StoreMapPage() {
 
           <div className="flex items-center gap-2.5">
             <a
-              href={osmDirectionsUrl}
+              href={directionsUrl}
               target="_blank"
               rel="noreferrer"
               className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-full bg-[#007A3D] px-4 text-[0.875rem] font-semibold text-white transition-opacity hover:opacity-95"

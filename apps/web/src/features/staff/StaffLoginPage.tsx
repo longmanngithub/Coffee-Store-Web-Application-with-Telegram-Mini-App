@@ -78,9 +78,18 @@ export function StaffLoginPage() {
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="staff-password" className="block text-[0.875rem] font-semibold">
-              Password
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="staff-password" className="block text-[0.875rem] font-semibold">
+                Password
+              </label>
+              <Link
+                to="/auth/forgot-password"
+                className="text-[0.8125rem] font-medium underline-offset-4 hover:underline"
+                style={{ color: 'var(--accent-primary)' }}
+              >
+                Forgot password?
+              </Link>
+            </div>
             <input
               id="staff-password"
               type="password"

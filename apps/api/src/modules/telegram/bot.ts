@@ -2,6 +2,8 @@ import { and, asc, eq } from 'drizzle-orm';
 import { formatUsdCents, type OrderDto, type OrderStatus } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
 import { authIdentities, categories } from '../../db/schema.js';
+import { AppError } from '../../lib/errors.js';
+import { redeemLinkCodeFromTelegramBot } from '../auth/linking.js';
 import {
   loadPickupLocations,
   loadProductSummaries,
@@ -261,7 +263,8 @@ function parseBotCommand(text: string): { command: string; arg: string } | null 
 async function renderStartResponse(
   db: AppDb,
   from: TelegramUpdateUser | undefined,
-  appBaseUrl?: string
+  appBaseUrl?: string,
+  startArg?: string
 ): Promise<{ text: string; replyMarkup: TelegramInlineKeyboardMarkup }> {
   if (from?.id) {
     await db
@@ -273,6 +276,39 @@ async function renderStartResponse(
           eq(authIdentities.providerUserId, String(from.id))
         )
       );
+  }
+
+  if (startArg && startArg.startsWith('link_') && from?.id) {
+    const rawCode = startArg.slice(5);
+    try {
+      await redeemLinkCodeFromTelegramBot(db, {
+        rawCode,
+        telegramUser: {
+          id: from.id,
+          firstName: from.first_name,
+          lastName: from.last_name,
+          username: from.username
+        }
+      });
+
+      return {
+        text: [
+          '✅ <b>Web & Telegram Accounts Linked!</b>',
+          '',
+          'Your Telegram account is now connected to your Kampot Coffee Web account. Your cart and order history are synced across both platforms.'
+        ].join('\n'),
+        replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+      };
+    } catch (err) {
+      const reason =
+        err instanceof AppError
+          ? err.message
+          : 'Unable to link accounts right now. Please generate a new code on the website.';
+      return {
+        text: `⚠️ <b>Could Not Link Accounts</b>\n${escapeHtml(reason)}`,
+        replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+      };
+    }
   }
 
   const [store, locations] = await Promise.all([
@@ -682,7 +718,7 @@ export async function handleTelegramUpdate(
   } else {
     switch (parsed.command) {
       case 'start':
-        response = await renderStartResponse(db, msg.from, appBaseUrl);
+        response = await renderStartResponse(db, msg.from, appBaseUrl, parsed.arg);
         break;
       case 'menu':
         response = await renderMenuResponse(db, appBaseUrl);

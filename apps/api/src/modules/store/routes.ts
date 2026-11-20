@@ -4,6 +4,7 @@ import { updatePickupLocationSchema, updateStoreSettingsSchema } from '@coffee/s
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
 import { pickupLocations, storeSettings } from '../../db/schema.js';
+import type { BetterAuthInstance } from '../../lib/auth.js';
 import { notFound } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
@@ -13,8 +14,13 @@ import {
   loadStoreSettings
 } from '../catalog/queries.js';
 
-export function registerStoreRoutes(fastify: FastifyInstance, db: AppDb, env: AppEnv): void {
-  const { requireAdmin } = createAuthMiddleware(db, env);
+export function registerStoreRoutes(
+  fastify: FastifyInstance,
+  db: AppDb,
+  env: AppEnv,
+  betterAuth: BetterAuthInstance
+): void {
+  const { requireAdmin } = createAuthMiddleware(db, env, betterAuth);
 
   fastify.get('/api/store', async () => {
     const [store, locations] = await Promise.all([

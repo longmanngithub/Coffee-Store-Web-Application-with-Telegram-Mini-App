@@ -26,29 +26,60 @@ const envSchema = z.object({
   TELEGRAM_BOT_TOKEN: z.string().trim().min(1, 'TELEGRAM_BOT_TOKEN is required'),
   TELEGRAM_WEBHOOK_SECRET: z.string().trim().min(1).optional(),
   TELEGRAM_WEBHOOK_URL: z.string().trim().url().optional(),
+  TELEGRAM_BOT_USERNAME: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .transform((v) => v?.replace(/^@/, '')),
   TELEGRAM_INIT_DATA_MAX_AGE_SECONDS: z.coerce.number().int().min(60).max(86400).default(900),
-  SEED_ADMIN_EMAIL: z
+  BETTER_AUTH_SECRET: z.string().trim().min(32).optional(),
+  BETTER_AUTH_URL: z.string().trim().url().optional(),
+  GOOGLE_CLIENT_ID: z.string().trim().min(1).optional(),
+  GOOGLE_CLIENT_SECRET: z.string().trim().min(1).optional(),
+  FACEBOOK_CLIENT_ID: z.string().trim().min(1).optional(),
+  FACEBOOK_CLIENT_SECRET: z.string().trim().min(1).optional(),
+  SMTP_HOST: z.string().trim().min(1).default('smtp.gmail.com'),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
+  SMTP_USER: z.string().trim().email().optional(),
+  SMTP_PASS: z
     .string()
     .trim()
-    .email()
-    .default('admin@coffee.local')
-    .transform((v) => v.toLowerCase()),
+    .min(1)
+    .optional()
+    .transform((v) => v?.replace(/\s+/g, '')),
+  EMAIL_FROM: z.string().trim().min(1).optional(),
+  SEED_ADMIN_EMAIL:
+    z
+      .string()
+      .trim()
+      .email()
+      .default('admin@coffee.local')
+      .transform((v) => v.toLowerCase()),
   SEED_ADMIN_PASSWORD: z.string().min(8).default('change-me-admin-123'),
-  SEED_STAFF_EMAIL: z
-    .string()
-    .trim()
-    .email()
-    .default('barista@coffee.local')
-    .transform((v) => v.toLowerCase()),
+  SEED_STAFF_EMAIL:
+    z
+      .string()
+      .trim()
+      .email()
+      .default('barista@coffee.local')
+      .transform((v) => v.toLowerCase()),
   SEED_STAFF_PASSWORD: z.string().min(8).default('change-me-barista-123')
 });
 
-export type AppEnv = Omit<z.infer<typeof envSchema>, 'FRONTEND_ORIGIN'> & {
+const DEV_ONLY_AUTH_SECRET = 'dev-only-better-auth-secret-change-in-production-32chars';
+
+export type AppEnv = Omit<z.infer<typeof envSchema>, 'FRONTEND_ORIGIN' | 'BETTER_AUTH_SECRET'> & {
   FRONTEND_ORIGINS: string[];
+  BETTER_AUTH_SECRET: string;
 };
 
 export function parseEnv(source: Record<string, string | undefined>): AppEnv {
   const parsed = envSchema.parse(source);
+  if (parsed.NODE_ENV === 'production' && !parsed.BETTER_AUTH_SECRET) {
+    throw new Error('BETTER_AUTH_SECRET (min 32 chars) is required in production.');
+  }
+
   const originSet = new Set(
     parsed.FRONTEND_ORIGIN.split(',')
       .map((s) => s.trim())
@@ -79,7 +110,19 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
     TELEGRAM_BOT_TOKEN: parsed.TELEGRAM_BOT_TOKEN,
     TELEGRAM_WEBHOOK_SECRET: parsed.TELEGRAM_WEBHOOK_SECRET,
     TELEGRAM_WEBHOOK_URL: parsed.TELEGRAM_WEBHOOK_URL,
+    TELEGRAM_BOT_USERNAME: parsed.TELEGRAM_BOT_USERNAME,
     TELEGRAM_INIT_DATA_MAX_AGE_SECONDS: parsed.TELEGRAM_INIT_DATA_MAX_AGE_SECONDS,
+    BETTER_AUTH_SECRET: parsed.BETTER_AUTH_SECRET ?? DEV_ONLY_AUTH_SECRET,
+    BETTER_AUTH_URL: parsed.BETTER_AUTH_URL,
+    GOOGLE_CLIENT_ID: parsed.GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: parsed.GOOGLE_CLIENT_SECRET,
+    FACEBOOK_CLIENT_ID: parsed.FACEBOOK_CLIENT_ID,
+    FACEBOOK_CLIENT_SECRET: parsed.FACEBOOK_CLIENT_SECRET,
+    SMTP_HOST: parsed.SMTP_HOST,
+    SMTP_PORT: parsed.SMTP_PORT,
+    SMTP_USER: parsed.SMTP_USER,
+    SMTP_PASS: parsed.SMTP_PASS,
+    EMAIL_FROM: parsed.EMAIL_FROM,
     SEED_ADMIN_EMAIL: parsed.SEED_ADMIN_EMAIL,
     SEED_ADMIN_PASSWORD: parsed.SEED_ADMIN_PASSWORD,
     SEED_STAFF_EMAIL: parsed.SEED_STAFF_EMAIL,

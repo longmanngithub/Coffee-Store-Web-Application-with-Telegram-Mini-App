@@ -512,6 +512,25 @@ export function CheckoutPage() {
           >
             Continue to Simulated Payment · {formatUsdCents(cart.subtotalCents)}
           </Button>
+
+          <p
+            className="text-center text-[0.75rem] leading-relaxed"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            By placing an order, you agree to our{' '}
+            <Link to="/legal/terms" className="font-semibold underline underline-offset-4">
+              Terms &amp; Conditions
+            </Link>
+            ,{' '}
+            <Link to="/legal/privacy" className="font-semibold underline underline-offset-4">
+              Privacy Policy
+            </Link>
+            , and{' '}
+            <Link to="/legal/compliance" className="font-semibold underline underline-offset-4">
+              Allergen Notice
+            </Link>
+            .
+          </p>
         </div>
       ) : null}
 

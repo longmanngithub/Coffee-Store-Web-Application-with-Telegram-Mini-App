@@ -1,8 +1,24 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseEnv as parseDotEnv } from 'node:util';
 import { buildApp } from './app.js';
 import { parseEnv } from './config/env.js';
 import { createDb } from './db/client.js';
 
+function reloadLocalEnvInDev(): void {
+  if (process.env.NODE_ENV === 'production') return;
+  const envPath = path.resolve(import.meta.dirname, '../../../.env');
+  if (!fs.existsSync(envPath)) return;
+  const parsed = parseDotEnv(fs.readFileSync(envPath, 'utf8'));
+  for (const [key, value] of Object.entries(parsed)) {
+    if (value !== undefined) {
+      process.env[key] = value;
+    }
+  }
+}
+
 async function main() {
+  reloadLocalEnvInDev();
   const env = parseEnv(process.env);
   const { db, pool } = createDb(env.DATABASE_URL);
   const app = await buildApp({ env, db });

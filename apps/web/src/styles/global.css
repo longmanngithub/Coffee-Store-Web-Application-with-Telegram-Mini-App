@@ -1,5 +1,5 @@
 @import "tailwindcss";
-@import "leaflet/dist/leaflet.css";
+@import "maplibre-gl/dist/maplibre-gl.css";
 @import "./tokens.css";
 
 @layer base {
@@ -412,16 +412,20 @@
   width: 100%;
 }
 
-/* Ensure Leaflet panes stay below sticky headers & modals */
-.leaflet-container {
+/* Ensure MapLibre GL JS layers stay below sticky headers & modals */
+.maplibregl-map {
   z-index: 1;
   font-family: var(--font-sans);
 }
 
-.leaflet-pane,
-.leaflet-top,
-.leaflet-bottom {
-  z-index: 10 !important;
+.maplibregl-popup-content {
+  border-radius: 14px !important;
+  padding: 10px 12px !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16) !important;
+}
+
+.maplibregl-ctrl-attrib {
+  font-size: 11px !important;
 }
 
 @media print {

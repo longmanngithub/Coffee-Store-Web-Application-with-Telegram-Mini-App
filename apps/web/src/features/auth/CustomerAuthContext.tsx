@@ -10,6 +10,7 @@ import {
 } from 'react';
 import type { CustomerDto } from '@coffee/shared';
 import { api, ApiClientError, setTelegramSessionToken } from '../../lib/apiClient.js';
+import { authClient, toApiClientError } from '../../lib/authClient.js';
 import { usePlatform } from '../../platform/context.js';
 
 interface CustomerAuthContextValue {
@@ -23,8 +24,11 @@ interface CustomerAuthContextValue {
     displayName: string;
     phone?: string;
   }) => Promise<CustomerDto>;
+  signInWithSocial: (provider: 'google' | 'facebook', redirectTo?: string) => Promise<void>;
+  resendVerificationEmail: () => Promise<void>;
   logout: () => Promise<void>;
   refreshCustomer: () => Promise<void>;
+  applyLinkedCustomer: (next: CustomerDto) => Promise<void>;
   markWriteAccessGranted: () => void;
 }
 
@@ -71,11 +75,19 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (payload: { email: string; password: string }) => {
-      const res = await api.auth.webLogin(payload);
-      setCustomer(res.customer);
+      const res = await authClient.signIn.email({
+        email: payload.email.trim(),
+        password: payload.password
+      });
+      if (res.error) {
+        throw toApiClientError(res.error, 'Incorrect email or password.');
+      }
+
+      const meRes = await api.auth.me();
+      setCustomer(meRes.customer);
       await qc.invalidateQueries({ queryKey: ['cart'] });
       await qc.invalidateQueries({ queryKey: ['orders'] });
-      return res.customer;
+      return meRes.customer;
     },
     [qc]
   );
@@ -87,21 +99,82 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
       displayName: string;
       phone?: string;
     }) => {
-      const res = await api.auth.webRegister(payload);
-      setCustomer(res.customer);
+      const callbackURL =
+        typeof window !== 'undefined' ? `${window.location.origin}/auth?verified=1` : '/auth?verified=1';
+      const signUpPayload: Record<string, unknown> = {
+        email: payload.email.trim(),
+        password: payload.password,
+        name: payload.displayName.trim(),
+        callbackURL
+      };
+      if (payload.phone) {
+        signUpPayload.phone = payload.phone.trim();
+      }
+
+      const res = await authClient.signUp.email(
+        signUpPayload as Parameters<typeof authClient.signUp.email>[0]
+      );
+      if (res.error) {
+        throw toApiClientError(res.error, 'Unable to create account.');
+      }
+
+      const meRes = await api.auth.me();
+      setCustomer(meRes.customer);
       await qc.invalidateQueries({ queryKey: ['cart'] });
       await qc.invalidateQueries({ queryKey: ['orders'] });
-      return res.customer;
+      return meRes.customer;
     },
     [qc]
   );
 
+  const signInWithSocial = useCallback(
+    async (provider: 'google' | 'facebook', redirectTo = '/') => {
+      const safePath = redirectTo.startsWith('/') && !redirectTo.startsWith('//') ? redirectTo : '/';
+      const callbackURL =
+        typeof window !== 'undefined' ? `${window.location.origin}${safePath}` : safePath;
+      const res = await authClient.signIn.social({
+        provider,
+        callbackURL
+      });
+      if (res.error) {
+        throw toApiClientError(res.error, `Unable to continue with ${provider}.`);
+      }
+    },
+    []
+  );
+
+  const resendVerificationEmail = useCallback(async () => {
+    if (!customer?.email) {
+      throw new ApiClientError(400, 'EMAIL_REQUIRED', 'No email address associated with this account.');
+    }
+    const callbackURL =
+      typeof window !== 'undefined' ? `${window.location.origin}/auth?verified=1` : '/auth?verified=1';
+    const res = await authClient.sendVerificationEmail({
+      email: customer.email,
+      callbackURL
+    });
+    if (res.error) {
+      throw toApiClientError(res.error, 'Unable to send verification email.');
+    }
+  }, [customer?.email]);
+
   const logout = useCallback(async () => {
-    await api.auth.webLogout();
+    await authClient.signOut();
     setCustomer(null);
     qc.removeQueries({ queryKey: ['cart'] });
     qc.removeQueries({ queryKey: ['orders'] });
   }, [qc]);
+
+  const applyLinkedCustomer = useCallback(
+    async (next: CustomerDto) => {
+      setCustomer(next);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['cart'] }),
+        qc.invalidateQueries({ queryKey: ['orders'] })
+      ]);
+    },
+    [qc]
+  );
 
   const markWriteAccessGranted = useCallback(() => {
     setCustomer((prev) => (prev ? { ...prev, allowsWriteToPm: true } : prev));
@@ -114,11 +187,26 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
       authError,
       login,
       register,
+      signInWithSocial,
+      resendVerificationEmail,
       logout,
       refreshCustomer: bootstrap,
+      applyLinkedCustomer,
       markWriteAccessGranted
     }),
-    [customer, isLoading, authError, login, register, logout, bootstrap, markWriteAccessGranted]
+    [
+      customer,
+      isLoading,
+      authError,
+      login,
+      register,
+      signInWithSocial,
+      resendVerificationEmail,
+      logout,
+      bootstrap,
+      applyLinkedCustomer,
+      markWriteAccessGranted
+    ]
   );
 
   return <CustomerAuthContext.Provider value={value}>{children}</CustomerAuthContext.Provider>;

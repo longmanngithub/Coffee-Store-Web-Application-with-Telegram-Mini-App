@@ -7,6 +7,7 @@ import { StaffLoginPage } from './StaffLoginPage.js';
 import { StaffMenuPage } from './StaffMenuPage.js';
 import { StaffOrdersPage } from './StaffOrdersPage.js';
 import { StaffSettingsPage } from './StaffSettingsPage.js';
+import { StaffUsersPage } from './StaffUsersPage.js';
 
 export function StaffPortalRoutes() {
   return (
@@ -19,6 +20,7 @@ export function StaffPortalRoutes() {
           <Route path="orders" element={<StaffOrdersPage />} />
           <Route path="availability" element={<StaffAvailabilityPage />} />
           <Route path="menu" element={<StaffMenuPage />} />
+          <Route path="users" element={<StaffUsersPage />} />
           <Route path="settings" element={<StaffSettingsPage />} />
         </Route>
       </Routes>

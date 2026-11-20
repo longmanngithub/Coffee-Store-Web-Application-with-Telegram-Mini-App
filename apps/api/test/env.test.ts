@@ -58,4 +58,33 @@ describe('parseEnv sandbox guard', () => {
     expect(parsed.FRONTEND_ORIGINS).toContain('https://coffee-preview-123.vercel.app');
     expect(parsed.FRONTEND_ORIGINS).toContain('https://coffee-store.vercel.app');
   });
+
+  it('requires BETTER_AUTH_SECRET in production and allows optional social/email/bot config', () => {
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        NODE_ENV: 'production'
+      })
+    ).toThrow(/BETTER_AUTH_SECRET/);
+
+    const prod = parseEnv({
+      ...baseEnv,
+      NODE_ENV: 'production',
+      BETTER_AUTH_SECRET: 'a_very_secure_32_plus_char_secret_key_for_prod',
+      BETTER_AUTH_URL: 'https://coffee.example.com',
+      TELEGRAM_BOT_USERNAME: '@KampotCoffeeBot',
+      GOOGLE_CLIENT_ID: 'google-cid',
+      GOOGLE_CLIENT_SECRET: 'google-sec',
+      SMTP_USER: 'kampot@gmail.com',
+      SMTP_PASS: 'abcd efgh ijkl mnop'
+    });
+
+    expect(prod.BETTER_AUTH_SECRET).toBe('a_very_secure_32_plus_char_secret_key_for_prod');
+    expect(prod.TELEGRAM_BOT_USERNAME).toBe('KampotCoffeeBot');
+    expect(prod.GOOGLE_CLIENT_ID).toBe('google-cid');
+    expect(prod.SMTP_HOST).toBe('smtp.gmail.com');
+    expect(prod.SMTP_PORT).toBe(465);
+    expect(prod.SMTP_USER).toBe('kampot@gmail.com');
+    expect(prod.SMTP_PASS).toBe('abcdefghijklmnop');
+  });
 });

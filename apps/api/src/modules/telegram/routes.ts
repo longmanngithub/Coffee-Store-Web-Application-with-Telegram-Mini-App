@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
+import type { BetterAuthInstance } from '../../lib/auth.js';
 import { unauthorized } from '../../lib/errors.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
 import {
@@ -27,10 +28,11 @@ export function registerTelegramRoutes(
   fastify: FastifyInstance,
   db: AppDb,
   env: AppEnv,
+  betterAuth: BetterAuthInstance,
   botClient: TelegramBotClient,
   appBaseUrl?: string
 ): void {
-  const { requireAdmin } = createAuthMiddleware(db, env);
+  const { requireAdmin } = createAuthMiddleware(db, env, betterAuth);
 
   fastify.post('/api/webhooks/telegram', async (request) => {
     if (env.TELEGRAM_WEBHOOK_SECRET) {

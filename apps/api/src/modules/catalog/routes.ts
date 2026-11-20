@@ -16,6 +16,7 @@ import {
   productOptionGroups,
   products
 } from '../../db/schema.js';
+import type { BetterAuthInstance } from '../../lib/auth.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
@@ -26,8 +27,13 @@ import {
   loadStoreSettings
 } from './queries.js';
 
-export function registerCatalogRoutes(fastify: FastifyInstance, db: AppDb, env: AppEnv): void {
-  const { authenticateStaff, requireAdmin } = createAuthMiddleware(db, env);
+export function registerCatalogRoutes(
+  fastify: FastifyInstance,
+  db: AppDb,
+  env: AppEnv,
+  betterAuth: BetterAuthInstance
+): void {
+  const { authenticateStaff, requireAdmin } = createAuthMiddleware(db, env, betterAuth);
 
   fastify.get('/api/menu', async (): Promise<MenuResponseDto> => {
     const [store, locations, categoryRows, productRows] = await Promise.all([

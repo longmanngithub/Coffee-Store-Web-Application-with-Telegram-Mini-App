@@ -1,8 +1,10 @@
-import { and, asc, eq } from 'drizzle-orm';
+import crypto from 'node:crypto';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   ALLOWED_STAFF_ORDER_TRANSITIONS,
   ORDER_STATUSES,
+  adminCustomersQuerySchema,
   createStaffUserSchema,
   updateOrderStatusSchema,
   updateStaffUserSchema,
@@ -12,8 +14,17 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { orders, orderStatusEvents, staffUsers } from '../../db/schema.js';
-import { hashPassword } from '../../lib/crypto.js';
+import {
+  authAccounts,
+  authUsers,
+  orders,
+  orderStatusEvents
+} from '../../db/schema.js';
+import {
+  deleteBetterAuthSessionsForUser,
+  hashBetterAuthPassword,
+  type BetterAuthInstance
+} from '../../lib/auth.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
@@ -21,14 +32,24 @@ import { loadOrderDtoById, loadOrdersDtos } from '../orders/queries.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
+import { getAdminCustomerById, listAdminCustomers } from './customers.js';
 
-function mapStaffDto(row: typeof staffUsers.$inferSelect): StaffUserDto {
+const STAFF_USER_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
+
+function parseStaffUserId(value: string): string {
+  if (!STAFF_USER_ID_RE.test(value)) {
+    throw badRequest('INVALID_USER_ID', 'Invalid staff user ID format.');
+  }
+  return value;
+}
+
+function mapStaffDto(row: typeof authUsers.$inferSelect): StaffUserDto {
   return {
     id: row.id,
     email: row.email,
-    displayName: row.displayName,
+    displayName: row.name,
     role: row.role as StaffRole,
-    isActive: row.isActive,
+    isActive: !row.banned,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString()
   };
@@ -40,10 +61,11 @@ export function registerStaffRoutes(
   fastify: FastifyInstance,
   db: AppDb,
   env: AppEnv,
+  betterAuth: BetterAuthInstance,
   telegramNotifier: TelegramNotifier,
   realtimeHub?: OrderRealtimeHub
 ): void {
-  const { authenticateStaff, requireAdmin } = createAuthMiddleware(db, env);
+  const { authenticateStaff, requireAdmin } = createAuthMiddleware(db, env, betterAuth);
 
   fastify.get<{ Querystring: { status?: string } }>(
     '/api/staff/orders',
@@ -186,8 +208,9 @@ export function registerStaffRoutes(
     await requireAdmin(request);
     const rows = await db
       .select()
-      .from(staffUsers)
-      .orderBy(asc(staffUsers.createdAt));
+      .from(authUsers)
+      .where(inArray(authUsers.role, ['staff', 'admin']))
+      .orderBy(asc(authUsers.createdAt));
 
     return { users: rows.map(mapStaffDto) };
   });
@@ -197,30 +220,51 @@ export function registerStaffRoutes(
     const body = parseBody(createStaffUserSchema, request.body);
 
     const [existing] = await db
-      .select({ id: staffUsers.id })
-      .from(staffUsers)
-      .where(eq(staffUsers.email, body.email))
+      .select({ id: authUsers.id })
+      .from(authUsers)
+      .where(eq(authUsers.email, body.email))
       .limit(1);
 
     if (existing) {
-      throw conflict('EMAIL_TAKEN', 'A staff account with this email already exists.');
+      throw conflict('EMAIL_TAKEN', 'An account with this email already exists.');
     }
 
-    const passwordHash = await hashPassword(body.password);
-    const [created] = await db
-      .insert(staffUsers)
-      .values({
-        email: body.email,
-        displayName: body.displayName,
-        role: body.role,
-        passwordHash,
-        isActive: body.isActive
-      })
-      .returning();
+    const passwordHash = await hashBetterAuthPassword(betterAuth, body.password);
+    const userId = crypto.randomBytes(16).toString('hex');
+    const now = new Date();
 
-    if (!created) {
-      throw new Error('Failed to insert staff user.');
-    }
+    const created = await db.transaction(async (tx) => {
+      const [insertedUser] = await tx
+        .insert(authUsers)
+        .values({
+          id: userId,
+          email: body.email,
+          name: body.displayName,
+          role: body.role,
+          emailVerified: true,
+          banned: !body.isActive,
+          banReason: body.isActive ? null : 'Deactivated by administrator',
+          createdAt: now,
+          updatedAt: now
+        })
+        .returning();
+
+      if (!insertedUser) {
+        throw new Error('Failed to insert staff user.');
+      }
+
+      await tx.insert(authAccounts).values({
+        id: crypto.randomBytes(16).toString('hex'),
+        accountId: userId,
+        providerId: 'credential',
+        userId,
+        password: passwordHash,
+        createdAt: now,
+        updatedAt: now
+      });
+
+      return insertedUser;
+    });
 
     return reply.status(201).send({ user: mapStaffDto(created) });
   });
@@ -229,7 +273,7 @@ export function registerStaffRoutes(
     '/api/staff/users/:userId',
     async (request) => {
       const adminAuth = await requireAdmin(request);
-      const userId = parseUuid(request.params.userId, 'userId');
+      const userId = parseStaffUserId(request.params.userId);
       const body = parseBody(updateStaffUserSchema, request.body);
 
       if (userId === adminAuth.staffUserId && (body.isActive === false || body.role === 'staff')) {
@@ -239,25 +283,99 @@ export function registerStaffRoutes(
         );
       }
 
-      const passwordHash = body.password ? await hashPassword(body.password) : undefined;
+      const passwordHash = body.password
+        ? await hashBetterAuthPassword(betterAuth, body.password)
+        : undefined;
+      const now = new Date();
 
-      const [updated] = await db
-        .update(staffUsers)
-        .set({
-          ...(body.displayName !== undefined ? { displayName: body.displayName } : {}),
-          ...(body.role !== undefined ? { role: body.role } : {}),
-          ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
-          ...(passwordHash !== undefined ? { passwordHash } : {}),
-          updatedAt: new Date()
-        })
-        .where(eq(staffUsers.id, userId))
-        .returning();
+      const updated = await db.transaction(async (tx) => {
+        const [updatedUser] = await tx
+          .update(authUsers)
+          .set({
+            ...(body.displayName !== undefined ? { name: body.displayName } : {}),
+            ...(body.role !== undefined ? { role: body.role } : {}),
+            ...(body.isActive !== undefined
+              ? {
+                  banned: !body.isActive,
+                  banReason: body.isActive ? null : 'Deactivated by administrator'
+                }
+              : {}),
+            updatedAt: now
+          })
+          .where(and(eq(authUsers.id, userId), inArray(authUsers.role, ['staff', 'admin'])))
+          .returning();
 
-      if (!updated) {
-        throw notFound('STAFF_USER_NOT_FOUND', 'Staff account not found.');
+        if (!updatedUser) {
+          throw notFound('STAFF_USER_NOT_FOUND', 'Staff account not found.');
+        }
+
+        if (passwordHash !== undefined) {
+          const [existingCred] = await tx
+            .select({ id: authAccounts.id })
+            .from(authAccounts)
+            .where(and(eq(authAccounts.userId, userId), eq(authAccounts.providerId, 'credential')))
+            .limit(1);
+
+          if (existingCred) {
+            await tx
+              .update(authAccounts)
+              .set({ password: passwordHash, updatedAt: now })
+              .where(eq(authAccounts.id, existingCred.id));
+          } else {
+            await tx.insert(authAccounts).values({
+              id: crypto.randomBytes(16).toString('hex'),
+              accountId: userId,
+              providerId: 'credential',
+              userId,
+              password: passwordHash,
+              createdAt: now,
+              updatedAt: now
+            });
+          }
+        }
+
+        return updatedUser;
+      });
+
+      if (body.isActive === false) {
+        await deleteBetterAuthSessionsForUser(db, userId);
       }
 
       return { user: mapStaffDto(updated) };
+    }
+  );
+
+  fastify.get<{
+    Querystring: { search?: string; platform?: string; limit?: string; offset?: string };
+  }>('/api/staff/customers', async (request) => {
+    await requireAdmin(request);
+    const query = parseBody(adminCustomersQuerySchema, request.query ?? {});
+    return listAdminCustomers(db, query);
+  });
+
+  fastify.get<{ Params: { customerId: string } }>(
+    '/api/staff/customers/:customerId',
+    async (request) => {
+      await requireAdmin(request);
+      const customerId = parseUuid(request.params.customerId, 'customerId');
+
+      const [user, customerOrders] = await Promise.all([
+        getAdminCustomerById(db, customerId),
+        loadOrdersDtos(db, {
+          customerId,
+          includeEvents: false,
+          limit: 50
+        })
+      ]);
+
+      if (!user) {
+        throw notFound('CUSTOMER_NOT_FOUND', 'Customer account not found.');
+      }
+
+      return {
+        user,
+        orders: customerOrders
+      };
     }
   );
 }

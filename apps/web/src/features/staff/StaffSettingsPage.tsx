@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, MapPin, UserPlus } from 'lucide-react';
+import { Bot, MapPin, Pencil, UserPlus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { PickupLocationDto, StaffRole } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
@@ -29,9 +29,6 @@ export function StaffSettingsPage() {
 
   const [storeName, setStoreName] = useState('');
   const [tagline, setTagline] = useState('');
-  const [pickupAddress, setPickupAddress] = useState('');
-  const [pickupInstructions, setPickupInstructions] = useState('');
-  const [operatingHoursText, setOperatingHoursText] = useState('');
   const [isOpen, setIsOpen] = useState(true);
 
   const [newStaffOpen, setNewStaffOpen] = useState(false);
@@ -43,15 +40,22 @@ export function StaffSettingsPage() {
   const [disableTarget, setDisableTarget] = useState<{ id: string; displayName: string } | null>(
     null
   );
+  const [confirmPauseOpen, setConfirmPauseOpen] = useState(false);
+
+  const [editingLocation, setEditingLocation] = useState<PickupLocationDto | null>(null);
+  const [branchName, setBranchName] = useState('');
+  const [branchDistrict, setBranchDistrict] = useState('');
+  const [branchAddress, setBranchAddress] = useState('');
+  const [branchHours, setBranchHours] = useState('');
+  const [branchInstructions, setBranchInstructions] = useState('');
+  const [branchIsOpen, setBranchIsOpen] = useState(true);
+  const [branchError, setBranchError] = useState<string | null>(null);
 
   useEffect(() => {
     const s = storeQuery.data?.store;
     if (s) {
       setStoreName(s.storeName);
       setTagline(s.tagline);
-      setPickupAddress(s.pickupAddress);
-      setPickupInstructions(s.pickupInstructions);
-      setOperatingHoursText(s.operatingHoursText);
       setIsOpen(s.isOpen);
     }
   }, [storeQuery.data?.store]);
@@ -81,6 +85,36 @@ export function StaffSettingsPage() {
       showToast(err instanceof ApiClientError ? err.message : 'Unable to update location.', 'error');
     }
   });
+
+  const updateLocationMutation = useMutation({
+    mutationFn: ({
+      id,
+      payload
+    }: {
+      id: string;
+      payload: Parameters<typeof api.locations.update>[1];
+    }) => api.locations.update(id, payload),
+    onSuccess: (res) => {
+      setEditingLocation(null);
+      setBranchError(null);
+      void qc.invalidateQueries({ queryKey: ['store'] });
+      showToast(`Saved ${res.location.name}`);
+    },
+    onError: (err) => {
+      setBranchError(err instanceof ApiClientError ? err.message : 'Unable to save branch.');
+    }
+  });
+
+  function openEditBranch(loc: PickupLocationDto) {
+    setEditingLocation(loc);
+    setBranchName(loc.name);
+    setBranchDistrict(loc.district);
+    setBranchAddress(loc.address);
+    setBranchHours(loc.operatingHoursText);
+    setBranchInstructions(loc.pickupInstructions);
+    setBranchIsOpen(loc.isOpen);
+    setBranchError(null);
+  }
 
   const syncTelegramCommandsMutation = useMutation({
     mutationFn: () => api.staffTelegram.syncCommands(),
@@ -145,26 +179,28 @@ export function StaffSettingsPage() {
         <StoreOpenBadge isOpen={isOpen} />
       </div>
 
-      {/* Store Info & Master Open Switch */}
+      {/* Brand & Storewide Ordering */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           updateStoreMutation.mutate({
             storeName: storeName.trim(),
             tagline: tagline.trim(),
-            pickupAddress: pickupAddress.trim(),
-            pickupInstructions: pickupInstructions.trim(),
-            operatingHoursText: operatingHoursText.trim(),
             isOpen
           });
         }}
         className="animate-section-reveal surface-card space-y-4 rounded-2xl p-5"
       >
-        <div className="flex items-center justify-between gap-4 border-b pb-4" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div
+          className="flex flex-wrap items-center justify-between gap-4 border-b pb-4"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
           <div>
-            <div className="font-semibold">Accepting Pickup Orders</div>
+            <div className="font-semibold">Storewide Ordering</div>
             <div className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-              Turn off to pause checkout across both Telegram and standalone Web.
+              {isOpen
+                ? 'Active. Individual branch Open/Closed status controls checkout availability.'
+                : 'Paused. Checkout is temporarily disabled across every branch on Web and Telegram.'}
             </div>
           </div>
           <Button
@@ -172,19 +208,22 @@ export function StaffSettingsPage() {
             variant={isOpen ? 'destructive' : 'primary'}
             size="sm"
             onClick={() => {
-              const next = !isOpen;
-              setIsOpen(next);
-              updateStoreMutation.mutate({ isOpen: next });
+              if (isOpen) {
+                setConfirmPauseOpen(true);
+              } else {
+                setIsOpen(true);
+                updateStoreMutation.mutate({ isOpen: true });
+              }
             }}
           >
-            {isOpen ? 'Close Store' : 'Open Store'}
+            {isOpen ? 'Pause All Ordering' : 'Resume Ordering'}
           </Button>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="space-y-1">
             <label htmlFor="store-name" className="block text-[0.8125rem] font-semibold">
-              Store Name
+              Brand Name
             </label>
             <input
               id="store-name"
@@ -202,15 +241,15 @@ export function StaffSettingsPage() {
           </div>
 
           <div className="space-y-1">
-            <label htmlFor="store-hours" className="block text-[0.8125rem] font-semibold">
-              Operating Hours
+            <label htmlFor="store-tagline" className="block text-[0.8125rem] font-semibold">
+              Storefront Tagline
             </label>
             <input
-              id="store-hours"
+              id="store-tagline"
               type="text"
               required
-              value={operatingHoursText}
-              onChange={(e) => setOperatingHoursText(e.target.value)}
+              value={tagline}
+              onChange={(e) => setTagline(e.target.value)}
               className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
               style={{
                 backgroundColor: 'var(--bg-canvas)',
@@ -221,85 +260,41 @@ export function StaffSettingsPage() {
           </div>
         </div>
 
-        <div className="space-y-1">
-          <label htmlFor="store-tagline" className="block text-[0.8125rem] font-semibold">
-            Tagline
-          </label>
-          <input
-            id="store-tagline"
-            type="text"
-            required
-            value={tagline}
-            onChange={(e) => setTagline(e.target.value)}
-            className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
-            style={{
-              backgroundColor: 'var(--bg-canvas)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-primary)'
-            }}
-          />
-        </div>
-
-        <div className="space-y-1">
-          <label htmlFor="pickup-addr" className="block text-[0.8125rem] font-semibold">
-            Pickup Counter Address
-          </label>
-          <input
-            id="pickup-addr"
-            type="text"
-            required
-            value={pickupAddress}
-            onChange={(e) => setPickupAddress(e.target.value)}
-            className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
-            style={{
-              backgroundColor: 'var(--bg-canvas)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-primary)'
-            }}
-          />
-        </div>
-
-        <div className="space-y-1">
-          <label htmlFor="pickup-inst" className="block text-[0.8125rem] font-semibold">
-            Pickup Instructions
-          </label>
-          <textarea
-            id="pickup-inst"
-            rows={2}
-            required
-            value={pickupInstructions}
-            onChange={(e) => setPickupInstructions(e.target.value)}
-            className="w-full rounded-xl border p-3 text-[0.9375rem]"
-            style={{
-              backgroundColor: 'var(--bg-canvas)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-primary)'
-            }}
-          />
-        </div>
-
         <div className="flex justify-end">
           <Button
             type="submit"
             loading={updateStoreMutation.isPending}
             loadingLabel="Saving…"
           >
-            Save Store Settings
+            Save Brand Settings
           </Button>
         </div>
       </form>
 
-      {/* Phnom Penh Pickup Locations */}
+      {/* Branches & Pickup Counters */}
       <section className="animate-section-reveal space-y-4">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <MapPin className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
-            <h2 className="text-[1.125rem] font-semibold">Phnom Penh Pickup Locations</h2>
+            <h2 className="text-[1.125rem] font-semibold">Branches &amp; Pickup Counters</h2>
           </div>
           <span className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
             {storeQuery.data?.locations.length ?? 0} branches
           </span>
         </div>
+
+        {!isOpen ? (
+          <div
+            className="rounded-2xl border px-4 py-3 text-[0.8125rem]"
+            style={{
+              backgroundColor: 'var(--signal-danger-bg)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--signal-danger)'
+            }}
+          >
+            Storewide ordering is paused — all branches are temporarily unavailable at checkout until resumed above.
+          </div>
+        ) : null}
 
         <div className="space-y-2.5">
           {storeQuery.data?.locations.map((loc, idx) => (
@@ -328,19 +323,29 @@ export function StaffSettingsPage() {
                 </div>
               </div>
 
-              <Button
-                size="sm"
-                variant={loc.isOpen ? 'secondary' : 'primary'}
-                loading={
-                  toggleLocationMutation.isPending &&
-                  toggleLocationMutation.variables?.id === loc.id
-                }
-                onClick={() =>
-                  toggleLocationMutation.mutate({ id: loc.id, isOpen: !loc.isOpen })
-                }
-              >
-                {loc.isOpen ? 'Close Branch' : 'Open Branch'}
-              </Button>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => openEditBranch(loc)}
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Edit</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant={loc.isOpen ? 'secondary' : 'primary'}
+                  loading={
+                    toggleLocationMutation.isPending &&
+                    toggleLocationMutation.variables?.id === loc.id
+                  }
+                  onClick={() =>
+                    toggleLocationMutation.mutate({ id: loc.id, isOpen: !loc.isOpen })
+                  }
+                >
+                  {loc.isOpen ? 'Close Branch' : 'Open Branch'}
+                </Button>
+              </div>
             </div>
           ))}
         </div>
@@ -428,6 +433,32 @@ export function StaffSettingsPage() {
           ))}
         </div>
       </section>
+
+      <ModalDialog
+        open={confirmPauseOpen}
+        onOpenChange={setConfirmPauseOpen}
+        title="Pause All Ordering?"
+        description="This immediately pauses checkout across every Kampot Coffee branch on both Web and Telegram. Customers will not be able to place new pickup orders until you resume ordering."
+      >
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <Button type="button" variant="secondary" onClick={() => setConfirmPauseOpen(false)}>
+            Keep Ordering Open
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            loading={updateStoreMutation.isPending}
+            loadingLabel="Pausing…"
+            onClick={() => {
+              setIsOpen(false);
+              setConfirmPauseOpen(false);
+              updateStoreMutation.mutate({ isOpen: false });
+            }}
+          >
+            Confirm Pause All
+          </Button>
+        </div>
+      </ModalDialog>
 
       <ModalDialog
         open={Boolean(disableTarget)}
@@ -556,6 +587,171 @@ export function StaffSettingsPage() {
               loadingLabel="Creating…"
             >
               Create Account
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={Boolean(editingLocation)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setEditingLocation(null);
+            setBranchError(null);
+          }
+        }}
+        title={editingLocation ? `Edit ${editingLocation.name}` : 'Edit Branch'}
+        description="Update branch details, operating hours, and counter pickup instructions."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!editingLocation) return;
+            updateLocationMutation.mutate({
+              id: editingLocation.id,
+              payload: {
+                name: branchName.trim(),
+                district: branchDistrict.trim(),
+                address: branchAddress.trim(),
+                operatingHoursText: branchHours.trim(),
+                pickupInstructions: branchInstructions.trim(),
+                isOpen: branchIsOpen
+              }
+            });
+          }}
+          className="space-y-4"
+        >
+          {branchError ? <ErrorBanner message={branchError} /> : null}
+
+          <div className="space-y-1">
+            <label htmlFor="branch-name" className="block text-[0.8125rem] font-semibold">
+              Branch Name
+            </label>
+            <input
+              id="branch-name"
+              type="text"
+              required
+              maxLength={120}
+              value={branchName}
+              onChange={(e) => setBranchName(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)'
+              }}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor="branch-district" className="block text-[0.8125rem] font-semibold">
+                District
+              </label>
+              <input
+                id="branch-district"
+                type="text"
+                required
+                maxLength={80}
+                value={branchDistrict}
+                onChange={(e) => setBranchDistrict(e.target.value)}
+                className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="branch-hours" className="block text-[0.8125rem] font-semibold">
+                Operating Hours
+              </label>
+              <input
+                id="branch-hours"
+                type="text"
+                required
+                maxLength={120}
+                value={branchHours}
+                onChange={(e) => setBranchHours(e.target.value)}
+                className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="branch-address" className="block text-[0.8125rem] font-semibold">
+              Address
+            </label>
+            <input
+              id="branch-address"
+              type="text"
+              required
+              maxLength={250}
+              value={branchAddress}
+              onChange={(e) => setBranchAddress(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)'
+              }}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="branch-instructions" className="block text-[0.8125rem] font-semibold">
+              Pickup Instructions
+            </label>
+            <textarea
+              id="branch-instructions"
+              rows={2}
+              required
+              maxLength={400}
+              value={branchInstructions}
+              onChange={(e) => setBranchInstructions(e.target.value)}
+              className="w-full rounded-xl border p-3 text-[0.9375rem]"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)'
+              }}
+            />
+          </div>
+
+          <label className="flex items-center gap-2.5 text-[0.875rem] font-medium cursor-pointer">
+            <input
+              type="checkbox"
+              checked={branchIsOpen}
+              onChange={(e) => setBranchIsOpen(e.target.checked)}
+              className="h-4 w-4 accent-[#007A3D]"
+            />
+            <span>Branch is open for pickup orders</span>
+          </label>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setEditingLocation(null);
+                setBranchError(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              loading={updateLocationMutation.isPending}
+              loadingLabel="Saving…"
+            >
+              Save Branch
             </Button>
           </div>
         </form>

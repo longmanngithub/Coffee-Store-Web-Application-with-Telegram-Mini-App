@@ -11,6 +11,7 @@ export default defineConfig({
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
           if (id.includes('@stripe/')) return 'stripe-vendor';
+          if (id.includes('maplibre-gl')) return 'map-vendor';
           if (id.includes('@tanstack/')) return 'query-vendor';
           if (id.includes('lucide-react') || id.includes('@radix-ui/')) return 'ui-vendor';
           if (id.includes('/zod/')) return 'validation-vendor';
@@ -22,7 +23,7 @@ export default defineConfig({
           ) {
             return 'react-vendor';
           }
-          return 'vendor';
+          return undefined;
         }
       }
     }

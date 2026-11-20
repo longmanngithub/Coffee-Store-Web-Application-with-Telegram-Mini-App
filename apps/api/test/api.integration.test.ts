@@ -4,7 +4,10 @@ import type { FastifyInstance } from 'fastify';
 import Stripe from 'stripe';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type {
+  AdminCustomerDetailResponseDto,
+  AdminCustomersListResponseDto,
   CartDto,
+  CustomerDto,
   MenuResponseDto,
   OrderDto,
   PaymentIntentResponseDto,
@@ -16,6 +19,7 @@ import { parseEnv, type AppEnv } from '../src/config/env.js';
 import { createDb, type AppDb } from '../src/db/client.js';
 import { runMigrations } from '../src/db/migrate.js';
 import { seedDatabase } from '../src/db/seed.js';
+import type { EmailSender } from '../src/lib/email.js';
 import type {
   CreatePaymentIntentInput,
   StripeGateway,
@@ -145,13 +149,64 @@ class SpyTelegramBotClient implements TelegramBotClient {
   async setChatMenuButton(): Promise<void> {}
 }
 
-function extractCookie(setCookieHeader: string | string[] | undefined, name: string): string {
-  const list = Array.isArray(setCookieHeader) ? setCookieHeader : setCookieHeader ? [setCookieHeader] : [];
-  const match = list.find((c) => c.startsWith(`${name}=`));
-  if (!match) {
-    throw new Error(`Cookie ${name} not found in Set-Cookie header`);
+class SpyEmailSender implements EmailSender {
+  readonly verificationEmails: Array<{ to: string; name: string; verifyUrl: string }> = [];
+  readonly passwordResetEmails: Array<{ to: string; name: string; resetUrl: string }> = [];
+
+  async sendVerificationEmail(params: {
+    to: string;
+    name: string;
+    verifyUrl: string;
+  }): Promise<void> {
+    this.verificationEmails.push(params);
   }
-  return match.split(';')[0]!;
+
+  async sendPasswordResetEmail(params: {
+    to: string;
+    name: string;
+    resetUrl: string;
+  }): Promise<void> {
+    this.passwordResetEmails.push(params);
+  }
+}
+
+function extractCookieHeader(setCookieHeader: string | string[] | undefined): string {
+  const list = Array.isArray(setCookieHeader)
+    ? setCookieHeader
+    : setCookieHeader
+      ? [setCookieHeader]
+      : [];
+  const pairs = list
+    .filter((entry) => !entry.toLowerCase().includes('max-age=0'))
+    .map((entry) => entry.split(';')[0]!)
+    .filter((pair) => pair.includes('='));
+  if (pairs.length === 0) {
+    throw new Error('Expected non-empty Set-Cookie header(s) from auth response');
+  }
+  return pairs.join('; ');
+}
+
+async function signInWithBetterAuth(
+  app: FastifyInstance,
+  email: string,
+  password: string
+): Promise<{ cookie: string; user: { id: string; email: string; name: string; role?: string } }> {
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/auth/sign-in/email',
+    headers: {
+      host: 'localhost:5173',
+      origin: 'http://localhost:5173'
+    },
+    payload: { email, password }
+  });
+  if (res.statusCode !== 200) {
+    throw new Error(`Better Auth sign-in failed (${res.statusCode}): ${res.payload}`);
+  }
+  return {
+    cookie: extractCookieHeader(res.headers['set-cookie']),
+    user: res.json().user
+  };
 }
 
 describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
@@ -164,6 +219,9 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     DATABASE_URL: testDatabaseUrl,
     FRONTEND_ORIGIN: 'http://localhost:5173',
     COOKIE_SECURE: 'false',
+    BETTER_AUTH_SECRET: 'test-better-auth-secret-with-at-least-32-chars',
+    BETTER_AUTH_URL: 'http://localhost:5173',
+    TELEGRAM_BOT_USERNAME: 'KampotCoffeeTestBot',
     STRIPE_SECRET_KEY: 'sk_test_integration_suite',
     STRIPE_WEBHOOK_SECRET: 'whsec_integration_suite_secret',
     TELEGRAM_BOT_TOKEN: '123456:integration_test_bot_token',
@@ -178,6 +236,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
   let db: AppDb;
   let pool: ReturnType<typeof createDb>['pool'];
   let app: FastifyInstance;
+  let emailSender: SpyEmailSender;
   let stripeGateway: TestStripeGateway;
   let telegramNotifier: SpyTelegramNotifier;
   let telegramBotClient: SpyTelegramBotClient;
@@ -192,6 +251,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
   beforeEach(async () => {
     await db.execute(sql`
       TRUNCATE TABLE
+        account_link_tokens,
         order_status_events,
         stripe_webhook_events,
         payments,
@@ -209,6 +269,10 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
         sessions,
         auth_identities,
         customers,
+        auth_verifications,
+        auth_accounts,
+        auth_sessions,
+        auth_users,
         staff_users,
         pickup_locations,
         store_settings
@@ -217,12 +281,14 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     await db.execute(sql`ALTER SEQUENCE order_number_seq RESTART WITH 1001`);
     await seedDatabase(db, env);
 
+    emailSender = new SpyEmailSender();
     stripeGateway = new TestStripeGateway(env.STRIPE_SECRET_KEY);
     telegramNotifier = new SpyTelegramNotifier();
     telegramBotClient = new SpyTelegramBotClient();
     app = await buildApp({
       env,
       db,
+      emailSender,
       stripeGateway,
       telegramNotifier,
       telegramBotClient,
@@ -249,8 +315,8 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     expect(menuRes.statusCode).toBe(200);
     const menu = menuRes.json() as MenuResponseDto;
     expect(menu.store.storeName).toBe('Kampot Coffee');
-    expect(menu.locations).toHaveLength(5);
-    expect(menu.locations.map((l) => l.slug)).toEqual([
+    expect(menu.locations).toHaveLength(55);
+    expect(menu.locations.slice(0, 5).map((l) => l.slug)).toEqual([
       'bkk1-flagship',
       'toul-kork-tk',
       'riverside-sisowath',
@@ -263,7 +329,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     const locsRes = await app.inject({ method: 'GET', url: '/api/locations' });
     expect(locsRes.statusCode).toBe(200);
     const locs = locsRes.json().locations as PickupLocationDto[];
-    expect(locs).toHaveLength(5);
+    expect(locs).toHaveLength(55);
     expect(locs.every((l) => l.address.includes('Phnom Penh'))).toBe(true);
 
     const detailRes = await app.inject({ method: 'GET', url: '/api/menu/caffe-latte' });
@@ -280,58 +346,152 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     ]);
   });
 
-  it('handles standalone Web register/login/logout with HttpOnly cookies and Origin protection', async () => {
+  it('handles Better Auth web sign-up, verification email, password reset, sign-out, and Origin protection', async () => {
+    const okRes = await app.inject({
+      method: 'GET',
+      url: '/api/auth/ok',
+      headers: { host: 'localhost:5173' }
+    });
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.json()).toEqual({ ok: true });
+
+    const providersRes = await app.inject({ method: 'GET', url: '/api/auth/providers' });
+    expect(providersRes.statusCode).toBe(200);
+    expect(providersRes.json()).toEqual({
+      emailPassword: true,
+      google: false,
+      facebook: false,
+      telegramBotUsername: 'KampotCoffeeTestBot'
+    });
+
     const reg = await app.inject({
       method: 'POST',
-      url: '/api/auth/web/register',
-      headers: { origin: 'http://localhost:5173' },
+      url: '/api/auth/sign-up/email',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
       payload: {
         email: 'Maya@Example.com',
         password: 'password123',
-        displayName: 'Maya Bean'
+        name: 'Maya Bean',
+        callbackURL: 'http://localhost:5173/auth?verified=1'
       }
     });
-    expect(reg.statusCode).toBe(201);
-    const cookie = extractCookie(reg.headers['set-cookie'], 'coffee_sid');
-    expect(reg.json().customer.email).toBe('maya@example.com');
+    expect(reg.statusCode).toBe(200);
+    const cookie = extractCookieHeader(reg.headers['set-cookie']);
+
+    // Verification email dispatched via SpyEmailSender
+    expect(emailSender.verificationEmails).toHaveLength(1);
+    expect(emailSender.verificationEmails[0]!.to).toBe('maya@example.com');
 
     const me = await app.inject({
       method: 'GET',
       url: '/api/auth/me',
-      headers: { cookie }
+      headers: { host: 'localhost:5173', cookie }
     });
     expect(me.statusCode).toBe(200);
-    expect(me.json().customer.platform).toBe('web');
+    const meCustomer = me.json().customer as CustomerDto;
+    expect(meCustomer.email).toBe('maya@example.com');
+    expect(meCustomer.emailVerified).toBe(false);
+    expect(meCustomer.platform).toBe('web');
+    expect(meCustomer.hasWebAccount).toBe(true);
+    expect(meCustomer.hasTelegramAccount).toBe(false);
+    expect(meCustomer.authMethods).toEqual(['email']);
+    expect(meCustomer.role).toBe('customer');
+
+    // Customer role cannot access staff routes (403)
+    const staffAttempt = await app.inject({
+      method: 'GET',
+      url: '/api/auth/staff/me',
+      headers: { host: 'localhost:5173', cookie }
+    });
+    expect(staffAttempt.statusCode).toBe(403);
+
+    // Click verification link (simulating cross-device verification without updating original cookie)
+    const verifyParsed = new URL(emailSender.verificationEmails[0]!.verifyUrl);
+    const verifyRes = await app.inject({
+      method: 'GET',
+      url: `${verifyParsed.pathname}${verifyParsed.search}`,
+      headers: { host: 'localhost:5173', cookie }
+    });
+    expect([200, 302]).toContain(verifyRes.statusCode);
+
+    const meVerified = await app.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { host: 'localhost:5173', cookie }
+    });
+    expect(meVerified.statusCode).toBe(200);
+    expect(meVerified.json().customer.emailVerified).toBe(true);
 
     // Disallowed Origin on cookie-authenticated mutation must be rejected
     const badOrigin = await app.inject({
       method: 'POST',
-      url: '/api/auth/web/logout',
-      headers: { cookie, origin: 'https://evil.example' }
+      url: '/api/cart/items',
+      headers: { host: 'localhost:5173', cookie, origin: 'https://evil.example' },
+      payload: { productId: '00000000-0000-0000-0000-000000000001', quantity: 1 }
     });
     expect(badOrigin.statusCode).toBe(403);
 
+    // Sign out revokes session
     const logout = await app.inject({
       method: 'POST',
-      url: '/api/auth/web/logout',
-      headers: { cookie, origin: 'http://localhost:5173' }
+      url: '/api/auth/sign-out',
+      headers: { host: 'localhost:5173', cookie, origin: 'http://localhost:5173' },
+      payload: {}
     });
     expect(logout.statusCode).toBe(200);
 
     const meAfter = await app.inject({
       method: 'GET',
       url: '/api/auth/me',
-      headers: { cookie }
+      headers: { host: 'localhost:5173', cookie }
     });
     expect(meAfter.statusCode).toBe(401);
 
-    const login = await app.inject({
+    // Forgot & reset password flow
+    const resetReq = await app.inject({
       method: 'POST',
-      url: '/api/auth/web/login',
+      url: '/api/auth/request-password-reset',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: {
+        email: 'maya@example.com',
+        redirectTo: 'http://localhost:5173/auth/reset-password'
+      }
+    });
+    expect(resetReq.statusCode).toBe(200);
+    expect(emailSender.passwordResetEmails).toHaveLength(1);
+
+    const resetParsed = new URL(emailSender.passwordResetEmails[0]!.resetUrl);
+    const resetCb = await app.inject({
+      method: 'GET',
+      url: `${resetParsed.pathname}${resetParsed.search}`,
+      headers: { host: 'localhost:5173' }
+    });
+    expect(resetCb.statusCode).toBe(302);
+    const redirectLocation = new URL(resetCb.headers.location as string);
+    const resetToken = redirectLocation.searchParams.get('token');
+    expect(resetToken).toBeTruthy();
+
+    const resetPost = await app.inject({
+      method: 'POST',
+      url: '/api/auth/reset-password',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: {
+        newPassword: 'new-secure-password-456',
+        token: resetToken
+      }
+    });
+    expect(resetPost.statusCode).toBe(200);
+
+    const oldPwFail = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-in/email',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
       payload: { email: 'maya@example.com', password: 'password123' }
     });
-    expect(login.statusCode).toBe(200);
-    expect(extractCookie(login.headers['set-cookie'], 'coffee_sid')).toContain('coffee_sid=');
+    expect(oldPwFail.statusCode).toBe(401);
+
+    const newPwLogin = await signInWithBetterAuth(app, 'maya@example.com', 'new-secure-password-456');
+    expect(newPwLogin.user.email).toBe('maya@example.com');
   });
 
   it('runs end-to-end Telegram auth, cart, order snapshot immutability, Stripe Sandbox retry/webhook idempotency, and Staff/Admin RBAC', async () => {
@@ -437,18 +597,16 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     expect(createdOrder.estimatedReadyAt).toBeTruthy();
 
     // 5. Admin edits Caffe Latte price -> existing order KC-1001 snapshot remains immutable ($16.00)!
-    const adminLogin = await app.inject({
-      method: 'POST',
-      url: '/api/auth/staff/login',
-      payload: { email: env.SEED_ADMIN_EMAIL, password: env.SEED_ADMIN_PASSWORD }
-    });
-    expect(adminLogin.statusCode).toBe(200);
-    const adminCookie = extractCookie(adminLogin.headers['set-cookie'], 'coffee_staff_sid');
+    const { cookie: adminCookie } = await signInWithBetterAuth(
+      app,
+      env.SEED_ADMIN_EMAIL,
+      env.SEED_ADMIN_PASSWORD
+    );
 
     const updatePrice = await app.inject({
       method: 'PATCH',
       url: `/api/staff/products/${latteDetail.id}`,
-      headers: { cookie: adminCookie },
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: adminCookie },
       payload: { basePriceCents: 999 }
     });
     expect(updatePrice.statusCode).toBe(200);
@@ -587,20 +745,18 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     });
     expect(customerStaffTry.statusCode).toBe(401);
 
-    // Barista login
-    const staffLogin = await app.inject({
-      method: 'POST',
-      url: '/api/auth/staff/login',
-      payload: { email: env.SEED_STAFF_EMAIL, password: env.SEED_STAFF_PASSWORD }
-    });
-    expect(staffLogin.statusCode).toBe(200);
-    const staffCookie = extractCookie(staffLogin.headers['set-cookie'], 'coffee_staff_sid');
+    // Barista login via Better Auth
+    const { cookie: staffCookie } = await signInWithBetterAuth(
+      app,
+      env.SEED_STAFF_EMAIL,
+      env.SEED_STAFF_PASSWORD
+    );
 
     // Barista cannot access Admin-only endpoints (403)
     const baristaAdminTry = await app.inject({
       method: 'PATCH',
       url: '/api/staff/store',
-      headers: { cookie: staffCookie },
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: staffCookie },
       payload: { isOpen: false }
     });
     expect(baristaAdminTry.statusCode).toBe(403);
@@ -885,36 +1041,34 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       payload: okEvent.payload
     });
 
-    const staffLogin = await app.inject({
-      method: 'POST',
-      url: '/api/auth/staff/login',
-      payload: { email: env.SEED_STAFF_EMAIL, password: env.SEED_STAFF_PASSWORD }
-    });
-    const staffCookie = extractCookie(staffLogin.headers['set-cookie'], 'coffee_staff_sid');
+    const { cookie: staffCookie } = await signInWithBetterAuth(
+      app,
+      env.SEED_STAFF_EMAIL,
+      env.SEED_STAFF_PASSWORD
+    );
 
     const staffCancel = await app.inject({
       method: 'PATCH',
       url: `/api/staff/orders/${order2.id}/status`,
-      headers: { cookie: staffCookie },
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: staffCookie },
       payload: { status: 'canceled', cancelReason: 'Espresso grinder calibration in progress' }
     });
     expect(staffCancel.statusCode).toBe(200);
     expect(staffCancel.json().order.status).toBe('canceled');
     expect(telegramNotifier.sent.some((n) => n.orderNumber === order2.orderNumber && n.status === 'canceled')).toBe(true);
 
-    // Admin staff user management & self-demotion protection
-    const adminLogin = await app.inject({
-      method: 'POST',
-      url: '/api/auth/staff/login',
-      payload: { email: env.SEED_ADMIN_EMAIL, password: env.SEED_ADMIN_PASSWORD }
-    });
-    const adminCookie = extractCookie(adminLogin.headers['set-cookie'], 'coffee_staff_sid');
-    const adminId: string = adminLogin.json().staff.id;
+    // Admin staff user management & self-demotion protection + immediate session revocation on disable
+    const { cookie: adminCookie, user: adminUser } = await signInWithBetterAuth(
+      app,
+      env.SEED_ADMIN_EMAIL,
+      env.SEED_ADMIN_PASSWORD
+    );
+    const adminId = adminUser.id;
 
     const selfDemote = await app.inject({
       method: 'PATCH',
       url: `/api/staff/users/${adminId}`,
-      headers: { cookie: adminCookie },
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: adminCookie },
       payload: { role: 'staff' }
     });
     expect(selfDemote.statusCode).toBe(400);
@@ -922,7 +1076,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     const createBarista = await app.inject({
       method: 'POST',
       url: '/api/staff/users',
-      headers: { cookie: adminCookie },
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: adminCookie },
       payload: {
         email: 'junior@coffee.local',
         displayName: 'Junior Barista',
@@ -933,21 +1087,383 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     expect(createBarista.statusCode).toBe(201);
     const createdStaffId: string = createBarista.json().user.id;
 
+    // Newly created Barista signs in via Better Auth
+    const { cookie: juniorCookie } = await signInWithBetterAuth(
+      app,
+      'junior@coffee.local',
+      'barista-password-123'
+    );
+    const juniorMe = await app.inject({
+      method: 'GET',
+      url: '/api/auth/staff/me',
+      headers: { host: 'localhost:5173', cookie: juniorCookie }
+    });
+    expect(juniorMe.statusCode).toBe(200);
+
     const disableBarista = await app.inject({
       method: 'PATCH',
       url: `/api/staff/users/${createdStaffId}`,
-      headers: { cookie: adminCookie },
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: adminCookie },
       payload: { isActive: false }
     });
     expect(disableBarista.statusCode).toBe(200);
     expect(disableBarista.json().user.isActive).toBe(false);
 
+    // Disabled barista's active session is immediately rejected
+    const juniorMeAfterDisable = await app.inject({
+      method: 'GET',
+      url: '/api/auth/staff/me',
+      headers: { host: 'localhost:5173', cookie: juniorCookie }
+    });
+    expect(juniorMeAfterDisable.statusCode).toBe(401);
+
     const listStaff = await app.inject({
       method: 'GET',
       url: '/api/staff/users',
-      headers: { cookie: adminCookie }
+      headers: { host: 'localhost:5173', cookie: adminCookie }
     });
     expect(listStaff.statusCode).toBe(200);
     expect(listStaff.json().users).toHaveLength(3);
+  });
+
+  it('links Web Better Auth and Telegram Mini App accounts (code & bot deep-link) and exposes Admin Users view', async () => {
+    const espressoDetail = (
+      await app.inject({ method: 'GET', url: '/api/menu/espresso' })
+    ).json().product as ProductDetailDto;
+    const espSweet0 = espressoDetail.optionGroups
+      .find((g) => g.code === 'sweetness')!
+      .values.find((v) => v.code === '0')!.id;
+
+    // 1. Register Web user A + place order KC-1001
+    const webReg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-up/email',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: {
+        email: 'linker@example.com',
+        password: 'password123',
+        name: 'Linker Web'
+      }
+    });
+    expect(webReg.statusCode).toBe(200);
+    const webCookie = extractCookieHeader(webReg.headers['set-cookie']);
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/cart/items',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: webCookie },
+      payload: { productId: espressoDetail.id, quantity: 1, optionValueIds: [espSweet0] }
+    });
+    const webOrderRes = await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: webCookie },
+      payload: { pickupName: 'Linker Web' }
+    });
+    const webOrder = webOrderRes.json().order as OrderDto;
+    const webPi = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/orders/${webOrder.id}/payment-intent`,
+        headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: webCookie }
+      })
+    ).json() as PaymentIntentResponseDto;
+    const webPaidEvent = stripeGateway.buildSignedWebhook(
+      'evt_link_web_paid',
+      'payment_intent.succeeded',
+      { id: webPi.paymentIntentId, amount: webOrder.totalCents },
+      env.STRIPE_WEBHOOK_SECRET
+    );
+    await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/stripe',
+      headers: { 'content-type': 'application/json', 'stripe-signature': webPaidEvent.header },
+      payload: webPaidEvent.payload
+    });
+
+    // 2. Authenticate Telegram user A + place order KC-1002 + add item to cart
+    const initDataA = signTelegramInitData(
+      {
+        auth_date: String(Math.floor(Date.now() / 1000) - 5),
+        user: JSON.stringify({
+          id: 888001,
+          first_name: 'LinkerTG',
+          username: 'linkertg',
+          allows_write_to_pm: true
+        })
+      },
+      env.TELEGRAM_BOT_TOKEN
+    );
+    const tgAuthA = await app.inject({
+      method: 'POST',
+      url: '/api/auth/telegram/verify',
+      payload: { initData: initDataA }
+    });
+    const tgTokenA: string = tgAuthA.json().sessionToken;
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/cart/items',
+      headers: { authorization: `Bearer ${tgTokenA}` },
+      payload: { productId: espressoDetail.id, quantity: 2, optionValueIds: [espSweet0] }
+    });
+    const tgOrder = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/orders',
+        headers: { authorization: `Bearer ${tgTokenA}` },
+        payload: { pickupName: 'Linker TG' }
+      })
+    ).json().order as OrderDto;
+
+    // Add overlapping item to both carts to test cart merge
+    await app.inject({
+      method: 'POST',
+      url: '/api/cart/items',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: webCookie },
+      payload: { productId: espressoDetail.id, quantity: 1, optionValueIds: [espSweet0] }
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/cart/items',
+      headers: { authorization: `Bearer ${tgTokenA}` },
+      payload: { productId: espressoDetail.id, quantity: 2, optionValueIds: [espSweet0] }
+    });
+
+    // 3. Web generates link code; same-platform redeem fails; Telegram redeems & merges
+    const codeRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/link/code',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: webCookie }
+    });
+    expect(codeRes.statusCode).toBe(200);
+    const { code, deepLinkUrl } = codeRes.json() as { code: string; deepLinkUrl: string | null };
+    expect(code).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    expect(deepLinkUrl).toContain('https://t.me/KampotCoffeeTestBot?start=link_');
+
+    const samePlatformFail = await app.inject({
+      method: 'POST',
+      url: '/api/auth/link/redeem',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: webCookie },
+      payload: { code }
+    });
+    expect(samePlatformFail.statusCode).toBe(400);
+
+    const redeemRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/link/redeem',
+      headers: { authorization: `Bearer ${tgTokenA}` },
+      payload: { code }
+    });
+    expect(redeemRes.statusCode).toBe(200);
+    expect(redeemRes.json().merged).toBe(true);
+    const mergedCustomer = redeemRes.json().customer as CustomerDto;
+    expect(mergedCustomer.hasWebAccount).toBe(true);
+    expect(mergedCustomer.hasTelegramAccount).toBe(true);
+    expect(mergedCustomer.authMethods).toEqual(['email', 'telegram']);
+    expect(mergedCustomer.telegramUsername).toBe('linkertg');
+
+    // Reusing code rejected
+    const reuseFail = await app.inject({
+      method: 'POST',
+      url: '/api/auth/link/redeem',
+      headers: { authorization: `Bearer ${tgTokenA}` },
+      payload: { code }
+    });
+    expect(reuseFail.statusCode).toBe(400);
+
+    // Both Web cookie and Telegram Bearer resolve identical customer, merged cart (qty 3), and both orders
+    const [webOrdersRes, tgOrdersRes, webCartRes] = await Promise.all([
+      app.inject({
+        method: 'GET',
+        url: '/api/orders',
+        headers: { host: 'localhost:5173', cookie: webCookie }
+      }),
+      app.inject({
+        method: 'GET',
+        url: '/api/orders',
+        headers: { authorization: `Bearer ${tgTokenA}` }
+      }),
+      app.inject({
+        method: 'GET',
+        url: '/api/cart',
+        headers: { host: 'localhost:5173', cookie: webCookie }
+      })
+    ]);
+
+    expect((webOrdersRes.json().orders as OrderDto[]).map((o) => o.id).sort()).toEqual(
+      [webOrder.id, tgOrder.id].sort()
+    );
+    expect((tgOrdersRes.json().orders as OrderDto[]).map((o) => o.id).sort()).toEqual(
+      [webOrder.id, tgOrder.id].sort()
+    );
+    // 2 items still in unpaid Telegram cart + 2 added in Telegram + 1 added in Web = 5 merged items
+    expect((webCartRes.json().cart as CartDto).totalItemsCount).toBe(5);
+
+    // 4. Create an unlinked Web user and link via Telegram Bot /start link_<code> deep link, plus an unlinked TG user
+    const webOnlyReg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-up/email',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: {
+        email: 'webonly@example.com',
+        password: 'password123',
+        name: 'Web Only'
+      }
+    });
+    const webOnlyCookie = extractCookieHeader(webOnlyReg.headers['set-cookie']);
+
+    const webBotLinkReg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-up/email',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: {
+        email: 'botlink@example.com',
+        password: 'password123',
+        name: 'Bot Link User'
+      }
+    });
+    const botLinkCookie = extractCookieHeader(webBotLinkReg.headers['set-cookie']);
+    const botLinkCodeRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/link/code',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: botLinkCookie }
+    });
+    const botLinkRawCode = (botLinkCodeRes.json().code as string).replace('-', '');
+
+    const botLinkWebhook = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/telegram',
+      headers: { 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET! },
+      payload: {
+        message: {
+          message_id: 20,
+          chat: { id: 888002, type: 'private' },
+          from: { id: 888002, first_name: 'DeepLinkTG', username: 'deeplinktg' },
+          text: `/start link_${botLinkRawCode}`
+        }
+      }
+    });
+    expect(botLinkWebhook.statusCode).toBe(200);
+    expect(telegramBotClient.messages.at(-1)?.text).toContain('Web & Telegram Accounts Linked');
+
+    // Also create a Telegram-only customer
+    const initDataTgOnly = signTelegramInitData(
+      {
+        auth_date: String(Math.floor(Date.now() / 1000) - 5),
+        user: JSON.stringify({ id: 888003, first_name: 'SoloTG', username: 'solotg' })
+      },
+      env.TELEGRAM_BOT_TOKEN
+    );
+    await app.inject({
+      method: 'POST',
+      url: '/api/auth/telegram/verify',
+      payload: { initData: initDataTgOnly }
+    });
+
+    // 5. Admin Users Directory (/api/staff/customers) & RBAC
+    const { cookie: baristaCookie } = await signInWithBetterAuth(
+      app,
+      env.SEED_STAFF_EMAIL,
+      env.SEED_STAFF_PASSWORD
+    );
+    const baristaBlocked = await app.inject({
+      method: 'GET',
+      url: '/api/staff/customers',
+      headers: { host: 'localhost:5173', cookie: baristaCookie }
+    });
+    expect(baristaBlocked.statusCode).toBe(403);
+
+    const { cookie: adminCookie } = await signInWithBetterAuth(
+      app,
+      env.SEED_ADMIN_EMAIL,
+      env.SEED_ADMIN_PASSWORD
+    );
+
+    const allCustomersRes = await app.inject({
+      method: 'GET',
+      url: '/api/staff/customers',
+      headers: { host: 'localhost:5173', cookie: adminCookie }
+    });
+    expect(allCustomersRes.statusCode).toBe(200);
+    const allCustomers = allCustomersRes.json() as AdminCustomersListResponseDto;
+    expect(allCustomers.summary).toEqual({
+      totalCustomers: 4,
+      webCount: 3,
+      telegramCount: 3,
+      linkedCount: 2
+    });
+    expect(allCustomers.users.some((u) => u.email === env.SEED_ADMIN_EMAIL)).toBe(false);
+    expect(allCustomers.users.some((u) => u.email === env.SEED_STAFF_EMAIL)).toBe(false);
+
+    // Filter by platform=linked & search by telegram handle
+    const linkedSearchRes = await app.inject({
+      method: 'GET',
+      url: '/api/staff/customers?platform=linked&search=linkertg',
+      headers: { host: 'localhost:5173', cookie: adminCookie }
+    });
+    expect(linkedSearchRes.statusCode).toBe(200);
+    const linkedList = linkedSearchRes.json() as AdminCustomersListResponseDto;
+    expect(linkedList.total).toBe(1);
+    expect(linkedList.users[0]!).toMatchObject({
+      email: 'linker@example.com',
+      telegramUsername: 'linkertg',
+      hasWebAccount: true,
+      hasTelegramAccount: true,
+      ordersCount: 2,
+      paidOrdersCount: 1,
+      totalSpentCents: webOrder.totalCents
+    });
+
+    // Customer detail endpoint with full order history
+    const detailRes = await app.inject({
+      method: 'GET',
+      url: `/api/staff/customers/${linkedList.users[0]!.id}`,
+      headers: { host: 'localhost:5173', cookie: adminCookie }
+    });
+    expect(detailRes.statusCode).toBe(200);
+    const detailBody = detailRes.json() as AdminCustomerDetailResponseDto;
+    expect(detailBody.user.id).toBe(linkedList.users[0]!.id);
+    expect(detailBody.orders).toHaveLength(2);
+    expect(webOnlyCookie).toBeTruthy();
+
+    // 6. Unlink Telegram from Web account
+    const unlinkRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/unlink/telegram',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: webCookie }
+    });
+    expect(unlinkRes.statusCode).toBe(200);
+    expect(unlinkRes.json().customer).toMatchObject({
+      hasWebAccount: true,
+      hasTelegramAccount: false,
+      telegramUsername: null,
+      authMethods: ['email']
+    });
+
+    // Old Telegram session is invalidated after unlink; verifying again creates an isolated Telegram profile
+    const staleTgRes = await app.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${tgTokenA}` }
+    });
+    expect(staleTgRes.statusCode).toBe(401);
+
+    const reVerifyTgRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/telegram/verify',
+      payload: {
+        initData: signTelegramInitData(
+          {
+            auth_date: String(Math.floor(Date.now() / 1000) - 5),
+            user: JSON.stringify({ id: 888001, first_name: 'LinkerTG', username: 'linkertg' })
+          },
+          env.TELEGRAM_BOT_TOKEN
+        )
+      }
+    });
+    expect(reVerifyTgRes.statusCode).toBe(200);
+    expect(reVerifyTgRes.json().customer.hasWebAccount).toBe(false);
+    expect(reVerifyTgRes.json().customer.hasTelegramAccount).toBe(true);
   });
 });

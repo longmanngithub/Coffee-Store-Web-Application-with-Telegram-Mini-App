@@ -4,6 +4,7 @@ import {
   LogOut,
   Settings,
   SlidersHorizontal,
+  Users,
   UtensilsCrossed
 } from 'lucide-react';
 import { Link, NavLink, Navigate, Outlet, useLocation } from 'react-router';
@@ -36,6 +37,7 @@ export function StaffShell() {
     ...(staff.role === 'admin'
       ? [
           { to: '/staff/menu', label: 'Menu & Pricing', icon: UtensilsCrossed },
+          { to: '/staff/users', label: 'Users', icon: Users },
           { to: '/staff/settings', label: 'Store Settings', icon: Settings }
         ]
       : [])

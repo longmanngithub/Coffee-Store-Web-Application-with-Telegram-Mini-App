@@ -6,6 +6,8 @@ import { sql } from 'drizzle-orm';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import type { AppEnv } from './config/env.js';
 import type { AppDb } from './db/client.js';
+import { createBetterAuth } from './lib/auth.js';
+import { DefaultEmailSender, type EmailSender } from './lib/email.js';
 import { AppError } from './lib/errors.js';
 import { registerAuthRoutes } from './modules/auth/routes.js';
 import { registerCartRoutes } from './modules/cart/routes.js';
@@ -24,6 +26,7 @@ import { registerTelegramRoutes } from './modules/telegram/routes.js';
 export interface BuildAppOptions {
   env: AppEnv;
   db: AppDb;
+  emailSender?: EmailSender;
   stripeGateway?: StripeGateway;
   telegramNotifier?: TelegramNotifier;
   telegramBotClient?: TelegramBotClient;
@@ -45,6 +48,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
                 'req.headers.authorization',
                 'req.headers.cookie',
                 '*.password',
+                '*.newPassword',
+                '*.token',
                 '*.initData'
               ],
               censor: '[REDACTED]'
@@ -134,16 +139,39 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   const realtimeHub = new OrderRealtimeHub();
+  const emailSender =
+    options.emailSender ??
+    new DefaultEmailSender({
+      smtpHost: env.SMTP_HOST,
+      smtpPort: env.SMTP_PORT,
+      smtpUser: env.SMTP_USER,
+      smtpPass: env.SMTP_PASS,
+      from:
+        env.EMAIL_FROM ??
+        (env.SMTP_USER
+          ? `Kampot Coffee <${env.SMTP_USER}>`
+          : 'Kampot Coffee <noreply@kampotcoffee.local>'),
+      logger: fastify.log
+    });
+  const betterAuth = createBetterAuth(db, env, emailSender);
 
-  registerAuthRoutes(fastify, db, env);
-  registerStoreRoutes(fastify, db, env);
-  registerCatalogRoutes(fastify, db, env);
-  registerCartRoutes(fastify, db, env);
-  registerOrderRoutes(fastify, db, env, realtimeHub);
-  registerPaymentRoutes(fastify, db, env, stripeGateway, telegramNotifier, realtimeHub);
-  registerStaffRoutes(fastify, db, env, telegramNotifier, realtimeHub);
-  registerRealtimeRoutes(fastify, db, env, realtimeHub);
-  registerTelegramRoutes(fastify, db, env, telegramBotClient, telegramAppBaseUrl);
+  registerAuthRoutes(fastify, db, env, betterAuth);
+  registerStoreRoutes(fastify, db, env, betterAuth);
+  registerCatalogRoutes(fastify, db, env, betterAuth);
+  registerCartRoutes(fastify, db, env, betterAuth);
+  registerOrderRoutes(fastify, db, env, betterAuth, realtimeHub);
+  registerPaymentRoutes(
+    fastify,
+    db,
+    env,
+    betterAuth,
+    stripeGateway,
+    telegramNotifier,
+    realtimeHub
+  );
+  registerStaffRoutes(fastify, db, env, betterAuth, telegramNotifier, realtimeHub);
+  registerRealtimeRoutes(fastify, db, env, betterAuth, realtimeHub);
+  registerTelegramRoutes(fastify, db, env, betterAuth, telegramBotClient, telegramAppBaseUrl);
 
   return fastify;
 }

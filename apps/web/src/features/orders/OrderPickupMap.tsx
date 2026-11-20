@@ -1,47 +1,10 @@
-import L from 'leaflet';
+import * as maplibregl from 'maplibre-gl';
 import { useEffect, useRef } from 'react';
-
-function createPinIcon(branchName: string): L.DivIcon {
-  const safeName = branchName.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return L.divIcon({
-    className: 'order-detail-branch-pin',
-    iconSize: [180, 64],
-    iconAnchor: [90, 46],
-    html: `
-      <div style="display:flex;flex-direction:column;align-items:center;pointer-events:none;">
-        <div style="
-          margin-bottom:5px;padding:3px 10px;border-radius:9999px;
-          background:#FFFFFF;color:#161E19;
-          font-size:11px;font-weight:700;white-space:nowrap;
-          box-shadow:0 3px 10px rgba(0,0,0,0.16);
-          border:1px solid rgba(24,32,27,0.08);
-        ">${safeName}</div>
-        <div style="
-          position:relative;width:36px;height:36px;
-          display:flex;align-items:center;justify-content:center;
-        ">
-          <div class="fp-map-pulse" style="
-            position:absolute;inset:0;border-radius:9999px;
-            background:rgba(0, 122, 61, 0.35);
-          "></div>
-          <div style="
-            position:absolute;inset:2px;border-radius:9999px;
-            background:rgba(0, 122, 61, 0.16);
-          "></div>
-          <div style="
-            position:relative;
-            width:22px;height:22px;border-radius:9999px;
-            background:#FFFFFF;border:4px solid #007A3D;
-            box-shadow:0 3px 10px rgba(0,0,0,0.24);
-            display:flex;align-items:center;justify-content:center;
-          ">
-            <div style="width:6px;height:6px;border-radius:9999px;background:#007A3D;"></div>
-          </div>
-        </div>
-      </div>
-    `
-  });
-}
+import {
+  createOrderPinElement,
+  ensureMapLibreWorker,
+  OPENFREEMAP_STYLE_URL
+} from '../map/openFreeMap.js';
 
 export function OrderPickupMap({
   latitude,
@@ -61,36 +24,40 @@ export function OrderPickupMap({
   className?: string;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<L.Map | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
-    let map: L.Map | null = null;
+    let map: maplibregl.Map | null = null;
     try {
-      map = L.map(el, {
-        center: [latitude + centerOffsetLat, longitude],
+      ensureMapLibreWorker();
+      map = new maplibregl.Map({
+        container: el,
+        style: OPENFREEMAP_STYLE_URL,
+        center: [longitude, latitude + centerOffsetLat],
         zoom,
-        zoomControl: false,
-        attributionControl: false
+        attributionControl: { compact: true }
       });
 
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19
-      }).addTo(map);
+      const marker = new maplibregl.Marker({
+        element: createOrderPinElement(branchName),
+        anchor: 'bottom'
+      })
+        .setLngLat([longitude, latitude])
+        .addTo(map);
 
-      L.marker([latitude, longitude], { icon: createPinIcon(branchName) }).addTo(map);
       mapRef.current = map;
 
       const resizeTimer = window.setTimeout(() => {
-        map?.invalidateSize();
+        map?.resize();
       }, 150);
 
       let resizeObserver: ResizeObserver | null = null;
       if (typeof ResizeObserver !== 'undefined') {
         resizeObserver = new ResizeObserver(() => {
-          map?.invalidateSize();
+          map?.resize();
         });
         resizeObserver.observe(el);
       }
@@ -98,6 +65,7 @@ export function OrderPickupMap({
       return () => {
         window.clearTimeout(resizeTimer);
         resizeObserver?.disconnect();
+        marker.remove();
         map?.remove();
         mapRef.current = null;
       };
@@ -110,14 +78,18 @@ export function OrderPickupMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    map.flyTo([latitude + centerOffsetLat, longitude], zoom, { duration: 0.45 });
+    map.flyTo({
+      center: [longitude, latitude + centerOffsetLat],
+      zoom,
+      duration: 450
+    });
   }, [latitude, longitude, centerOffsetLat, zoom, recenterSignal]);
 
   return (
     <div
       ref={containerRef}
       className={className}
-      aria-label={`Interactive map showing ${branchName}`}
+      aria-label={`Interactive OpenFreeMap showing ${branchName}`}
     />
   );
 }

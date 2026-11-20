@@ -1,208 +1,154 @@
+import { fromNodeHeaders } from 'better-auth/node';
 import { and, eq } from 'drizzle-orm';
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import {
-  staffLoginSchema,
+  redeemLinkCodeSchema,
   telegramVerifySchema,
-  webLoginSchema,
-  webRegisterSchema,
+  type AuthProvidersDto,
   type CustomerDto,
+  type Platform,
   type StaffRole,
-  type StaffUserDto
+  type StaffUserDto,
+  type UserRole
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { authIdentities, customers, sessions, staffUsers } from '../../db/schema.js';
-import {
-  generateSessionToken,
-  hashPassword,
-  hashToken,
-  verifyPassword
-} from '../../lib/crypto.js';
-import { badRequest, conflict, forbidden, unauthorized } from '../../lib/errors.js';
+import { authIdentities, authUsers, customers, sessions } from '../../db/schema.js';
+import { loadCustomerAuthMethods, type BetterAuthInstance } from '../../lib/auth.js';
+import { generateSessionToken, hashToken } from '../../lib/crypto.js';
+import { badRequest } from '../../lib/errors.js';
 import { parseBody } from '../../lib/validation.js';
-import {
-  assertAllowedOrigin,
-  CUSTOMER_COOKIE_NAME,
-  CUSTOMER_SESSION_TTL_MS,
-  STAFF_COOKIE_NAME,
-  STAFF_SESSION_TTL_MS,
-  createAuthMiddleware
-} from '../../middleware/auth.js';
+import { createAuthMiddleware, type CustomerAuthContext } from '../../middleware/auth.js';
 import { verifyTelegramInitData } from '../telegram/verifyInitData.js';
+import {
+  generateAccountLinkCode,
+  redeemAccountLinkCode,
+  unlinkTelegramAccount
+} from './linking.js';
 
-function setSessionCookie(
-  reply: FastifyReply,
-  cookieName: string,
-  token: string,
-  ttlMs: number,
-  env: AppEnv
-): void {
-  reply.setCookie(cookieName, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: env.COOKIE_SECURE,
-    path: '/',
-    maxAge: Math.floor(ttlMs / 1000)
-  });
+const TELEGRAM_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function toCustomerDto(ctx: CustomerAuthContext): CustomerDto {
+  return {
+    id: ctx.customerId,
+    displayName: ctx.displayName,
+    email: ctx.email,
+    emailVerified: ctx.emailVerified,
+    image: ctx.image,
+    phone: ctx.phone,
+    role: ctx.role,
+    platform: ctx.platform,
+    hasWebAccount: ctx.hasWebAccount,
+    hasTelegramAccount: ctx.hasTelegramAccount,
+    authMethods: ctx.authMethods,
+    telegramUsername: ctx.telegramUsername,
+    allowsWriteToPm: ctx.allowsWriteToPm
+  };
 }
 
-function clearSessionCookie(reply: FastifyReply, cookieName: string, env: AppEnv): void {
-  reply.clearCookie(cookieName, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: env.COOKIE_SECURE,
-    path: '/'
-  });
-}
-
-function mapStaffDto(row: typeof staffUsers.$inferSelect): StaffUserDto {
+function mapStaffDto(row: typeof authUsers.$inferSelect): StaffUserDto {
   return {
     id: row.id,
     email: row.email,
-    displayName: row.displayName,
+    displayName: row.name,
     role: row.role as StaffRole,
-    isActive: row.isActive,
+    isActive: !row.banned,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString()
   };
 }
 
-export function registerAuthRoutes(fastify: FastifyInstance, db: AppDb, env: AppEnv): void {
-  const { authenticateCustomer, authenticateStaff } = createAuthMiddleware(db, env);
+async function loadUnifiedCustomerDto(
+  db: AppDb,
+  customerId: string,
+  platform: Platform
+): Promise<CustomerDto> {
+  const [customerRow] = await db
+    .select()
+    .from(customers)
+    .where(eq(customers.id, customerId))
+    .limit(1);
 
-  fastify.post('/api/auth/web/register', async (request, reply) => {
-    assertAllowedOrigin(request, env);
-    const body = parseBody(webRegisterSchema, request.body);
+  if (!customerRow) {
+    throw new Error(`Customer ${customerId} not found.`);
+  }
 
-    const [existing] = await db
-      .select({ id: authIdentities.id })
+  const [[linkedUser], [tgIdentity], authMethods] = await Promise.all([
+    customerRow.betterAuthUserId
+      ? db
+          .select()
+          .from(authUsers)
+          .where(eq(authUsers.id, customerRow.betterAuthUserId))
+          .limit(1)
+      : Promise.resolve([undefined]),
+    db
+      .select()
       .from(authIdentities)
-      .where(
-        and(
-          eq(authIdentities.provider, 'email_password'),
-          eq(authIdentities.providerUserId, body.email)
-        )
-      )
-      .limit(1);
+      .where(and(eq(authIdentities.customerId, customerId), eq(authIdentities.provider, 'telegram')))
+      .limit(1),
+    loadCustomerAuthMethods(db, customerRow.betterAuthUserId, false)
+  ]);
 
-    if (existing) {
-      throw conflict('EMAIL_TAKEN', 'An account with this email already exists.');
-    }
+  const hasTelegram = Boolean(tgIdentity);
+  const fullMethods = hasTelegram
+    ? Array.from(new Set([...authMethods, 'telegram' as const]))
+    : authMethods;
 
-    const passwordHash = await hashPassword(body.password);
-    const rawToken = generateSessionToken();
-    const expiresAt = new Date(Date.now() + CUSTOMER_SESSION_TTL_MS);
+  const role: UserRole =
+    linkedUser?.role === 'admin' || linkedUser?.role === 'staff' ? linkedUser.role : 'customer';
 
-    const createdCustomer = await db.transaction(async (tx) => {
-      const [customer] = await tx
-        .insert(customers)
-        .values({
-          displayName: body.displayName,
-          phone: body.phone ?? null
-        })
-        .returning();
+  return {
+    id: customerRow.id,
+    displayName: linkedUser?.name || customerRow.displayName,
+    email: linkedUser?.email ?? null,
+    emailVerified: Boolean(linkedUser?.emailVerified),
+    image: linkedUser?.image ?? null,
+    phone: customerRow.phone ?? linkedUser?.phone ?? null,
+    role,
+    platform,
+    hasWebAccount: Boolean(linkedUser),
+    hasTelegramAccount: hasTelegram,
+    authMethods: fullMethods,
+    telegramUsername: tgIdentity?.telegramUsername ?? null,
+    allowsWriteToPm: tgIdentity?.allowsWriteToPm ?? false
+  };
+}
 
-      if (!customer) {
-        throw new Error('Failed to insert customer.');
-      }
+export function registerAuthRoutes(
+  fastify: FastifyInstance,
+  db: AppDb,
+  env: AppEnv,
+  betterAuth: BetterAuthInstance
+): void {
+  const { authenticateCustomer, authenticateStaff } = createAuthMiddleware(db, env, betterAuth);
 
-      await tx.insert(authIdentities).values({
-        customerId: customer.id,
-        provider: 'email_password',
-        providerUserId: body.email,
-        passwordHash,
-        allowsWriteToPm: false
-      });
-
-      await tx.insert(sessions).values({
-        tokenHash: hashToken(rawToken),
-        customerId: customer.id,
-        platform: 'web',
-        expiresAt
-      });
-
-      return customer;
-    });
-
-    setSessionCookie(reply, CUSTOMER_COOKIE_NAME, rawToken, CUSTOMER_SESSION_TTL_MS, env);
-
-    const dto: CustomerDto = {
-      id: createdCustomer.id,
-      displayName: createdCustomer.displayName,
-      email: body.email,
-      phone: createdCustomer.phone,
-      platform: 'web',
-      telegramUsername: null,
-      allowsWriteToPm: false
+  fastify.get('/api/auth/providers', async (): Promise<AuthProvidersDto> => {
+    return {
+      emailPassword: true,
+      google: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
+      facebook: Boolean(env.FACEBOOK_CLIENT_ID && env.FACEBOOK_CLIENT_SECRET),
+      telegramBotUsername: env.TELEGRAM_BOT_USERNAME ?? null
     };
-
-    return reply.status(201).send({ customer: dto });
   });
 
-  fastify.post('/api/auth/web/login', async (request, reply) => {
-    assertAllowedOrigin(request, env);
-    const body = parseBody(webLoginSchema, request.body);
+  fastify.get('/api/auth/me', async (request) => {
+    const auth = await authenticateCustomer(request, { freshSession: true });
+    return { customer: toCustomerDto(auth) };
+  });
 
+  fastify.get('/api/auth/staff/me', async (request) => {
+    const staffAuth = await authenticateStaff(request);
     const [row] = await db
-      .select({
-        customerId: customers.id,
-        displayName: customers.displayName,
-        phone: customers.phone,
-        passwordHash: authIdentities.passwordHash,
-        email: authIdentities.providerUserId
-      })
-      .from(authIdentities)
-      .innerJoin(customers, eq(authIdentities.customerId, customers.id))
-      .where(
-        and(
-          eq(authIdentities.provider, 'email_password'),
-          eq(authIdentities.providerUserId, body.email)
-        )
-      )
+      .select()
+      .from(authUsers)
+      .where(eq(authUsers.id, staffAuth.staffUserId))
       .limit(1);
 
-    if (!row || !row.passwordHash) {
-      throw unauthorized('INVALID_CREDENTIALS', 'Incorrect email or password.');
+    if (!row) {
+      throw new Error('Authenticated staff user missing from auth_users.');
     }
 
-    const valid = await verifyPassword(body.password, row.passwordHash);
-    if (!valid) {
-      throw unauthorized('INVALID_CREDENTIALS', 'Incorrect email or password.');
-    }
-
-    const rawToken = generateSessionToken();
-    const expiresAt = new Date(Date.now() + CUSTOMER_SESSION_TTL_MS);
-
-    await db.insert(sessions).values({
-      tokenHash: hashToken(rawToken),
-      customerId: row.customerId,
-      platform: 'web',
-      expiresAt
-    });
-
-    setSessionCookie(reply, CUSTOMER_COOKIE_NAME, rawToken, CUSTOMER_SESSION_TTL_MS, env);
-
-    const dto: CustomerDto = {
-      id: row.customerId,
-      displayName: row.displayName,
-      email: row.email,
-      phone: row.phone,
-      platform: 'web',
-      telegramUsername: null,
-      allowsWriteToPm: false
-    };
-
-    return { customer: dto };
-  });
-
-  fastify.post('/api/auth/web/logout', async (request, reply) => {
-    assertAllowedOrigin(request, env);
-    const rawToken = request.cookies[CUSTOMER_COOKIE_NAME];
-    if (rawToken) {
-      await db.delete(sessions).where(eq(sessions.tokenHash, hashToken(rawToken)));
-    }
-    clearSessionCookie(reply, CUSTOMER_COOKIE_NAME, env);
-    return { ok: true };
+    return { staff: mapStaffDto(row) };
   });
 
   fastify.post('/api/auth/telegram/verify', async (request) => {
@@ -214,15 +160,13 @@ export function registerAuthRoutes(fastify: FastifyInstance, db: AppDb, env: App
     );
 
     const rawToken = generateSessionToken();
-    const expiresAt = new Date(Date.now() + CUSTOMER_SESSION_TTL_MS);
+    const expiresAt = new Date(Date.now() + TELEGRAM_SESSION_TTL_MS);
 
-    const customerDto = await db.transaction(async (tx) => {
+    const customerId = await db.transaction(async (tx) => {
       const [existing] = await tx
         .select({
           identityId: authIdentities.id,
-          customerId: customers.id,
-          displayName: customers.displayName,
-          phone: customers.phone
+          customerId: customers.id
         })
         .from(authIdentities)
         .innerJoin(customers, eq(authIdentities.customerId, customers.id))
@@ -234,15 +178,10 @@ export function registerAuthRoutes(fastify: FastifyInstance, db: AppDb, env: App
         )
         .limit(1);
 
-      let customerId: string;
-      let displayName: string;
-      let phone: string | null;
+      let resolvedCustomerId: string;
 
       if (existing) {
-        customerId = existing.customerId;
-        displayName = existing.displayName;
-        phone = existing.phone;
-
+        resolvedCustomerId = existing.customerId;
         await tx
           .update(authIdentities)
           .set({
@@ -257,18 +196,16 @@ export function registerAuthRoutes(fastify: FastifyInstance, db: AppDb, env: App
           .values({
             displayName: verified.displayName
           })
-          .returning();
+          .returning({ id: customers.id });
 
         if (!created) {
           throw new Error('Failed to create Telegram customer.');
         }
 
-        customerId = created.id;
-        displayName = created.displayName;
-        phone = created.phone;
+        resolvedCustomerId = created.id;
 
         await tx.insert(authIdentities).values({
-          customerId,
+          customerId: resolvedCustomerId,
           provider: 'telegram',
           providerUserId: verified.telegramUserId,
           telegramUsername: verified.username ?? null,
@@ -278,26 +215,18 @@ export function registerAuthRoutes(fastify: FastifyInstance, db: AppDb, env: App
 
       await tx.insert(sessions).values({
         tokenHash: hashToken(rawToken),
-        customerId,
+        customerId: resolvedCustomerId,
         platform: 'telegram',
         expiresAt
       });
 
-      const dto: CustomerDto = {
-        id: customerId,
-        displayName,
-        email: null,
-        phone,
-        platform: 'telegram',
-        telegramUsername: verified.username ?? null,
-        allowsWriteToPm: verified.allowsWriteToPm
-      };
-      return dto;
+      return resolvedCustomerId;
     });
 
+    const customer = await loadUnifiedCustomerDto(db, customerId, 'telegram');
     return {
       sessionToken: rawToken,
-      customer: customerDto
+      customer
     };
   });
 
@@ -320,80 +249,108 @@ export function registerAuthRoutes(fastify: FastifyInstance, db: AppDb, env: App
     return { allowsWriteToPm: true };
   });
 
-  fastify.get('/api/auth/me', async (request) => {
+  fastify.post('/api/auth/link/code', async (request) => {
     const auth = await authenticateCustomer(request);
-    const dto: CustomerDto = {
-      id: auth.customerId,
-      displayName: auth.displayName,
-      email: auth.email,
-      phone: auth.phone,
+    return generateAccountLinkCode(db, {
+      customerId: auth.customerId,
       platform: auth.platform,
-      telegramUsername: auth.telegramUsername,
-      allowsWriteToPm: auth.allowsWriteToPm
-    };
-    return { customer: dto };
+      botUsername: env.TELEGRAM_BOT_USERNAME
+    });
   });
 
-  fastify.post('/api/auth/staff/login', async (request, reply) => {
-    assertAllowedOrigin(request, env);
-    const body = parseBody(staffLoginSchema, request.body);
+  fastify.post('/api/auth/link/redeem', async (request) => {
+    const auth = await authenticateCustomer(request);
+    const body = parseBody(redeemLinkCodeSchema, request.body);
 
-    const [staffRow] = await db
-      .select()
-      .from(staffUsers)
-      .where(eq(staffUsers.email, body.email))
-      .limit(1);
-
-    if (!staffRow) {
-      throw unauthorized('INVALID_CREDENTIALS', 'Incorrect email or password.');
-    }
-
-    const valid = await verifyPassword(body.password, staffRow.passwordHash);
-    if (!valid) {
-      throw unauthorized('INVALID_CREDENTIALS', 'Incorrect email or password.');
-    }
-
-    if (!staffRow.isActive) {
-      throw forbidden('STAFF_INACTIVE', 'This staff account is deactivated.');
-    }
-
-    const rawToken = generateSessionToken();
-    const expiresAt = new Date(Date.now() + STAFF_SESSION_TTL_MS);
-
-    await db.insert(sessions).values({
-      tokenHash: hashToken(rawToken),
-      staffUserId: staffRow.id,
-      platform: 'staff_web',
-      expiresAt
+    const result = await redeemAccountLinkCode(db, {
+      rawCode: body.code,
+      redeemerCustomerId: auth.customerId,
+      redeemerPlatform: auth.platform
     });
 
-    setSessionCookie(reply, STAFF_COOKIE_NAME, rawToken, STAFF_SESSION_TTL_MS, env);
-
-    return { staff: mapStaffDto(staffRow) };
+    const customer = await loadUnifiedCustomerDto(db, result.targetCustomerId, auth.platform);
+    return {
+      customer,
+      merged: result.merged
+    };
   });
 
-  fastify.post('/api/auth/staff/logout', async (request, reply) => {
-    assertAllowedOrigin(request, env);
-    const rawToken = request.cookies[STAFF_COOKIE_NAME];
-    if (rawToken) {
-      await db.delete(sessions).where(eq(sessions.tokenHash, hashToken(rawToken)));
+  fastify.post('/api/auth/unlink/telegram', async (request) => {
+    const auth = await authenticateCustomer(request);
+    if (auth.platform !== 'web') {
+      throw badRequest('WEB_SESSION_REQUIRED', 'Unlink your Telegram account from the Web store.');
     }
-    clearSessionCookie(reply, STAFF_COOKIE_NAME, env);
-    return { ok: true };
+
+    const result = await unlinkTelegramAccount(db, {
+      customerId: auth.customerId
+    });
+
+    const customer = await loadUnifiedCustomerDto(db, result.customerId, 'web');
+    return { customer };
   });
 
-  fastify.get('/api/auth/staff/me', async (request) => {
-    const staffAuth = await authenticateStaff(request);
-    const [row] = await db
-      .select()
-      .from(staffUsers)
-      .where(eq(staffUsers.id, staffAuth.staffUserId))
-      .limit(1);
+  // Encapsulate Better Auth catch-all handler so raw string content-type parsing
+  // (required for form-encoded OAuth callbacks and empty-body POSTs like /sign-out)
+  // never affects non-auth Fastify routes.
+  fastify.register(async (baScope) => {
+    baScope.addContentTypeParser(
+      'application/json',
+      { parseAs: 'string' },
+      (_req, body, done) => {
+        done(null, body);
+      }
+    );
+    baScope.addContentTypeParser(
+      'application/x-www-form-urlencoded',
+      { parseAs: 'string' },
+      (_req, body, done) => {
+        done(null, body);
+      }
+    );
 
-    if (!row) {
-      throw unauthorized('STAFF_SESSION_EXPIRED', 'Staff session not found.');
-    }
+    baScope.route({
+      method: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
+      url: '/api/auth/*',
+      async handler(request, reply) {
+        const rawProto = request.headers['x-forwarded-proto'];
+        const proto =
+          (Array.isArray(rawProto) ? rawProto[0] : rawProto)?.split(',')[0]?.trim() ||
+          (env.COOKIE_SECURE ? 'https' : 'http');
+        const host = request.headers.host || 'localhost:5173';
+        const url = new URL(request.url, `${proto}://${host}`);
+        const headers = fromNodeHeaders(request.headers);
 
-    return { staff: mapStaffDto(row) };
+        const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+        const rawBody =
+          hasBody && typeof request.body === 'string' && request.body.length > 0
+            ? request.body
+            : undefined;
+
+        const req = new Request(url.toString(), {
+          method: request.method,
+          headers,
+          ...(rawBody !== undefined ? { body: rawBody } : {})
+        });
+
+        const response = await betterAuth.handler(req);
+        reply.status(response.status);
+
+        const setCookies =
+          typeof response.headers.getSetCookie === 'function'
+            ? response.headers.getSetCookie()
+            : [];
+        if (setCookies.length > 0) {
+          reply.header('set-cookie', setCookies);
+        }
+
+        response.headers.forEach((value, key) => {
+          if (key.toLowerCase() === 'set-cookie') return;
+          reply.header(key, value);
+        });
+
+        const payload = response.body ? await response.text() : undefined;
+        return reply.send(payload);
+      }
+    });
   });
 }

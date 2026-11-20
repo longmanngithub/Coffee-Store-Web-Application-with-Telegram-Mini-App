@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  ADMIN_CUSTOMER_PLATFORM_FILTERS,
   ORDER_STATUSES,
   STAFF_ROLES,
   TEMPERATURE_MODES
@@ -170,3 +171,14 @@ export const updateStaffUserSchema = z
   .refine((data) => Object.keys(data).length > 0, {
     message: 'At least one staff user field must be provided.'
   });
+
+export const redeemLinkCodeSchema = z.object({
+  code: z.string().trim().min(6).max(32)
+});
+
+export const adminCustomersQuerySchema = z.object({
+  search: z.string().trim().max(120).optional().default(''),
+  platform: z.enum(ADMIN_CUSTOMER_PLATFORM_FILTERS).optional().default('all'),
+  limit: z.coerce.number().int().min(1).max(200).optional().default(50),
+  offset: z.coerce.number().int().min(0).max(100000).optional().default(0)
+});

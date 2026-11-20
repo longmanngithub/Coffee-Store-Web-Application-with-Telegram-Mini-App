@@ -1,4 +1,4 @@
-import { asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { createOrderSchema } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
@@ -13,6 +13,7 @@ import {
   orderStatusEvents,
   pickupLocations
 } from '../../db/schema.js';
+import type { BetterAuthInstance } from '../../lib/auth.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { validateAndPriceDrinkSelection } from '../../lib/pricing.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
@@ -29,9 +30,10 @@ export function registerOrderRoutes(
   fastify: FastifyInstance,
   db: AppDb,
   env: AppEnv,
+  betterAuth: BetterAuthInstance,
   realtimeHub?: OrderRealtimeHub
 ): void {
-  const { authenticateCustomer } = createAuthMiddleware(db, env);
+  const { authenticateCustomer } = createAuthMiddleware(db, env, betterAuth);
 
   fastify.post('/api/orders', async (request, reply) => {
     const auth = await authenticateCustomer(request);
@@ -255,4 +257,72 @@ export function registerOrderRoutes(
 
     return { order };
   });
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/orders/:orderId/confirm-pickup',
+    async (request) => {
+      const auth = await authenticateCustomer(request);
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+
+      const [existing] = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.id, orderId))
+        .limit(1);
+
+      if (!existing || existing.customerId !== auth.customerId) {
+        throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+      }
+
+      if (existing.status !== 'ready_for_pickup') {
+        throw conflict(
+          'ORDER_NOT_READY_FOR_PICKUP',
+          `Order ${existing.orderNumber} is currently ${existing.status} and cannot be confirmed as picked up.`
+        );
+      }
+
+      const updatedOrder = await db.transaction(async (tx) => {
+        const now = new Date();
+        const [updated] = await tx
+          .update(orders)
+          .set({
+            status: 'completed',
+            updatedAt: now
+          })
+          .where(and(eq(orders.id, orderId), eq(orders.status, 'ready_for_pickup')))
+          .returning();
+
+        if (!updated) {
+          throw conflict(
+            'CONCURRENT_MODIFICATION',
+            'Order status was updated concurrently. Please refresh.'
+          );
+        }
+
+        await tx.insert(orderStatusEvents).values({
+          orderId,
+          fromStatus: 'ready_for_pickup',
+          toStatus: 'completed',
+          actorType: 'customer',
+          actorId: auth.customerId,
+          note: 'Pickup confirmed by customer'
+        });
+
+        return updated;
+      });
+
+      const fullOrder = await loadOrderDtoById(db, orderId, true);
+
+      realtimeHub?.publishOrderEvent({
+        type: 'order.updated',
+        orderId: updatedOrder.id,
+        orderNumber: updatedOrder.orderNumber,
+        customerId: updatedOrder.customerId,
+        status: 'completed',
+        updatedAt: updatedOrder.updatedAt.toISOString()
+      });
+
+      return { order: fullOrder };
+    }
+  );
 }
