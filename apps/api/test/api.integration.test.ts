@@ -1667,4 +1667,242 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       )
     ).toBe(true);
   });
+
+  it('supports modular category, option group, option value CRUD, custom image data URLs, and cart pricing', async () => {
+    const { cookie: adminCookie } = await signInWithBetterAuth(
+      app,
+      env.SEED_ADMIN_EMAIL,
+      env.SEED_ADMIN_PASSWORD
+    );
+
+    const adminHeaders = {
+      host: 'localhost:5173',
+      origin: 'http://localhost:5173',
+      cookie: adminCookie
+    };
+
+    // 1. Create, rename, and delete a temporary category; keep a custom category for our drink
+    const tempCatRes = await app.inject({
+      method: 'POST',
+      url: '/api/staff/categories',
+      headers: adminHeaders,
+      payload: { name: 'Temp Botanicals' }
+    });
+    expect(tempCatRes.statusCode).toBe(201);
+    const tempCategory = tempCatRes.json().category as { id: string; name: string; slug: string };
+    expect(tempCategory.slug).toBe('temp-botanicals');
+
+    const renameCatRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/staff/categories/${tempCategory.id}`,
+      headers: adminHeaders,
+      payload: { name: 'Signature Botanicals' }
+    });
+    expect(renameCatRes.statusCode).toBe(200);
+    const customCategory = renameCatRes.json().category as { id: string; name: string; slug: string };
+    expect(customCategory.name).toBe('Signature Botanicals');
+
+    const disposableCatRes = await app.inject({
+      method: 'POST',
+      url: '/api/staff/categories',
+      headers: adminHeaders,
+      payload: { name: 'Disposable Category' }
+    });
+    expect(disposableCatRes.statusCode).toBe(201);
+    const disposableCatId = (disposableCatRes.json().category as { id: string }).id;
+    const delCatRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/staff/categories/${disposableCatId}`,
+      headers: adminHeaders
+    });
+    expect(delCatRes.statusCode).toBe(200);
+
+    // 2. Load existing staff option groups so we can extend seeded Cup Size & Milk
+    const menuBeforeRes = await app.inject({
+      method: 'GET',
+      url: '/api/staff/menu',
+      headers: { host: 'localhost:5173', cookie: adminCookie }
+    });
+    expect(menuBeforeRes.statusCode).toBe(200);
+    const menuBefore = menuBeforeRes.json() as {
+      optionGroups: Array<{
+        id: string;
+        code: string;
+        name: string;
+        values: Array<{ id: string; code: string; label: string }>;
+      }>;
+    };
+
+    const tempGroup = menuBefore.optionGroups.find((g) => g.code === 'temperature')!;
+    const sizeGroup = menuBefore.optionGroups.find((g) => g.code === 'size')!;
+    const milkGroup = menuBefore.optionGroups.find((g) => g.code === 'milk')!;
+    const hotValue = tempGroup.values.find((v) => v.code === 'hot')!;
+
+    // 3. Add modular choices to Cup Size and Milk
+    const addXlRes = await app.inject({
+      method: 'POST',
+      url: `/api/staff/option-groups/${sizeGroup.id}/values`,
+      headers: adminHeaders,
+      payload: { label: 'Extra Large 20 oz', priceDeltaCents: 125 }
+    });
+    expect(addXlRes.statusCode).toBe(201);
+    const xlValue = addXlRes.json().optionValue as { id: string; label: string; priceDeltaCents: number };
+    expect(xlValue.priceDeltaCents).toBe(125);
+
+    const addCoconutRes = await app.inject({
+      method: 'POST',
+      url: `/api/staff/option-groups/${milkGroup.id}/values`,
+      headers: adminHeaders,
+      payload: { label: 'Coconut Milk', priceDeltaCents: 85 }
+    });
+    expect(addCoconutRes.statusCode).toBe(201);
+    const coconutValue = addCoconutRes.json().optionValue as { id: string; priceDeltaCents: number };
+    expect(coconutValue.priceDeltaCents).toBe(85);
+
+    // 4. Create, edit, and delete a temporary option group, plus keep a custom Bean Origin group
+    const disposableGrpRes = await app.inject({
+      method: 'POST',
+      url: '/api/staff/option-groups',
+      headers: adminHeaders,
+      payload: { name: 'Temp Group', selectionType: 'single', isRequired: false, onlyWhenIced: false }
+    });
+    expect(disposableGrpRes.statusCode).toBe(201);
+    const disposableGrpId = (disposableGrpRes.json().optionGroup as { id: string }).id;
+    const delGrpRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/staff/option-groups/${disposableGrpId}`,
+      headers: adminHeaders
+    });
+    expect(delGrpRes.statusCode).toBe(200);
+
+    const originGrpRes = await app.inject({
+      method: 'POST',
+      url: '/api/staff/option-groups',
+      headers: adminHeaders,
+      payload: { name: 'Bean Origin', selectionType: 'single', isRequired: true, onlyWhenIced: false }
+    });
+    expect(originGrpRes.statusCode).toBe(201);
+    const originGroup = originGrpRes.json().optionGroup as { id: string; name: string };
+
+    const updateGrpRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/staff/option-groups/${originGroup.id}`,
+      headers: adminHeaders,
+      payload: { name: 'Roast & Origin' }
+    });
+    expect(updateGrpRes.statusCode).toBe(200);
+    expect((updateGrpRes.json().optionGroup as { name: string }).name).toBe('Roast & Origin');
+
+    // Add choices to custom group, reprice one, and delete a disposable choice
+    const tempValRes = await app.inject({
+      method: 'POST',
+      url: `/api/staff/option-groups/${originGroup.id}/values`,
+      headers: adminHeaders,
+      payload: { label: 'Temp Roast', priceDeltaCents: 25 }
+    });
+    expect(tempValRes.statusCode).toBe(201);
+    const tempValId = (tempValRes.json().optionValue as { id: string }).id;
+    const delValRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/staff/option-values/${tempValId}`,
+      headers: adminHeaders
+    });
+    expect(delValRes.statusCode).toBe(200);
+
+    const mondulkiriRes = await app.inject({
+      method: 'POST',
+      url: `/api/staff/option-groups/${originGroup.id}/values`,
+      headers: adminHeaders,
+      payload: { label: 'Mondulkiri Single Origin', priceDeltaCents: 50 }
+    });
+    expect(mondulkiriRes.statusCode).toBe(201);
+    const mondulkiriId = (mondulkiriRes.json().optionValue as { id: string }).id;
+
+    const repriceRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/staff/option-values/${mondulkiriId}`,
+      headers: adminHeaders,
+      payload: { priceDeltaCents: 60 }
+    });
+    expect(repriceRes.statusCode).toBe(200);
+    expect((repriceRes.json().optionValue as { priceDeltaCents: number }).priceDeltaCents).toBe(60);
+
+    // 5. Create drink with WebP Data URL photo and modular option bindings
+    const sampleWebpDataUrl =
+      'data:image/webp;base64,UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/vuUAAA=';
+    const createProductRes = await app.inject({
+      method: 'POST',
+      url: '/api/staff/products',
+      headers: adminHeaders,
+      payload: {
+        categoryId: customCategory.id,
+        slug: 'kampot-vanilla-draft',
+        name: 'Kampot Vanilla Draft',
+        description: 'Slow-steeped Kampot vanilla draft with modular choices.',
+        imagePath: sampleWebpDataUrl,
+        basePriceCents: 450,
+        currency: 'USD',
+        temperatureMode: 'hot_and_iced',
+        isAvailable: true,
+        sortOrder: 99,
+        optionGroupBindings: [
+          { optionGroupId: tempGroup.id, isRequired: true, defaultOptionValueId: hotValue.id, sortOrder: 1 },
+          { optionGroupId: sizeGroup.id, isRequired: true, defaultOptionValueId: xlValue.id, sortOrder: 2 },
+          { optionGroupId: milkGroup.id, isRequired: true, defaultOptionValueId: coconutValue.id, sortOrder: 3 },
+          { optionGroupId: originGroup.id, isRequired: true, defaultOptionValueId: mondulkiriId, sortOrder: 4 }
+        ]
+      }
+    });
+    expect(createProductRes.statusCode).toBe(201);
+    const createdProduct = createProductRes.json().product as {
+      id: string;
+      slug: string;
+      imagePath: string | null;
+      categoryName: string;
+      optionGroups: Array<{ id: string; name: string }>;
+    };
+    expect(createdProduct.imagePath).toBe(sampleWebpDataUrl);
+    expect(createdProduct.categoryName).toBe('Signature Botanicals');
+    expect(createdProduct.optionGroups.some((g) => g.name === 'Roast & Origin')).toBe(true);
+
+    // 6. Customer orders the custom drink with all custom priced options -> exact server pricing
+    const custReg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-up/email',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: {
+        name: 'Modular Drink Tester',
+        email: 'modular-drink-tester@example.com',
+        password: 'Password123!'
+      }
+    });
+    expect([200, 201]).toContain(custReg.statusCode);
+    const rawCustCookie = custReg.headers['set-cookie'];
+    const custCookie = (Array.isArray(rawCustCookie) ? rawCustCookie : rawCustCookie ? [rawCustCookie] : [])
+      .map((c) => c.split(';')[0])
+      .join('; ');
+
+    const cartRes = await app.inject({
+      method: 'POST',
+      url: '/api/cart/items',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+      payload: {
+        productId: createdProduct.id,
+        quantity: 2,
+        optionValueIds: [hotValue.id, xlValue.id, coconutValue.id, mondulkiriId]
+      }
+    });
+    expect(cartRes.statusCode).toBe(201);
+    const cartPayload = cartRes.json() as {
+      cart: {
+        subtotalCents: number;
+        items: Array<{ productId: string; unitTotalCents: number; lineTotalCents: number }>;
+      };
+    };
+    // $4.50 + $1.25 (XL) + $0.85 (Coconut) + $0.60 (Mondulkiri) = $7.20/unit * 2 = $14.40
+    expect(cartPayload.cart.items).toHaveLength(1);
+    expect(cartPayload.cart.items[0]?.unitTotalCents).toBe(720);
+    expect(cartPayload.cart.items[0]?.lineTotalCents).toBe(1440);
+    expect(cartPayload.cart.subtotalCents).toBe(1440);
+  });
 });

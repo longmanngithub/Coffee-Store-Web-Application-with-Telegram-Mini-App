@@ -15,7 +15,14 @@ import {
   Navigation,
   ReceiptText
 } from 'lucide-react';
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent
+} from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { formatUsdCents, type OrderStatus } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
@@ -112,12 +119,14 @@ function getStatusCardCopy(
   }
 }
 
+const SHEET_TOP_OFFSET = 84;
+
 export function OrderDetailPage() {
   const { orderId = '' } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { adapter, isTelegram } = usePlatform();
+  const { adapter, isTelegram, safeArea } = usePlatform();
   const { customer, markWriteAccessGranted } = useCustomerAuth();
   const { locations } = usePickupLocation();
   const { showToast } = useToast();
@@ -140,8 +149,10 @@ export function OrderDetailPage() {
   const [dragOffsetPx, setDragOffsetPx] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const [recenterSignal, setRecenterSignal] = useState(0);
+  const [collapseTravelPx, setCollapseTravelPx] = useState(320);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const dragHeaderRef = useRef<HTMLDivElement | null>(null);
   const sheetScrollRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
     pointerId: number;
@@ -213,13 +224,34 @@ export function OrderDetailPage() {
   }, [justPlaced, orderQuery.data?.id]);
 
   // Compute max downward travel on mobile so the status card peeks cleanly above the bottom safe area (and floating pickup bar when ready)
-  function getCollapseTravelPx(): number {
-    const h = containerRef.current?.clientHeight ?? window.innerHeight - 56;
-    const isReadyForPickup = orderQuery.data?.status === 'ready_for_pickup';
-    const peekHeight = isReadyForPickup ? 264 : 176;
-    const sheetTopOffset = 104;
-    return Math.max(180, h - sheetTopOffset - peekHeight);
-  }
+  const computeCollapseTravelPx = useCallback(() => {
+    const h =
+      containerRef.current?.clientHeight ??
+      Math.max(480, window.innerHeight - 56 - safeArea.top);
+    const headerH = dragHeaderRef.current?.offsetHeight ?? 180;
+    const bottomSafe = Math.max(safeArea.bottom, 16);
+    const readyBarOffset =
+      orderQuery.data?.status === 'ready_for_pickup' ? 84 : 14;
+    return Math.max(120, h - SHEET_TOP_OFFSET - headerH - bottomSafe - readyBarOffset);
+  }, [orderQuery.data?.status, safeArea.bottom, safeArea.top]);
+
+  useLayoutEffect(() => {
+    if (isDesktop) return;
+    const update = () => {
+      setCollapseTravelPx(computeCollapseTravelPx());
+    };
+    update();
+
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', update);
+      return () => window.removeEventListener('resize', update);
+    }
+
+    const observer = new ResizeObserver(update);
+    if (containerRef.current) observer.observe(containerRef.current);
+    if (dragHeaderRef.current) observer.observe(dragHeaderRef.current);
+    return () => observer.disconnect();
+  }, [isDesktop, computeCollapseTravelPx, orderQuery.data?.id]);
 
   function handleHandlePointerDown(e: ReactPointerEvent<HTMLDivElement>) {
     if (isDesktop) return;
@@ -248,7 +280,8 @@ export function OrderDetailPage() {
         drag.moved = true;
       }
 
-      const travel = getCollapseTravelPx();
+      const travel = computeCollapseTravelPx();
+      setCollapseTravelPx(travel);
       if (!drag.startCollapsed) {
         const clamped = dy < 0 ? Math.max(-28, dy * 0.25) : Math.min(travel + 28, dy);
         setDragOffsetPx(clamped);
@@ -397,14 +430,16 @@ export function OrderDetailPage() {
   );
   const placedDateLabel = formatOrderDate(order.paidAt ?? order.createdAt);
 
-  const paymentLabel =
+  const paymentStripLabel =
     order.status === 'pending_payment'
-      ? 'Pending'
+      ? 'Payment pending · Stripe Sandbox'
       : order.status === 'canceled'
-        ? 'Canceled'
-        : 'Stripe Sandbox';
+        ? order.paidAt || order.latestPayment?.status === 'succeeded'
+          ? 'Paid with Stripe Sandbox · Canceled'
+          : 'Unpaid · Order canceled'
+        : 'Paid with Stripe Sandbox';
 
-  const baseTranslatePx = sheetCollapsed ? getCollapseTravelPx() : 0;
+  const baseTranslatePx = sheetCollapsed ? collapseTravelPx : 0;
   const currentTranslatePx = Math.max(-28, baseTranslatePx + dragOffsetPx);
 
   const mapCenterOffsetLat = isDesktop ? 0 : sheetCollapsed ? -0.0005 : -0.0022;
@@ -833,7 +868,7 @@ export function OrderDetailPage() {
                       style={{ color: 'var(--text-secondary)' }}
                       aria-hidden="true"
                     />
-                    <span>Paid with {paymentLabel}</span>
+                    <span>{paymentStripLabel}</span>
                   </div>
                   <span className="tabular-nums font-bold">
                     {formatUsdCents(order.totalCents)}
@@ -868,8 +903,11 @@ export function OrderDetailPage() {
       {isDesktop ? (
         /* DESKTOP (>=768px): Split-Screen Left Order Panel + Right Interactive Live Map */
         <div
-          className="no-print grid h-[calc(100dvh-3.5rem)] w-full grid-cols-[420px_1fr] overflow-hidden lg:grid-cols-[468px_1fr]"
-          style={{ backgroundColor: 'var(--bg-canvas)' }}
+          className="no-print grid h-[calc(100dvh-3.5rem-var(--safe-top))] w-full grid-cols-[420px_1fr] overflow-hidden lg:grid-cols-[468px_1fr]"
+          style={{
+            backgroundColor: 'var(--bg-canvas)',
+            height: 'var(--viewport-content-height, calc(100dvh - 3.5rem - var(--safe-top)))'
+          }}
         >
           {/* Left Order Details Panel */}
           <aside
@@ -1057,8 +1095,11 @@ export function OrderDetailPage() {
         /* MOBILE (<768px): Full-Viewport Interactive Map + Pull-Down Order Detail Sheet */
         <div
           ref={containerRef}
-          className="no-print relative h-[calc(100dvh-3.5rem)] w-full overflow-hidden"
-          style={{ backgroundColor: 'var(--bg-subtle)' }}
+          className="no-print relative h-[calc(100dvh-3.5rem-var(--safe-top))] w-full overflow-hidden"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            height: 'var(--viewport-content-height, calc(100dvh - 3.5rem - var(--safe-top)))'
+          }}
         >
           {/* Full-Viewport Interactive Map Behind the Order Detail Sheet */}
           <div className="absolute inset-0 z-0">
@@ -1140,7 +1181,7 @@ export function OrderDetailPage() {
 
           {/* Draggable Pull-Down Order Detail Sheet */}
           <div
-            className={`fp-sheet-enter absolute inset-x-0 bottom-0 top-[104px] z-20 mx-auto flex max-w-xl flex-col ${
+            className={`fp-sheet-enter absolute inset-x-0 bottom-0 top-[84px] z-20 mx-auto flex max-w-xl flex-col ${
               isDragging
                 ? ''
                 : 'transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none'
@@ -1151,8 +1192,9 @@ export function OrderDetailPage() {
           >
             {/* Drag Handle + Floating Foodpanda Status Card (Drag Zone) */}
             <div
+              ref={dragHeaderRef}
               onPointerDown={handleHandlePointerDown}
-              className="touch-none select-none px-4 pb-3 pt-1 cursor-grab active:cursor-grabbing"
+              className="shrink-0 touch-none select-none px-4 pb-3 pt-1 cursor-grab active:cursor-grabbing"
               role="region"
               aria-label="Drag handle to pull down order details and view map"
             >
@@ -1184,37 +1226,45 @@ export function OrderDetailPage() {
               {statusCardNode}
             </div>
 
-            {/* Scrollable Sheet Body */}
+            {/* Sheet Card Container with Fixed Non-Scrolling Grabber + Inner Scrollable Body */}
             <div
-              ref={sheetScrollRef}
               onPointerDown={sheetCollapsed ? handleHandlePointerDown : undefined}
-              className={`flex-1 overflow-y-auto overscroll-contain rounded-t-[28px] border-t px-4 pt-4 shadow-[0_-8px_28px_rgba(0,0,0,0.08)] transition-opacity duration-200 ${
+              className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[28px] border-t shadow-[0_-8px_28px_rgba(0,0,0,0.08)] transition-opacity duration-200 ${
                 sheetCollapsed && !isDragging
                   ? 'pointer-events-none opacity-0'
                   : 'opacity-100'
               }`}
               style={{
                 backgroundColor: 'var(--bg-canvas)',
-                borderColor: 'var(--border-subtle)',
-                paddingBottom:
-                  order.status === 'ready_for_pickup'
-                    ? 'calc(6.5rem + var(--safe-bottom))'
-                    : 'calc(1.75rem + var(--safe-bottom))'
+                borderColor: 'var(--border-subtle)'
               }}
             >
-              {/* Top sheet grabber bar */}
+              {/* Fixed top sheet grabber bar */}
               <div
                 onPointerDown={handleHandlePointerDown}
-                className="mx-auto mb-3.5 flex w-16 touch-none justify-center py-1 cursor-grab active:cursor-grabbing"
+                className="shrink-0 touch-none pt-2.5 pb-1.5 cursor-grab active:cursor-grabbing"
                 aria-hidden="true"
               >
-                <span
-                  className="h-1 w-10 rounded-full"
-                  style={{ backgroundColor: 'var(--border-subtle)' }}
-                />
+                <div className="mx-auto flex w-16 justify-center py-1">
+                  <span
+                    className="h-1 w-10 rounded-full"
+                    style={{ backgroundColor: 'var(--border-subtle)' }}
+                  />
+                </div>
               </div>
 
-              {orderDetailsContentNode}
+              <div
+                ref={sheetScrollRef}
+                className="flex-1 overflow-y-auto overscroll-contain px-4 pt-1"
+                style={{
+                  paddingBottom:
+                    order.status === 'ready_for_pickup'
+                      ? 'calc(6.5rem + var(--safe-bottom))'
+                      : 'calc(1.75rem + var(--safe-bottom))'
+                }}
+              >
+                {orderDetailsContentNode}
+              </div>
             </div>
           </div>
 

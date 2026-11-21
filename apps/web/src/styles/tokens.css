@@ -25,10 +25,15 @@
   --tg-safe-bottom: 0px;
   --tg-safe-left: 0px;
   --tg-safe-right: 0px;
+  --tg-content-safe-top: 0px;
+  --tg-content-safe-bottom: 0px;
   --safe-top: max(env(safe-area-inset-top, 0px), var(--tg-safe-top, 0px));
   --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-safe-bottom, 0px));
   --safe-left: max(env(safe-area-inset-left, 0px), var(--tg-safe-left, 0px));
   --safe-right: max(env(safe-area-inset-right, 0px), var(--tg-safe-right, 0px));
+  --header-height: calc(3.5rem + var(--safe-top));
+  --viewport-content-height: calc(100dvh - var(--header-height));
+  --mobile-dock-clearance: calc(5.75rem + var(--safe-bottom));
 
   --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif;
   --font-serif: 'Fraunces', Georgia, serif;

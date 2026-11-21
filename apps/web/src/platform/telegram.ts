@@ -4,11 +4,19 @@ import type { AppearanceScheme, PlatformAdapter, SafeAreaInsets } from './types.
 function readInsets(tg: TelegramWebAppSdk | undefined): SafeAreaInsets {
   const sys = tg?.safeAreaInset;
   const content = tg?.contentSafeAreaInset;
+  const sysTop = sys?.top ?? 0;
+  const sysBottom = sys?.bottom ?? 0;
+  const contentTop = content?.top ?? 0;
+  const contentBottom = content?.bottom ?? 0;
   return {
-    top: (sys?.top ?? 0) + (content?.top ?? 0),
-    bottom: (sys?.bottom ?? 0) + (content?.bottom ?? 0),
+    top: sysTop + contentTop,
+    bottom: sysBottom + contentBottom,
     left: (sys?.left ?? 0) + (content?.left ?? 0),
-    right: (sys?.right ?? 0) + (content?.right ?? 0)
+    right: (sys?.right ?? 0) + (content?.right ?? 0),
+    contentTop,
+    contentBottom,
+    sysTop,
+    sysBottom
   };
 }
 
@@ -24,6 +32,7 @@ export function createTelegramAdapter(): PlatformAdapter {
       try {
         tg?.ready?.();
         tg?.expand?.();
+        tg?.disableVerticalSwipes?.();
       } catch {
         // Ignore if client bridge method is unavailable.
       }
@@ -47,6 +56,7 @@ export function createTelegramAdapter(): PlatformAdapter {
       try {
         tg?.setHeaderColor?.(backgroundHex);
         tg?.setBackgroundColor?.(backgroundHex);
+        tg?.setBottomBarColor?.(backgroundHex);
       } catch {
         // Older Telegram clients may reject custom hex chrome colors.
       }
@@ -63,10 +73,12 @@ export function createTelegramAdapter(): PlatformAdapter {
       tg?.onEvent?.('safeAreaChanged', handler);
       tg?.onEvent?.('contentSafeAreaChanged', handler);
       tg?.onEvent?.('viewportChanged', handler);
+      tg?.onEvent?.('fullscreenChanged', handler);
       return () => {
         tg?.offEvent?.('safeAreaChanged', handler);
         tg?.offEvent?.('contentSafeAreaChanged', handler);
         tg?.offEvent?.('viewportChanged', handler);
+        tg?.offEvent?.('fullscreenChanged', handler);
       };
     },
 

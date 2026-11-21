@@ -10,6 +10,7 @@ import type {
   CustomerDto,
   MenuResponseDto,
   OptionGroupDto,
+  OptionSelectionType,
   OptionValueDto,
   OrderDto,
   OrderStatus,
@@ -98,7 +99,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export interface StaffMenuResponse {
   categories: CategoryDto[];
-  products: ProductSummaryDto[];
+  products: Array<ProductSummaryDto & { optionGroups?: OptionGroupDto[] }>;
   optionGroups: Array<Omit<OptionGroupDto, 'defaultOptionValueId'>>;
 }
 
@@ -371,6 +372,92 @@ export const api = {
       }),
     archiveProduct: (productId: string) =>
       request<{ ok: boolean }>(`/api/staff/products/${productId}`, {
+        method: 'DELETE'
+      }),
+    createCategory: (payload: { name: string; slug?: string; sortOrder?: number }) =>
+      request<{ category: CategoryDto }>('/api/staff/categories', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updateCategory: (
+      categoryId: string,
+      payload: Partial<{ name: string; slug: string; sortOrder: number }>
+    ) =>
+      request<{ category: CategoryDto }>(`/api/staff/categories/${categoryId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    deleteCategory: (categoryId: string) =>
+      request<{ ok: boolean }>(`/api/staff/categories/${categoryId}`, {
+        method: 'DELETE'
+      }),
+    createOptionGroup: (payload: {
+      name: string;
+      code?: string;
+      selectionType: OptionSelectionType;
+      isRequired?: boolean;
+      onlyWhenIced?: boolean;
+      sortOrder?: number;
+    }) =>
+      request<{ optionGroup: Omit<OptionGroupDto, 'defaultOptionValueId'> }>(
+        '/api/staff/option-groups',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        }
+      ),
+    updateOptionGroup: (
+      groupId: string,
+      payload: Partial<{
+        name: string;
+        selectionType: OptionSelectionType;
+        isRequired: boolean;
+        onlyWhenIced: boolean;
+        sortOrder: number;
+      }>
+    ) =>
+      request<{ optionGroup: Omit<OptionGroupDto, 'defaultOptionValueId'> }>(
+        `/api/staff/option-groups/${groupId}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload)
+        }
+      ),
+    deleteOptionGroup: (groupId: string) =>
+      request<{ ok: boolean }>(`/api/staff/option-groups/${groupId}`, {
+        method: 'DELETE'
+      }),
+    createOptionValue: (
+      groupId: string,
+      payload: {
+        label: string;
+        code?: string;
+        priceDeltaCents: number;
+        onlyWhenIced?: boolean;
+        isAvailable?: boolean;
+        sortOrder?: number;
+      }
+    ) =>
+      request<{ optionValue: OptionValueDto }>(`/api/staff/option-groups/${groupId}/values`, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updateOptionValue: (
+      optionValueId: string,
+      payload: Partial<{
+        label: string;
+        priceDeltaCents: number;
+        onlyWhenIced: boolean;
+        isAvailable: boolean;
+        sortOrder: number;
+      }>
+    ) =>
+      request<{ optionValue: OptionValueDto }>(`/api/staff/option-values/${optionValueId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    deleteOptionValue: (optionValueId: string) =>
+      request<{ ok: boolean }>(`/api/staff/option-values/${optionValueId}`, {
         method: 'DELETE'
       })
   },

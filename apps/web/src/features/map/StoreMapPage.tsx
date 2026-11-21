@@ -117,8 +117,17 @@ export function StoreMapPage() {
       mapInstanceRef.current = map;
       const resizeTimer = window.setTimeout(() => map?.resize(), 150);
 
+      let resizeObserver: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(() => {
+          map?.resize();
+        });
+        resizeObserver.observe(el);
+      }
+
       return () => {
         window.clearTimeout(resizeTimer);
+        resizeObserver?.disconnect();
         for (const marker of branchMarkersRef.current.values()) {
           marker.remove();
         }
@@ -349,7 +358,10 @@ export function StoreMapPage() {
     : `https://www.google.com/maps/search/?api=1&query=${activeCoords.lat},${activeCoords.lng}`;
 
   return (
-    <div className="relative h-[calc(100dvh-3.5rem)] w-full overflow-hidden">
+    <div
+      className="relative h-[calc(100dvh-3.5rem-var(--safe-top))] w-full overflow-hidden"
+      style={{ height: 'var(--viewport-content-height, calc(100dvh - 3.5rem - var(--safe-top)))' }}
+    >
       {/* Full-Screen Interactive OpenFreeMap (MapLibre GL JS) */}
       <div
         ref={mapContainerRef}
@@ -417,7 +429,7 @@ export function StoreMapPage() {
         {/* Nearest-to-Farthest Dropdown List when search bar is tapped */}
         {searchOpen && locations.length > 0 ? (
           <div
-            className="animate-section-reveal chrome-bar-bottom pointer-events-auto max-h-[52dvh] overflow-y-auto rounded-3xl border p-2.5 shadow-xl"
+            className="animate-section-reveal chrome-bar-bottom pointer-events-auto max-h-[min(44dvh,320px)] overflow-y-auto rounded-3xl border p-2.5 shadow-xl"
             style={{ borderColor: 'var(--border-subtle)' }}
             role="region"
             aria-label="Phnom Penh pickup locations sorted nearest to farthest"
@@ -596,7 +608,7 @@ export function StoreMapPage() {
       </div>
 
       {/* Floating Store Detail Sheet */}
-      <div className="pointer-events-none absolute inset-x-3 bottom-[calc(5.25rem+var(--safe-bottom))] z-10 md:bottom-6 md:left-5 md:right-auto md:w-[400px]">
+      <div className="pointer-events-none absolute inset-x-3 bottom-[calc(5.75rem+var(--safe-bottom))] z-10 md:bottom-6 md:left-5 md:right-auto md:w-[400px]">
         <div
           className="animate-section-reveal pointer-events-auto space-y-3.5 rounded-3xl p-4 shadow-2xl backdrop-blur-xl sm:p-5"
           style={{

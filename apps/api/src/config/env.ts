@@ -64,7 +64,10 @@ const envSchema = z.object({
       .email()
       .default('barista@coffee.local')
       .transform((v) => v.toLowerCase()),
-  SEED_STAFF_PASSWORD: z.string().min(8).default('change-me-barista-123')
+  SEED_STAFF_PASSWORD: z.string().min(8).default('change-me-barista-123'),
+  SUPABASE_URL: z.string().trim().url().optional(),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().trim().min(1).optional(),
+  SUPABASE_STORAGE_BUCKET: z.string().trim().min(1).default('drink-images')
 });
 
 const DEV_ONLY_AUTH_SECRET = 'dev-only-better-auth-secret-change-in-production-32chars';
@@ -126,6 +129,9 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
     SEED_ADMIN_EMAIL: parsed.SEED_ADMIN_EMAIL,
     SEED_ADMIN_PASSWORD: parsed.SEED_ADMIN_PASSWORD,
     SEED_STAFF_EMAIL: parsed.SEED_STAFF_EMAIL,
-    SEED_STAFF_PASSWORD: parsed.SEED_STAFF_PASSWORD
+    SEED_STAFF_PASSWORD: parsed.SEED_STAFF_PASSWORD,
+    SUPABASE_URL: parsed.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: parsed.SUPABASE_SERVICE_ROLE_KEY,
+    SUPABASE_STORAGE_BUCKET: parsed.SUPABASE_STORAGE_BUCKET
   };
 }

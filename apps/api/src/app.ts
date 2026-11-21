@@ -38,6 +38,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const { env, db } = options;
 
   const fastify = Fastify({
+    bodyLimit: 4 * 1024 * 1024,
     logger:
       options.logger === false
         ? false

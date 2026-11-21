@@ -45,9 +45,19 @@ export function PlatformProvider({
     setColorScheme(adapter.getColorScheme());
     setSafeArea(adapter.getSafeAreaInsets());
 
+    const raf =
+      typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(() => {
+            setSafeArea(adapter.getSafeAreaInsets());
+          })
+        : null;
+
     const unsubColor = adapter.subscribeColorScheme(setColorScheme);
     const unsubSafe = adapter.subscribeSafeArea(setSafeArea);
     return () => {
+      if (raf !== null) {
+        window.cancelAnimationFrame(raf);
+      }
       unsubColor();
       unsubSafe();
     };
@@ -55,7 +65,7 @@ export function PlatformProvider({
 
   useEffect(() => {
     document.documentElement.dataset.theme = colorScheme;
-    adapter.syncChromeColors(colorScheme === 'dark' ? '#141210' : '#F7F5F0');
+    adapter.syncChromeColors(colorScheme === 'dark' ? '#151C18' : '#F9FAF8');
   }, [adapter, colorScheme]);
 
   useEffect(() => {
@@ -64,6 +74,8 @@ export function PlatformProvider({
     root.setProperty('--tg-safe-bottom', `${safeArea.bottom}px`);
     root.setProperty('--tg-safe-left', `${safeArea.left}px`);
     root.setProperty('--tg-safe-right', `${safeArea.right}px`);
+    root.setProperty('--tg-content-safe-top', `${safeArea.contentTop ?? 0}px`);
+    root.setProperty('--tg-content-safe-bottom', `${safeArea.contentBottom ?? 0}px`);
   }, [safeArea]);
 
   const value = useMemo<PlatformContextValue>(

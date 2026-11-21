@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   ADMIN_CUSTOMER_PLATFORM_FILTERS,
+  OPTION_SELECTION_TYPES,
   ORDER_STATUSES,
   STAFF_ROLES,
   TEMPERATURE_MODES
@@ -150,6 +151,20 @@ const productOptionBindingSchema = z.object({
   sortOrder: z.number().int().min(0).max(1000).default(0)
 });
 
+export const productImagePathSchema = z
+  .string()
+  .trim()
+  .max(1_500_000, 'Image data exceeds maximum allowed size.')
+  .refine(
+    (v) =>
+      v.length === 0 ||
+      v.startsWith('/') ||
+      v.startsWith('https://') ||
+      v.startsWith('http://') ||
+      /^data:image\/(webp|png|jpeg|jpg|avif|gif);base64,[A-Za-z0-9+/=]+$/i.test(v),
+    'Provide a valid image file or URL.'
+  );
+
 export const createProductSchema = z.object({
   categoryId: z.string().uuid(),
   slug: z
@@ -160,7 +175,7 @@ export const createProductSchema = z.object({
     .regex(/^[a-z0-9-]+$/, 'Slug must contain lowercase letters, numbers, and hyphens only.'),
   name: z.string().trim().min(1).max(100),
   description: z.string().trim().min(1).max(500),
-  imagePath: z.string().trim().max(300).nullable().optional(),
+  imagePath: productImagePathSchema.nullable().optional(),
   basePriceCents: z.number().int().min(0).max(100000),
   temperatureMode: z.enum(TEMPERATURE_MODES),
   isAvailable: z.boolean().optional().default(true),
@@ -179,7 +194,7 @@ export const updateProductSchema = z.object({
     .optional(),
   name: z.string().trim().min(1).max(100).optional(),
   description: z.string().trim().min(1).max(500).optional(),
-  imagePath: z.string().trim().max(300).nullable().optional(),
+  imagePath: productImagePathSchema.nullable().optional(),
   basePriceCents: z.number().int().min(0).max(100000).optional(),
   temperatureMode: z.enum(TEMPERATURE_MODES).optional(),
   isAvailable: z.boolean().optional(),
@@ -187,6 +202,88 @@ export const updateProductSchema = z.object({
   sortOrder: z.number().int().min(0).max(1000).optional(),
   optionGroupBindings: z.array(productOptionBindingSchema).max(20).optional()
 });
+
+export const createCategorySchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  slug: z
+    .string()
+    .trim()
+    .min(2)
+    .max(80)
+    .regex(/^[a-z0-9-]+$/, 'Slug must contain lowercase letters, numbers, and hyphens only.')
+    .optional(),
+  sortOrder: z.number().int().min(0).max(1000).optional()
+});
+
+export const updateCategorySchema = z
+  .object({
+    name: z.string().trim().min(1).max(80).optional(),
+    slug: z
+      .string()
+      .trim()
+      .min(2)
+      .max(80)
+      .regex(/^[a-z0-9-]+$/)
+      .optional(),
+    sortOrder: z.number().int().min(0).max(1000).optional()
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one category field must be provided.'
+  });
+
+export const createOptionGroupSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  code: z
+    .string()
+    .trim()
+    .min(1)
+    .max(60)
+    .regex(/^[a-z0-9_]+$/, 'Code must contain lowercase letters, numbers, and underscores only.')
+    .optional(),
+  selectionType: z.enum(OPTION_SELECTION_TYPES).default('single'),
+  isRequired: z.boolean().default(true),
+  onlyWhenIced: z.boolean().default(false),
+  sortOrder: z.number().int().min(0).max(1000).optional()
+});
+
+export const updateOptionGroupSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80).optional(),
+    selectionType: z.enum(OPTION_SELECTION_TYPES).optional(),
+    isRequired: z.boolean().optional(),
+    onlyWhenIced: z.boolean().optional(),
+    sortOrder: z.number().int().min(0).max(1000).optional()
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one option group field must be provided.'
+  });
+
+export const createOptionValueSchema = z.object({
+  label: z.string().trim().min(1).max(80),
+  code: z
+    .string()
+    .trim()
+    .min(1)
+    .max(60)
+    .regex(/^[a-z0-9_]+$/)
+    .optional(),
+  priceDeltaCents: z.number().int().min(0).max(50000).default(0),
+  onlyWhenIced: z.boolean().default(false),
+  isAvailable: z.boolean().default(true),
+  sortOrder: z.number().int().min(0).max(1000).optional()
+});
+
+export const updateOptionValueSchema = z
+  .object({
+    label: z.string().trim().min(1).max(80).optional(),
+    priceDeltaCents: z.number().int().min(0).max(50000).optional(),
+    onlyWhenIced: z.boolean().optional(),
+    isAvailable: z.boolean().optional(),
+    sortOrder: z.number().int().min(0).max(1000).optional()
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one option value field must be provided.'
+  });
 
 export const createStaffUserSchema = z.object({
   email: z.string().trim().email().max(255).transform((v) => v.toLowerCase()),

@@ -162,12 +162,18 @@ export function CustomerShell() {
       <main
         className={
           isFullBleedRoute
-            ? 'relative w-full flex-1'
-            : 'mx-auto w-full max-w-6xl flex-1 px-4 pb-32 pt-5 sm:px-6 md:pb-14'
+            ? 'relative w-full flex-1 overflow-hidden'
+            : 'mx-auto w-full max-w-6xl flex-1 px-4 pb-[calc(7.5rem+var(--safe-bottom))] pt-5 sm:px-6 md:pb-14'
         }
       >
         {authError ? (
-          <div className={isFullBleedRoute ? 'p-4' : 'mb-5'}>
+          <div
+            className={
+              isFullBleedRoute
+                ? 'pointer-events-none absolute inset-x-4 top-3 z-30 [&>*]:pointer-events-auto'
+                : 'mb-5'
+            }
+          >
             <ErrorBanner
               title="Telegram verification failed"
               message={authError}

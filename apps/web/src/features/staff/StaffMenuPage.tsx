@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pencil, Plus, Search, X } from 'lucide-react';
+import { Pencil, Plus, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   formatUsdCents,
   TEMPERATURE_MODES,
-  type ProductSummaryDto,
+  type CategoryDto,
+  type OptionGroupDto,
   type TemperatureMode
 } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
@@ -14,8 +15,95 @@ import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { SelectField } from '../../design-system/SelectField.js';
 import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
-import { api, ApiClientError } from '../../lib/apiClient.js';
+import { api, ApiClientError, type StaffMenuResponse } from '../../lib/apiClient.js';
+import { ImageUploadField } from './ImageUploadField.js';
+import {
+  getRealWorldDefaultValueId,
+  isGroupLockedByTemp,
+  OptionCatalogEditor,
+  type GroupBindingDraft,
+  type StaffOptionGroup
+} from './OptionCatalogEditor.js';
 import { useStaffAuth } from './StaffAuthContext.js';
+
+type StaffMenuProduct = StaffMenuResponse['products'][number];
+
+interface RecipePreset {
+  id: string;
+  label: string;
+  hint: string;
+  temperatureMode: TemperatureMode;
+  enabledGroupCodes: string[];
+  defaultValueCodes: Partial<Record<string, string>>;
+}
+
+const PRICE_PRESETS = ['3.00', '3.50', '4.50', '4.75', '5.25', '5.50'] as const;
+
+const RECIPE_PRESETS: RecipePreset[] = [
+  {
+    id: 'espresso-shot',
+    label: 'Espresso Shot',
+    hint: 'Hot only · 0% · Add-ons',
+    temperatureMode: 'hot_only',
+    enabledGroupCodes: ['sweetness', 'addon'],
+    defaultValueCodes: { sweetness: '0' }
+  },
+  {
+    id: 'black-americano',
+    label: 'Black / Americano',
+    hint: 'Hot & Iced · No Milk default',
+    temperatureMode: 'hot_and_iced',
+    enabledGroupCodes: ['temperature', 'size', 'milk', 'sweetness', 'ice_level', 'addon'],
+    defaultValueCodes: {
+      temperature: 'hot',
+      size: 'regular',
+      milk: 'no_milk',
+      sweetness: '0',
+      ice_level: 'regular'
+    }
+  },
+  {
+    id: 'classic-milk',
+    label: 'Classic Milk Coffee',
+    hint: 'Hot & Iced · Whole Milk · 50%',
+    temperatureMode: 'hot_and_iced',
+    enabledGroupCodes: ['temperature', 'size', 'milk', 'sweetness', 'ice_level', 'addon'],
+    defaultValueCodes: {
+      temperature: 'hot',
+      size: 'regular',
+      milk: 'whole',
+      sweetness: '50',
+      ice_level: 'regular'
+    }
+  },
+  {
+    id: 'sweet-signature',
+    label: 'Sweet Signature',
+    hint: 'Iced default · Whole Milk · 100%',
+    temperatureMode: 'hot_and_iced',
+    enabledGroupCodes: ['temperature', 'size', 'milk', 'sweetness', 'ice_level', 'addon'],
+    defaultValueCodes: {
+      temperature: 'iced',
+      size: 'regular',
+      milk: 'whole',
+      sweetness: '100',
+      ice_level: 'regular'
+    }
+  },
+  {
+    id: 'cold-craft',
+    label: 'Cold Craft',
+    hint: 'Iced only · Oat Milk · 75%',
+    temperatureMode: 'iced_only',
+    enabledGroupCodes: ['size', 'milk', 'sweetness', 'ice_level', 'addon'],
+    defaultValueCodes: {
+      size: 'regular',
+      milk: 'oat',
+      sweetness: '75',
+      ice_level: 'regular'
+    }
+  }
+];
 
 function formatTemperatureLabel(mode: TemperatureMode): string {
   switch (mode) {
@@ -26,6 +114,107 @@ function formatTemperatureLabel(mode: TemperatureMode): string {
     case 'hot_and_iced':
       return 'Hot · Iced';
   }
+}
+
+function buildPresetDrafts(
+  optionGroups: StaffOptionGroup[],
+  preset: RecipePreset
+): Record<string, GroupBindingDraft> {
+  const enabledSet = new Set(preset.enabledGroupCodes);
+  const drafts: Record<string, GroupBindingDraft> = {};
+  for (const grp of optionGroups) {
+    const lockedOff = isGroupLockedByTemp(grp.code, preset.temperatureMode);
+    drafts[grp.id] = {
+      enabled: !lockedOff && enabledSet.has(grp.code),
+      isRequired: grp.isRequired,
+      defaultOptionValueId: getRealWorldDefaultValueId(grp, preset.defaultValueCodes[grp.code])
+    };
+  }
+  return drafts;
+}
+
+function buildProductDrafts(
+  optionGroups: StaffOptionGroup[],
+  product: StaffMenuProduct
+): Record<string, GroupBindingDraft> {
+  const boundById = new Map<string, OptionGroupDto>(
+    (product.optionGroups ?? []).map((g) => [g.id, g])
+  );
+  const hasExplicitBindings = Array.isArray(product.optionGroups);
+  const drafts: Record<string, GroupBindingDraft> = {};
+
+  for (const grp of optionGroups) {
+    const lockedOff = isGroupLockedByTemp(grp.code, product.temperatureMode);
+    const bound = boundById.get(grp.id);
+    if (hasExplicitBindings) {
+      drafts[grp.id] = {
+        enabled: !lockedOff && Boolean(bound),
+        isRequired: bound ? bound.isRequired : grp.isRequired,
+        defaultOptionValueId:
+          bound && grp.selectionType === 'single'
+            ? (bound.defaultOptionValueId ?? getRealWorldDefaultValueId(grp))
+            : getRealWorldDefaultValueId(grp)
+      };
+    } else {
+      drafts[grp.id] = {
+        enabled: !lockedOff,
+        isRequired: grp.isRequired,
+        defaultOptionValueId: getRealWorldDefaultValueId(grp)
+      };
+    }
+  }
+  return drafts;
+}
+
+function syncDraftsForTempMode(
+  prev: Record<string, GroupBindingDraft>,
+  optionGroups: StaffOptionGroup[],
+  nextMode: TemperatureMode
+): Record<string, GroupBindingDraft> {
+  const next: Record<string, GroupBindingDraft> = { ...prev };
+  for (const grp of optionGroups) {
+    const current = next[grp.id] ?? {
+      enabled: false,
+      isRequired: grp.isRequired,
+      defaultOptionValueId: getRealWorldDefaultValueId(grp)
+    };
+    if (nextMode === 'hot_only') {
+      if (grp.code === 'temperature' || grp.code === 'ice_level') {
+        next[grp.id] = { ...current, enabled: false };
+      }
+    } else if (nextMode === 'iced_only') {
+      if (grp.code === 'temperature') {
+        next[grp.id] = { ...current, enabled: false };
+      } else if (grp.code === 'ice_level') {
+        next[grp.id] = {
+          ...current,
+          enabled: true,
+          isRequired: true,
+          defaultOptionValueId:
+            current.defaultOptionValueId ?? getRealWorldDefaultValueId(grp, 'regular')
+        };
+      }
+    } else {
+      if (grp.code === 'temperature') {
+        next[grp.id] = {
+          ...current,
+          enabled: true,
+          isRequired: true,
+          defaultOptionValueId:
+            current.defaultOptionValueId ?? getRealWorldDefaultValueId(grp, 'hot')
+        };
+      } else if (grp.code === 'ice_level') {
+        next[grp.id] = {
+          ...current,
+          enabled: true,
+          isRequired: true,
+          defaultOptionValueId:
+            current.defaultOptionValueId ?? getRealWorldDefaultValueId(grp, 'regular')
+        };
+      }
+    }
+  }
+  return next;
 }
 
 export function StaffMenuPage() {
@@ -41,16 +230,27 @@ export function StaffMenuPage() {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
-  const [editing, setEditing] = useState<ProductSummaryDto | null>(null);
-  const [archiveTarget, setArchiveTarget] = useState<ProductSummaryDto | null>(null);
+  const [optionsModalOpen, setOptionsModalOpen] = useState(false);
+  const [optionsModalTab, setOptionsModalTab] = useState<'groups' | 'categories'>('groups');
+  const [activeSheetTab, setActiveSheetTab] = useState<'details' | 'options'>('details');
+  const [slugEditorOpen, setSlugEditorOpen] = useState(false);
+  const [newCategoryOpen, setNewCategoryOpen] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+  const [editCategoryName, setEditCategoryName] = useState('');
+
+  const [editing, setEditing] = useState<StaffMenuProduct | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<StaffMenuProduct | null>(null);
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [description, setDescription] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [priceDollars, setPriceDollars] = useState('4.50');
   const [temperatureMode, setTemperatureMode] = useState<TemperatureMode>('hot_and_iced');
+  const [isAvailable, setIsAvailable] = useState(true);
   const [imagePath, setImagePath] = useState('');
-  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [groupConfigs, setGroupConfigs] = useState<Record<string, GroupBindingDraft>>({});
+  const [activePresetId, setActivePresetId] = useState<string | null>('classic-milk');
   const [formError, setFormError] = useState<string | null>(null);
 
   const data = staffMenuQuery.data;
@@ -80,6 +280,112 @@ export function StaffMenuPage() {
     return { total: list.length, available, soldOut, avgPriceCents };
   }, [data?.products]);
 
+  const enabledGroupsCount = useMemo(() => {
+    if (!data) return 0;
+    return data.optionGroups.filter(
+      (g) => groupConfigs[g.id]?.enabled && !isGroupLockedByTemp(g.code, temperatureMode)
+    ).length;
+  }, [data, groupConfigs, temperatureMode]);
+
+  const livePreviewSummary = useMemo(() => {
+    if (!data) return '';
+    const parts: string[] = [];
+    if (temperatureMode === 'hot_only') parts.push('Hot');
+    if (temperatureMode === 'iced_only') parts.push('Iced');
+
+    let tempDefaultCode = temperatureMode === 'iced_only' ? 'iced' : 'hot';
+    const tempGrp = data.optionGroups.find((g) => g.code === 'temperature');
+    if (temperatureMode === 'hot_and_iced' && tempGrp && groupConfigs[tempGrp.id]?.enabled) {
+      const val = tempGrp.values.find((v) => v.id === groupConfigs[tempGrp.id]?.defaultOptionValueId);
+      if (val) tempDefaultCode = val.code;
+    }
+
+    let icedNote: string | null = null;
+    for (const grp of data.optionGroups) {
+      const cfg = groupConfigs[grp.id];
+      if (!cfg?.enabled || isGroupLockedByTemp(grp.code, temperatureMode)) continue;
+      if (grp.selectionType === 'single') {
+        const val = grp.values.find((v) => v.id === cfg.defaultOptionValueId) ?? grp.values[0];
+        if (!val) continue;
+        if (
+          grp.code === 'ice_level' &&
+          temperatureMode === 'hot_and_iced' &&
+          tempDefaultCode !== 'iced'
+        ) {
+          icedNote = `when Iced: ${val.label}`;
+          continue;
+        }
+        parts.push(val.label);
+      }
+    }
+    if (icedNote) parts.push(`(${icedNote})`);
+    return parts.join(' · ');
+  }, [data, groupConfigs, temperatureMode]);
+
+  const previewCents = useMemo(() => {
+    const parsed = Math.round(Number(priceDollars) * 100);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  }, [priceDollars]);
+
+  const createCategoryMutation = useMutation({
+    mutationFn: () => api.staffMenu.createCategory({ name: newCategoryName.trim() }),
+    onSuccess: (res) => {
+      qc.setQueryData<StaffMenuResponse>(['staff-menu'], (prev) =>
+        prev ? { ...prev, categories: [...prev.categories, res.category] } : prev
+      );
+      void qc.invalidateQueries({ queryKey: ['menu'] });
+      setCategoryId(res.category.id);
+      setNewCategoryName('');
+      setNewCategoryOpen(false);
+      showToast(`Created category "${res.category.name}"`);
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to create category.', 'error');
+    }
+  });
+
+  const updateCategoryMutation = useMutation({
+    mutationFn: (cat: CategoryDto) =>
+      api.staffMenu.updateCategory(cat.id, { name: editCategoryName.trim() }),
+    onSuccess: (res) => {
+      qc.setQueryData<StaffMenuResponse>(['staff-menu'], (prev) =>
+        prev
+          ? {
+              ...prev,
+              categories: prev.categories.map((c) =>
+                c.id === res.category.id ? res.category : c
+              )
+            }
+          : prev
+      );
+      void qc.invalidateQueries({ queryKey: ['menu'] });
+      setEditingCategoryId(null);
+      showToast(`Renamed category to "${res.category.name}"`);
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to rename category.', 'error');
+    }
+  });
+
+  const deleteCategoryMutation = useMutation({
+    mutationFn: (catId: string) => api.staffMenu.deleteCategory(catId),
+    onSuccess: (_res, catId) => {
+      qc.setQueryData<StaffMenuResponse>(['staff-menu'], (prev) => {
+        if (!prev) return prev;
+        const remaining = prev.categories.filter((c) => c.id !== catId);
+        if (categoryId === catId && remaining[0]) {
+          setCategoryId(remaining[0].id);
+        }
+        return { ...prev, categories: remaining };
+      });
+      void qc.invalidateQueries({ queryKey: ['menu'] });
+      showToast('Category deleted');
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to delete category.', 'error');
+    }
+  });
+
   const saveMutation = useMutation({
     mutationFn: async () => {
       const basePriceCents = Math.round(Number(priceDollars) * 100);
@@ -87,37 +393,49 @@ export function StaffMenuPage() {
         throw new Error('Enter a valid non-negative USD price.');
       }
 
+      const trimmedImg = imagePath.trim();
+      const sanitizedImagePath = trimmedImg === '' ? null : trimmedImg;
+
+      const optionGroupBindings =
+        data?.optionGroups
+          .filter((g) => groupConfigs[g.id]?.enabled && !isGroupLockedByTemp(g.code, temperatureMode))
+          .map((g, idx) => {
+            const cfg = groupConfigs[g.id]!;
+            return {
+              optionGroupId: g.id,
+              isRequired: g.selectionType === 'multi' ? false : cfg.isRequired,
+              defaultOptionValueId:
+                g.selectionType === 'single'
+                  ? (cfg.defaultOptionValueId ?? getRealWorldDefaultValueId(g))
+                  : null,
+              sortOrder: idx + 1
+            };
+          }) ?? [];
+
       if (editing) {
         return api.staffMenu.updateProduct(editing.id, {
           categoryId,
           slug: slug.trim(),
           name: name.trim(),
           description: description.trim(),
-          imagePath: imagePath.trim() || null,
+          imagePath: sanitizedImagePath,
           basePriceCents,
-          temperatureMode
+          temperatureMode,
+          isAvailable,
+          optionGroupBindings
         });
       }
-
-      const bindings =
-        data?.optionGroups
-          .filter((g) => selectedGroupIds.includes(g.id))
-          .map((g, idx) => ({
-            optionGroupId: g.id,
-            isRequired: g.isRequired,
-            defaultOptionValueId: g.values[0]?.id ?? null,
-            sortOrder: idx + 1
-          })) ?? [];
 
       return api.staffMenu.createProduct({
         categoryId,
         slug: slug.trim(),
         name: name.trim(),
         description: description.trim(),
-        imagePath: imagePath.trim() || null,
+        imagePath: sanitizedImagePath,
         basePriceCents,
         temperatureMode,
-        optionGroupBindings: bindings
+        isAvailable,
+        optionGroupBindings
       });
     },
     onSuccess: () => {
@@ -158,20 +476,27 @@ export function StaffMenuPage() {
 
   function openCreateModal() {
     if (!data) return;
+    const defaultPreset = RECIPE_PRESETS.find((p) => p.id === 'classic-milk') ?? RECIPE_PRESETS[0]!;
     setEditing(null);
     setName('');
     setSlug('');
     setDescription('');
     setCategoryId(data.categories[0]?.id ?? '');
     setPriceDollars('4.50');
-    setTemperatureMode('hot_and_iced');
-    setImagePath('/assets/drinks/');
-    setSelectedGroupIds(data.optionGroups.map((g) => g.id));
+    setTemperatureMode(defaultPreset.temperatureMode);
+    setIsAvailable(true);
+    setImagePath('');
+    setGroupConfigs(buildPresetDrafts(data.optionGroups, defaultPreset));
+    setActivePresetId(defaultPreset.id);
+    setActiveSheetTab('details');
+    setSlugEditorOpen(false);
+    setNewCategoryOpen(false);
     setFormError(null);
     setModalOpen(true);
   }
 
-  function openEditModal(product: ProductSummaryDto) {
+  function openEditModal(product: StaffMenuProduct) {
+    if (!data) return;
     setEditing(product);
     setName(product.name);
     setSlug(product.slug);
@@ -179,9 +504,30 @@ export function StaffMenuPage() {
     setCategoryId(product.categoryId);
     setPriceDollars((product.basePriceCents / 100).toFixed(2));
     setTemperatureMode(product.temperatureMode);
+    setIsAvailable(product.isAvailable);
     setImagePath(product.imagePath ?? '');
+    setGroupConfigs(buildProductDrafts(data.optionGroups, product));
+    setActivePresetId(null);
+    setActiveSheetTab('details');
+    setSlugEditorOpen(false);
+    setNewCategoryOpen(false);
     setFormError(null);
     setModalOpen(true);
+  }
+
+  function applyPreset(preset: RecipePreset) {
+    if (!data) return;
+    setTemperatureMode(preset.temperatureMode);
+    setGroupConfigs(buildPresetDrafts(data.optionGroups, preset));
+    setActivePresetId(preset.id);
+  }
+
+  function handleTemperatureModeChange(nextMode: TemperatureMode) {
+    setTemperatureMode(nextMode);
+    setActivePresetId(null);
+    if (data) {
+      setGroupConfigs((prev) => syncDraftsForTempMode(prev, data.optionGroups, nextMode));
+    }
   }
 
   return (
@@ -192,14 +538,28 @@ export function StaffMenuPage() {
             Menu & Pricing
           </h1>
           <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-            Manage prepared coffee beverages, USD prices, and drink artwork.
+            Manage coffee drinks, custom option groups, choices, pricing, and drink photos.
           </p>
         </div>
 
-        <Button className="rounded-full" onClick={openCreateModal} disabled={!data}>
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>Add Drink</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Button
+            variant="secondary"
+            className="rounded-full"
+            onClick={() => {
+              setOptionsModalTab('groups');
+              setOptionsModalOpen(true);
+            }}
+            disabled={!data}
+          >
+            <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+            <span>Customize Options</span>
+          </Button>
+          <Button className="rounded-full" onClick={openCreateModal} disabled={!data}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>Add Drink</span>
+          </Button>
+        </div>
       </div>
 
       {/* Summary Metrics Strip */}
@@ -288,7 +648,7 @@ export function StaffMenuPage() {
         />
       ) : null}
 
-      {/* Redesigned Clean Grouped Menu Table/List */}
+      {/* Menu Table/List */}
       {data ? (
         filteredProducts.length === 0 ? (
           <EmptyState
@@ -309,299 +669,763 @@ export function StaffMenuPage() {
             >
               <div className="col-span-5">Drink</div>
               <div className="col-span-2">Category</div>
-              <div className="col-span-2">Serving</div>
+              <div className="col-span-2">Serving & Recipe</div>
               <div className="col-span-1 text-right">Price</div>
               <div className="col-span-2 text-right">Action</div>
             </div>
 
-            {filteredProducts.map((product) => (
-              <div
-                key={product.id}
-                className="grid grid-cols-1 items-center gap-3 p-4 transition-colors hover:bg-black/[0.015] dark:hover:bg-white/[0.015] md:grid-cols-12 md:gap-4 md:px-5"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <div className="flex min-w-0 items-center gap-3.5 md:col-span-5">
-                  <DrinkImage
-                    src={product.imagePath}
-                    alt={product.name}
-                    className="h-14 w-14 shrink-0 rounded-xl"
-                  />
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-[0.9375rem] font-bold">{product.name}</span>
-                      {!product.isAvailable ? <SoldOutBadge /> : null}
-                      {product.isArchived ? (
+            {filteredProducts.map((product) => {
+              const boundGroups = product.optionGroups ?? [];
+              const milkGrp = boundGroups.find((g) => g.code === 'milk');
+              const defaultMilk = milkGrp?.values.find((v) => v.id === milkGrp.defaultOptionValueId);
+
+              return (
+                <div
+                  key={product.id}
+                  className="grid grid-cols-1 items-center gap-3 p-4 transition-colors hover:bg-black/[0.015] dark:hover:bg-white/[0.015] md:grid-cols-12 md:gap-4 md:px-5"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="flex min-w-0 items-center gap-3.5 md:col-span-5">
+                    <DrinkImage
+                      src={product.imagePath}
+                      alt={product.name}
+                      className="h-14 w-14 shrink-0 rounded-xl"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-[0.9375rem] font-bold">{product.name}</span>
+                        {!product.isAvailable ? <SoldOutBadge /> : null}
+                        {product.isArchived ? (
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[0.75rem] font-semibold"
+                            style={{ backgroundColor: 'var(--bg-subtle)' }}
+                          >
+                            Archived
+                          </span>
+                        ) : null}
+                      </div>
+                      <p
+                        className="mt-0.5 line-clamp-1 text-[0.8125rem]"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {product.description}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 md:col-span-2">
+                    <span
+                      className="rounded-full px-2.5 py-1 text-[0.75rem] font-semibold"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        color: 'var(--text-primary)'
+                      }}
+                    >
+                      {product.categoryName}
+                    </span>
+                  </div>
+
+                  <div
+                    className="space-y-1 text-[0.8125rem] md:col-span-2"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                      {formatTemperatureLabel(product.temperatureMode)}
+                    </div>
+                    {boundGroups.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1 text-[0.75rem]">
                         <span
-                          className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                          className="rounded-full px-2 py-0.5 font-medium"
                           style={{ backgroundColor: 'var(--bg-subtle)' }}
                         >
-                          Archived
+                          {boundGroups.length} options
                         </span>
-                      ) : null}
-                    </div>
-                    <p
-                      className="mt-0.5 line-clamp-1 text-[0.8125rem]"
-                      style={{ color: 'var(--text-secondary)' }}
+                        {defaultMilk ? (
+                          <span
+                            className="rounded-full px-2 py-0.5 font-medium"
+                            style={{
+                              backgroundColor: 'var(--accent-tint)',
+                              color: 'var(--accent-primary)'
+                            }}
+                          >
+                            {defaultMilk.label}
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="flex items-center justify-between md:col-span-3 md:justify-end md:gap-4">
+                    <span
+                      className="tabular-nums text-[1rem] font-extrabold"
+                      style={{ color: 'var(--price-accent)' }}
                     >
-                      {product.description}
-                    </p>
+                      {formatUsdCents(product.basePriceCents)}
+                    </span>
+
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="rounded-full"
+                      onClick={() => openEditModal(product)}
+                    >
+                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Edit</span>
+                    </Button>
                   </div>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2 md:col-span-2">
-                  <span
-                    className="rounded-full px-2.5 py-1 text-[0.75rem] font-semibold"
-                    style={{
-                      backgroundColor: 'var(--bg-subtle)',
-                      color: 'var(--text-primary)'
-                    }}
-                  >
-                    {product.categoryName}
-                  </span>
-                </div>
-
-                <div className="text-[0.8125rem] md:col-span-2" style={{ color: 'var(--text-secondary)' }}>
-                  {formatTemperatureLabel(product.temperatureMode)}
-                </div>
-
-                <div className="flex items-center justify-between md:col-span-3 md:justify-end md:gap-4">
-                  <span
-                    className="tabular-nums text-[1rem] font-extrabold"
-                    style={{ color: 'var(--price-accent)' }}
-                  >
-                    {formatUsdCents(product.basePriceCents)}
-                  </span>
-
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="rounded-full"
-                    onClick={() => openEditModal(product)}
-                  >
-                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Edit</span>
-                  </Button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )
       ) : null}
 
+      {/* Apple-HIG Redesigned Modular Add / Edit Drink Sheet */}
       <ModalDialog
         open={modalOpen}
         onOpenChange={setModalOpen}
-        title={editing ? `Edit ${editing.name}` : 'Add Prepared Coffee Drink'}
-        maxWidthClass="max-w-xl"
+        title={editing ? `Edit ${editing.name}` : 'New Prepared Drink'}
+        description="Customize drink details, upload a photo, and tailor option groups and prices."
+        maxWidthClass="max-w-2xl"
       >
         <form
           onSubmit={(e) => {
             e.preventDefault();
             saveMutation.mutate();
           }}
-          className="space-y-4"
+          className="space-y-5"
         >
           {formError ? <ErrorBanner message={formError} /> : null}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <label htmlFor="drink-name" className="block text-[0.8125rem] font-semibold">
-                Name
-              </label>
-              <input
-                id="drink-name"
-                type="text"
-                required
-                value={name}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setName(v);
-                  if (!editing) {
-                    setSlug(
-                      v
-                        .toLowerCase()
-                        .replace(/[^a-z0-9]+/g, '-')
-                        .replace(/(^-|-$)/g, '')
-                    );
-                  }
-                }}
-                className="h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
-                style={{
-                  backgroundColor: 'var(--bg-canvas)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="drink-slug" className="block text-[0.8125rem] font-semibold">
-                Slug
-              </label>
-              <input
-                id="drink-slug"
-                type="text"
-                required
-                pattern="[a-z0-9-]+"
-                value={slug}
-                onChange={(e) => setSlug(e.target.value)}
-                className="h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
-                style={{
-                  backgroundColor: 'var(--bg-canvas)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <label htmlFor="drink-desc" className="block text-[0.8125rem] font-semibold">
-              Description
-            </label>
-            <textarea
-              id="drink-desc"
-              rows={2}
-              required
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              className="w-full rounded-xl border p-3 text-[0.9375rem]"
+          {/* Top Segmented Control (Apple HIG progressive disclosure) */}
+          <div
+            role="tablist"
+            aria-label="Drink editor sections"
+            className="grid grid-cols-2 rounded-2xl p-1"
+            style={{ backgroundColor: 'var(--bg-subtle)' }}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSheetTab === 'details'}
+              onClick={() => setActiveSheetTab('details')}
+              className="min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-all cursor-pointer sm:min-h-[38px]"
               style={{
-                backgroundColor: 'var(--bg-canvas)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-primary)'
+                backgroundColor:
+                  activeSheetTab === 'details' ? 'var(--bg-surface)' : 'transparent',
+                boxShadow: activeSheetTab === 'details' ? 'var(--shadow-card)' : 'none',
+                color:
+                  activeSheetTab === 'details' ? 'var(--text-primary)' : 'var(--text-secondary)'
               }}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-            <div className="space-y-1 sm:col-span-5">
-              <label htmlFor="drink-cat" className="block text-[0.8125rem] font-semibold">
-                Category
-              </label>
-              <SelectField
-                id="drink-cat"
-                value={categoryId}
-                onChange={(e) => setCategoryId(e.target.value)}
-              >
-                {data?.categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </SelectField>
-            </div>
-
-            <div className="space-y-1 sm:col-span-3">
-              <label htmlFor="drink-price" className="block text-[0.8125rem] font-semibold">
-                Price (USD)
-              </label>
-              <input
-                id="drink-price"
-                type="number"
-                step="0.05"
-                min="0"
-                required
-                value={priceDollars}
-                onChange={(e) => setPriceDollars(e.target.value)}
-                className="tabular-nums h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
-                style={{
-                  backgroundColor: 'var(--bg-canvas)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
-              />
-            </div>
-
-            <div className="space-y-1 sm:col-span-4">
-              <label htmlFor="drink-temp" className="block text-[0.8125rem] font-semibold">
-                Temperature
-              </label>
-              <SelectField
-                id="drink-temp"
-                value={temperatureMode}
-                onChange={(e) => setTemperatureMode(e.target.value as TemperatureMode)}
-              >
-                {TEMPERATURE_MODES.map((m) => (
-                  <option key={m} value={m}>
-                    {formatTemperatureLabel(m)}
-                  </option>
-                ))}
-              </SelectField>
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <label htmlFor="drink-img" className="block text-[0.8125rem] font-semibold">
-              Image Path (under apps/web/public)
-            </label>
-            <input
-              id="drink-img"
-              type="text"
-              value={imagePath}
-              onChange={(e) => setImagePath(e.target.value)}
-              placeholder="/assets/drinks/caffe-latte.webp"
-              className="h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
+            >
+              Drink &amp; Photo
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSheetTab === 'options'}
+              onClick={() => setActiveSheetTab('options')}
+              className="min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-all cursor-pointer sm:min-h-[38px]"
               style={{
-                backgroundColor: 'var(--bg-canvas)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-primary)'
+                backgroundColor:
+                  activeSheetTab === 'options' ? 'var(--bg-surface)' : 'transparent',
+                boxShadow: activeSheetTab === 'options' ? 'var(--shadow-card)' : 'none',
+                color:
+                  activeSheetTab === 'options' ? 'var(--text-primary)' : 'var(--text-secondary)'
               }}
-            />
+            >
+              Options &amp; Choices ({enabledGroupsCount})
+            </button>
           </div>
 
-          {!editing && data ? (
-            <fieldset className="space-y-2">
-              <legend className="text-[0.8125rem] font-semibold">Enabled Option Groups</legend>
-              <div className="flex flex-wrap gap-2">
-                {data.optionGroups.map((grp) => {
-                  const checked = selectedGroupIds.includes(grp.id);
-                  return (
-                    <label
-                      key={grp.id}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 text-[0.8125rem] cursor-pointer"
-                      style={{ borderColor: 'var(--border-subtle)' }}
+          {/* Tab 1: Drink Details & Direct File Upload */}
+          {activeSheetTab === 'details' ? (
+            <div className="space-y-5">
+              {/* Direct File Uploader */}
+              <ImageUploadField value={imagePath} drinkName={name} onChange={setImagePath} />
+
+              {/* Identity & Stock */}
+              <section
+                className="space-y-4 rounded-2xl border p-4"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="drink-name" className="text-[0.875rem] font-semibold">
+                    Drink Name
+                  </label>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isAvailable}
+                    onClick={() => setIsAvailable((v) => !v)}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-full px-3.5 text-[0.8125rem] font-semibold transition-colors cursor-pointer sm:min-h-[36px]"
+                    style={{
+                      backgroundColor: isAvailable
+                        ? 'var(--signal-ready-bg)'
+                        : 'var(--signal-danger-bg)',
+                      color: isAvailable ? 'var(--signal-ready)' : 'var(--signal-danger)'
+                    }}
+                  >
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{
+                        backgroundColor: isAvailable
+                          ? 'var(--signal-ready)'
+                          : 'var(--signal-danger)'
+                      }}
+                      aria-hidden="true"
+                    />
+                    <span>{isAvailable ? 'In Stock (Visible)' : 'Sold Out'}</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  <input
+                    id="drink-name"
+                    type="text"
+                    required
+                    placeholder="e.g. Kampot Sea Salt Latte"
+                    value={name}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setName(v);
+                      if (!editing) {
+                        setSlug(
+                          v
+                            .toLowerCase()
+                            .replace(/[^a-z0-9]+/g, '-')
+                            .replace(/(^-|-$)/g, '')
+                        );
+                      }
+                    }}
+                    className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)'
+                    }}
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                      Link: <code className="font-mono-ticket">/drink/{slug || '…'}</code>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSlugEditorOpen((v) => !v)}
+                      className="min-h-[36px] text-[0.75rem] font-semibold hover:underline cursor-pointer"
+                      style={{ color: 'var(--accent-primary)' }}
+                    >
+                      {slugEditorOpen ? 'Hide link slug' : 'Customize link'}
+                    </button>
+                  </div>
+
+                  {slugEditorOpen ? (
+                    <div className="space-y-1 pt-1">
+                      <label htmlFor="drink-slug" className="block text-[0.75rem] font-semibold">
+                        URL Slug
+                      </label>
+                      <input
+                        id="drink-slug"
+                        type="text"
+                        required
+                        pattern="[a-z0-9-]+"
+                        placeholder="kampot-sea-salt-latte"
+                        value={slug}
+                        onChange={(e) => setSlug(e.target.value)}
+                        className="font-mono-ticket min-h-[42px] w-full rounded-xl border px-3 text-[0.875rem]"
+                        style={{
+                          backgroundColor: 'var(--bg-canvas)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)'
+                        }}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Category + Inline New Category */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label htmlFor="drink-cat" className="text-[0.875rem] font-semibold">
+                      Menu Category
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setNewCategoryOpen((v) => !v)}
+                      className="inline-flex min-h-[36px] items-center gap-1 text-[0.8125rem] font-semibold hover:underline cursor-pointer"
+                      style={{ color: 'var(--accent-primary)' }}
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>New Category</span>
+                    </button>
+                  </div>
+
+                  <SelectField
+                    id="drink-cat"
+                    value={categoryId}
+                    onChange={(e) => setCategoryId(e.target.value)}
+                  >
+                    {data?.categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </SelectField>
+
+                  {newCategoryOpen ? (
+                    <div
+                      className="flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-subtle)'
+                      }}
                     >
                       <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setSelectedGroupIds((prev) =>
-                            checked ? prev.filter((id) => id !== grp.id) : [...prev, grp.id]
-                          )
-                        }
+                        type="text"
+                        aria-label="New category name"
+                        placeholder="e.g. Matcha & Tea"
+                        value={newCategoryName}
+                        onChange={(e) => setNewCategoryName(e.target.value)}
+                        className="min-h-[42px] flex-1 rounded-xl border px-3 text-[0.875rem]"
+                        style={{
+                          backgroundColor: 'var(--bg-canvas)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)'
+                        }}
                       />
-                      <span>{grp.name}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            </fieldset>
-          ) : null}
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setNewCategoryOpen(false);
+                            setNewCategoryName('');
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={!newCategoryName.trim()}
+                          loading={createCategoryMutation.isPending}
+                          onClick={() => createCategoryMutation.mutate()}
+                        >
+                          Add Category
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-            {editing && !editing.isArchived ? (
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                onClick={() => setArchiveTarget(editing)}
+                {/* Description */}
+                <div className="space-y-1.5">
+                  <label htmlFor="drink-desc" className="block text-[0.875rem] font-semibold">
+                    Tasting Notes &amp; Description
+                  </label>
+                  <textarea
+                    id="drink-desc"
+                    rows={2}
+                    required
+                    placeholder="Describe espresso base, milk texture, and flavor notes…"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    className="w-full rounded-xl border p-3 text-[0.9375rem]"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)'
+                    }}
+                  />
+                </div>
+              </section>
+
+              {/* Base Price & Serving Temperature */}
+              <section
+                className="space-y-4 rounded-2xl border p-4"
+                style={{ borderColor: 'var(--border-subtle)' }}
               >
-                Archive Drink
-              </Button>
-            ) : (
-              <span />
-            )}
-            <div className="flex gap-2">
-              <Button type="button" variant="secondary" onClick={() => setModalOpen(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" loading={saveMutation.isPending} loadingLabel="Saving…">
-                Save Changes
-              </Button>
+                <div className="space-y-2">
+                  <label htmlFor="drink-price" className="block text-[0.875rem] font-semibold">
+                    Base Price (USD)
+                  </label>
+                  <input
+                    id="drink-price"
+                    type="number"
+                    step="0.05"
+                    min="0"
+                    required
+                    value={priceDollars}
+                    onChange={(e) => setPriceDollars(e.target.value)}
+                    className="tabular-nums min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)'
+                    }}
+                  />
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {PRICE_PRESETS.map((presetPrice) => (
+                      <button
+                        key={presetPrice}
+                        type="button"
+                        onClick={() => setPriceDollars(presetPrice)}
+                        className="tabular-nums min-h-[38px] rounded-full px-3 text-[0.8125rem] font-semibold transition-colors cursor-pointer"
+                        style={{
+                          backgroundColor:
+                            priceDollars === presetPrice
+                              ? 'var(--accent-primary)'
+                              : 'var(--bg-subtle)',
+                          color:
+                            priceDollars === presetPrice ? 'var(--on-accent)' : 'var(--text-primary)'
+                        }}
+                      >
+                        ${presetPrice}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Apple HIG Equal-Width Text-Only Segmented Control */}
+                <div className="space-y-2">
+                  <div className="text-[0.875rem] font-semibold">Serving Temperature</div>
+                  <div
+                    className="grid grid-cols-3 rounded-2xl p-1"
+                    style={{ backgroundColor: 'var(--bg-subtle)' }}
+                    role="group"
+                    aria-label="Serving Temperature"
+                  >
+                    {TEMPERATURE_MODES.map((m) => {
+                      const active = temperatureMode === m;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => handleTemperatureModeChange(m)}
+                          className="min-h-[44px] rounded-xl px-2 text-[0.8125rem] font-semibold transition-all cursor-pointer sm:min-h-[38px]"
+                          style={{
+                            backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                            boxShadow: active ? 'var(--shadow-card)' : 'none',
+                            color: active ? 'var(--text-primary)' : 'var(--text-secondary)'
+                          }}
+                        >
+                          {formatTemperatureLabel(m)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+            </div>
+          ) : (
+            /* Tab 2: Modular Option Groups, Choices & Prices */
+            <div className="space-y-5">
+              {/* Quick Recipe Templates */}
+              <div className="space-y-2">
+                <div
+                  className="text-[0.75rem] font-semibold uppercase tracking-wider"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  Quick Recipe Templates
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {RECIPE_PRESETS.map((preset) => {
+                    const active = activePresetId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => applyPreset(preset)}
+                        className="min-h-[44px] rounded-2xl border px-3.5 py-2.5 text-left transition-all cursor-pointer active:scale-[0.98]"
+                        style={{
+                          backgroundColor: active ? 'var(--accent-tint)' : 'var(--bg-canvas)',
+                          borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)'
+                        }}
+                      >
+                        <div
+                          className="text-[0.875rem] font-bold"
+                          style={{
+                            color: active ? 'var(--accent-primary)' : 'var(--text-primary)'
+                          }}
+                        >
+                          {preset.label}
+                        </div>
+                        <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                          {preset.hint}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {data ? (
+                <OptionCatalogEditor
+                  mode="drink"
+                  optionGroups={data.optionGroups}
+                  temperatureMode={temperatureMode}
+                  groupConfigs={groupConfigs}
+                  onChangeGroupConfig={(groupId, next) => {
+                    setActivePresetId(null);
+                    setGroupConfigs((prev) => ({ ...prev, [groupId]: next }));
+                  }}
+                  onGroupCreated={(created) => {
+                    setGroupConfigs((prev) => ({
+                      ...prev,
+                      [created.id]: {
+                        enabled: true,
+                        isRequired: created.isRequired,
+                        defaultOptionValueId: null
+                      }
+                    }));
+                  }}
+                  onGroupDeleted={(groupId) => {
+                    setGroupConfigs((prev) => {
+                      const next = { ...prev };
+                      delete next[groupId];
+                      return next;
+                    });
+                  }}
+                  onValueDeleted={(groupId, valueId) => {
+                    const grp = data.optionGroups.find((g) => g.id === groupId);
+                    const cfg = groupConfigs[groupId];
+                    if (grp && cfg && cfg.defaultOptionValueId === valueId) {
+                      const nextDefault = grp.values.find((v) => v.id !== valueId)?.id ?? null;
+                      setGroupConfigs((prev) => ({
+                        ...prev,
+                        [groupId]: { ...cfg, defaultOptionValueId: nextDefault }
+                      }));
+                    }
+                  }}
+                />
+              ) : null}
+            </div>
+          )}
+
+          {/* Live Customer Cup Ticket Preview Bar + Actions */}
+          <div
+            className="space-y-3 rounded-2xl border p-4"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-subtle)'
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div
+                  className="text-[0.75rem] font-semibold uppercase tracking-wider"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  Customer Default Cup Preview
+                </div>
+                <div className="truncate text-[0.875rem] font-semibold">
+                  {name.trim() || 'Untitled Drink'}
+                  {livePreviewSummary ? ` · ${livePreviewSummary}` : ''}
+                </div>
+              </div>
+              <div
+                className="tabular-nums text-[1.125rem] font-extrabold"
+                style={{ color: 'var(--price-accent)' }}
+              >
+                {formatUsdCents(previewCents)}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              {editing && !editing.isArchived ? (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => setArchiveTarget(editing)}
+                >
+                  Archive Drink
+                </Button>
+              ) : (
+                <span />
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="secondary" onClick={() => setModalOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" loading={saveMutation.isPending} loadingLabel="Saving…">
+                  {editing ? 'Save Drink Changes' : 'Create Drink'}
+                </Button>
+              </div>
             </div>
           </div>
         </form>
+      </ModalDialog>
+
+      {/* Standalone Global Option Groups & Categories Manager */}
+      <ModalDialog
+        open={optionsModalOpen}
+        onOpenChange={setOptionsModalOpen}
+        title="Customize Menu Options"
+        description="Add, rename, reprice, or remove option groups, drink choices, and categories across your menu."
+        maxWidthClass="max-w-2xl"
+      >
+        <div className="space-y-4">
+          <div
+            role="tablist"
+            aria-label="Global option manager sections"
+            className="grid grid-cols-2 rounded-2xl p-1"
+            style={{ backgroundColor: 'var(--bg-subtle)' }}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={optionsModalTab === 'groups'}
+              onClick={() => setOptionsModalTab('groups')}
+              className="min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-all cursor-pointer sm:min-h-[38px]"
+              style={{
+                backgroundColor:
+                  optionsModalTab === 'groups' ? 'var(--bg-surface)' : 'transparent',
+                boxShadow: optionsModalTab === 'groups' ? 'var(--shadow-card)' : 'none',
+                color:
+                  optionsModalTab === 'groups' ? 'var(--text-primary)' : 'var(--text-secondary)'
+              }}
+            >
+              Option Groups &amp; Choices
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={optionsModalTab === 'categories'}
+              onClick={() => setOptionsModalTab('categories')}
+              className="min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-all cursor-pointer sm:min-h-[38px]"
+              style={{
+                backgroundColor:
+                  optionsModalTab === 'categories' ? 'var(--bg-surface)' : 'transparent',
+                boxShadow: optionsModalTab === 'categories' ? 'var(--shadow-card)' : 'none',
+                color:
+                  optionsModalTab === 'categories'
+                    ? 'var(--text-primary)'
+                    : 'var(--text-secondary)'
+              }}
+            >
+              Categories ({data?.categories.length ?? 0})
+            </button>
+          </div>
+
+          {optionsModalTab === 'groups' && data ? (
+            <OptionCatalogEditor mode="global" optionGroups={data.optionGroups} />
+          ) : data ? (
+            <div className="space-y-3">
+              <div className="space-y-2">
+                {data.categories.map((cat) => (
+                  <div
+                    key={cat.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-subtle)'
+                    }}
+                  >
+                    {editingCategoryId === cat.id ? (
+                      <div className="flex flex-1 flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={editCategoryName}
+                          onChange={(e) => setEditCategoryName(e.target.value)}
+                          className="min-h-[40px] flex-1 rounded-xl border px-3 text-[0.875rem]"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-primary)'
+                          }}
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={!editCategoryName.trim()}
+                          loading={updateCategoryMutation.isPending}
+                          onClick={() => updateCategoryMutation.mutate(cat)}
+                        >
+                          Save
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => setEditingCategoryId(null)}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    ) : (
+                      <>
+                        <div>
+                          <div className="text-[0.9375rem] font-semibold">{cat.name}</div>
+                          <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                            {data.products.filter((p) => p.categoryId === cat.id && !p.isArchived).length}{' '}
+                            active drinks
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label={`Rename ${cat.name}`}
+                            onClick={() => {
+                              setEditingCategoryId(cat.id);
+                              setEditCategoryName(cat.name);
+                            }}
+                            className="flex h-11 w-11 items-center justify-center rounded-xl transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            <Pencil className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete ${cat.name}`}
+                            onClick={() => deleteCategoryMutation.mutate(cat.id)}
+                            className="flex h-11 w-11 items-center justify-center rounded-xl transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
+                            style={{ color: 'var(--signal-danger)' }}
+                          >
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div
+                className="flex flex-col gap-2 rounded-2xl border p-3.5 sm:flex-row sm:items-center"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-subtle)'
+                }}
+              >
+                <input
+                  type="text"
+                  placeholder="New category name (e.g. Matcha & Tea)"
+                  value={newCategoryName}
+                  onChange={(e) => setNewCategoryName(e.target.value)}
+                  className="min-h-[42px] flex-1 rounded-xl border px-3 text-[0.875rem]"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                />
+                <Button
+                  type="button"
+                  disabled={!newCategoryName.trim()}
+                  loading={createCategoryMutation.isPending}
+                  onClick={() => createCategoryMutation.mutate()}
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <span>Add Category</span>
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </div>
       </ModalDialog>
 
       {/* Confirm Archive Drink Modal */}
@@ -676,7 +1500,7 @@ function FilterChip({
     <button
       type="button"
       onClick={onClick}
-      className="min-h-[36px] shrink-0 rounded-full px-3.5 py-1.5 text-[0.8125rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
+      className="min-h-[38px] shrink-0 rounded-full px-3.5 py-1.5 text-[0.8125rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
       style={{
         backgroundColor: active ? 'var(--accent-primary)' : 'var(--bg-subtle)',
         color: active ? 'var(--on-accent)' : 'var(--text-primary)'

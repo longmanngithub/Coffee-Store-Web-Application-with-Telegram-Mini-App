@@ -10,12 +10,18 @@ export interface TelegramInsetBox {
 export interface TelegramWebAppSdk {
   initData?: string;
   colorScheme?: 'light' | 'dark';
+  isExpanded?: boolean;
+  isFullscreen?: boolean;
+  viewportHeight?: number;
+  viewportStableHeight?: number;
   safeAreaInset?: TelegramInsetBox;
   contentSafeAreaInset?: TelegramInsetBox;
   ready?: () => void;
   expand?: () => void;
+  disableVerticalSwipes?: () => void;
   setHeaderColor?: (color: string) => void;
   setBackgroundColor?: (color: string) => void;
+  setBottomBarColor?: (color: string) => void;
   openLink?: (url: string) => void;
   requestWriteAccess?: (callback?: (granted: boolean) => void) => void;
   requestContact?: (

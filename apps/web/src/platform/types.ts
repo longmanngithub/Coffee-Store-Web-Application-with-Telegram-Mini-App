@@ -6,6 +6,10 @@ export interface SafeAreaInsets {
   bottom: number;
   left: number;
   right: number;
+  contentTop?: number;
+  contentBottom?: number;
+  sysTop?: number;
+  sysBottom?: number;
 }
 
 export interface PlatformAdapter {
