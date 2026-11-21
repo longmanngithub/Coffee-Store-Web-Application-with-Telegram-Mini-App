@@ -382,6 +382,12 @@ export function OrderDetailPage() {
     !customer.allowsWriteToPm &&
     (order.status === 'paid' || order.status === 'preparing');
 
+  const baristaAlerts = (order.statusEvents ?? []).filter((ev) =>
+    ev.note?.startsWith('Barista Alert:')
+  );
+  const latestBaristaAlert =
+    baristaAlerts.length > 0 ? baristaAlerts[baristaAlerts.length - 1] : null;
+
   const cardCopy = getStatusCardCopy(
     order.status,
     remainingMinutes,
@@ -485,6 +491,33 @@ export function OrderDetailPage() {
             style={{ color: 'var(--text-secondary)' }}
           >
             Stripe sandbox checkout · No real charge
+          </p>
+        </section>
+      ) : null}
+
+      {/* Barista Issue Alert Banner */}
+      {latestBaristaAlert && latestBaristaAlert.note ? (
+        <section
+          role="status"
+          aria-label="Message from your barista"
+          className="rounded-[20px] border p-4 space-y-1.5"
+          style={{
+            backgroundColor: 'var(--signal-preparing-bg)',
+            borderColor: 'var(--signal-preparing)',
+            color: 'var(--text-primary)'
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[0.875rem] font-bold" style={{ color: 'var(--signal-preparing)' }}>
+              <Bell className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Message from Your Barista</span>
+            </div>
+            <span className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+              {formatShortTime(latestBaristaAlert.createdAt)}
+            </span>
+          </div>
+          <p className="text-[0.9375rem] leading-snug">
+            {latestBaristaAlert.note.replace(/^Barista Alert:\s*/i, '')}
           </p>
         </section>
       ) : null}
@@ -667,6 +700,13 @@ export function OrderDetailPage() {
                 {order.pickupName} · <span className="tabular-nums">{placedDateLabel}</span>
               </dd>
             </div>
+
+            {order.contactPhone ? (
+              <div className="flex items-baseline justify-between gap-4">
+                <dt style={{ color: 'var(--text-secondary)' }}>Contact phone</dt>
+                <dd className="tabular-nums text-right font-medium">{order.contactPhone}</dd>
+              </div>
+            ) : null}
 
             {/* Total (incl. tax) */}
             <div className="flex items-baseline justify-between gap-4 pt-1">

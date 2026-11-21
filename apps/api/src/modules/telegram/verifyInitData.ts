@@ -95,3 +95,81 @@ export function verifyTelegramInitData(
     displayName
   };
 }
+
+export interface TelegramWidgetAuthInput {
+  id: number | string;
+  first_name: string;
+  last_name?: string;
+  username?: string;
+  photo_url?: string;
+  auth_date: number;
+  hash: string;
+}
+
+/**
+ * Verify official Telegram Login Widget payload per
+ * https://core.telegram.org/widgets/login#checking-authorization.
+ */
+export function verifyTelegramWidgetAuth(
+  payload: TelegramWidgetAuthInput,
+  botToken: string,
+  maxAgeSeconds: number,
+  nowSeconds: number = Math.floor(Date.now() / 1000)
+): VerifiedTelegramUser {
+  if (!/^[0-9a-f]{64}$/i.test(payload.hash)) {
+    throw unauthorized('INVALID_TELEGRAM_AUTH', 'Malformed Telegram signature.');
+  }
+
+  const authDate = Number(payload.auth_date);
+  if (!Number.isInteger(authDate) || authDate <= 0) {
+    throw unauthorized('INVALID_TELEGRAM_AUTH', 'Invalid Telegram auth_date.');
+  }
+
+  if (nowSeconds - authDate > maxAgeSeconds || authDate - nowSeconds > 60) {
+    throw unauthorized('EXPIRED_TELEGRAM_AUTH', 'Telegram login expired. Please try again.');
+  }
+
+  const candidateFields: Record<string, string | undefined> = {
+    auth_date: String(authDate),
+    first_name: payload.first_name,
+    id: String(payload.id),
+    last_name: payload.last_name,
+    photo_url: payload.photo_url,
+    username: payload.username
+  };
+
+  const entries = Object.entries(candidateFields)
+    .filter((pair): pair is [string, string] => typeof pair[1] === 'string' && pair[1].length > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
+
+  const dataCheckString = entries.map(([k, v]) => `${k}=${v}`).join('\n');
+  const secretKey = crypto.createHash('sha256').update(botToken).digest();
+  const computedHashHex = crypto
+    .createHmac('sha256', secretKey)
+    .update(dataCheckString)
+    .digest('hex');
+
+  const providedBuf = Buffer.from(payload.hash, 'hex');
+  const computedBuf = Buffer.from(computedHashHex, 'hex');
+
+  if (
+    providedBuf.length !== computedBuf.length ||
+    !crypto.timingSafeEqual(providedBuf, computedBuf)
+  ) {
+    throw unauthorized('INVALID_TELEGRAM_AUTH', 'Invalid Telegram login signature.');
+  }
+
+  const firstName = payload.first_name.trim() || 'Kampot Coffee Guest';
+  const lastName = payload.last_name?.trim() ? payload.last_name.trim() : undefined;
+  const username = payload.username?.trim() ? payload.username.trim() : undefined;
+  const displayName = [firstName, lastName].filter(Boolean).join(' ');
+
+  return {
+    telegramUserId: String(payload.id),
+    firstName,
+    lastName,
+    username,
+    allowsWriteToPm: true,
+    displayName
+  };
+}

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, LayoutGrid, List, RefreshCw } from 'lucide-react';
+import { Bell, ChevronDown, LayoutGrid, List, Phone, RefreshCw, Send } from 'lucide-react';
 import { useState } from 'react';
 import { formatUsdCents, type OrderDto, type OrderStatus } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
@@ -49,6 +49,68 @@ const COLUMNS: Array<{
   }
 ];
 
+const ALERT_PRESETS: Array<{ label: string; text: string }> = [
+  {
+    label: 'Out of Ingredient',
+    text: 'We are out of an item or milk option in your order — please call us or reply in Telegram so we can substitute it.'
+  },
+  {
+    label: 'Drink Question',
+    text: 'We have a quick question about your drink customization — please call the pickup counter or check Telegram.'
+  },
+  {
+    label: 'Short Delay',
+    text: 'Our espresso bar is experiencing a brief rush — your drinks will be ready in a few extra minutes.'
+  }
+];
+
+function formatTelHref(phone: string): string {
+  return `tel:${phone.replace(/[^\d+]/g, '')}`;
+}
+
+function CustomerContactChips({ order }: { order: OrderDto }) {
+  if (!order.contactPhone && !order.customerTelegramUsername) {
+    return null;
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {order.contactPhone ? (
+        <a
+          href={formatTelHref(order.contactPhone)}
+          aria-label={`Call ${order.pickupName} at ${order.contactPhone}`}
+          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[0.75rem] font-semibold transition-colors hover:opacity-85 sm:min-h-[36px] sm:px-3 sm:py-1"
+          style={{
+            backgroundColor: 'var(--bg-canvas)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--accent-primary)'
+          }}
+        >
+          <Phone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="tabular-nums">{order.contactPhone}</span>
+        </a>
+      ) : null}
+      {order.customerTelegramUsername ? (
+        <a
+          href={`https://t.me/${order.customerTelegramUsername}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Message @${order.customerTelegramUsername} on Telegram`}
+          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[0.75rem] font-semibold transition-colors hover:opacity-85 sm:min-h-[36px] sm:px-3 sm:py-1"
+          style={{
+            backgroundColor: 'var(--bg-canvas)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-primary)'
+          }}
+        >
+          <Send className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+          <span>@{order.customerTelegramUsername}</span>
+        </a>
+      ) : null}
+    </div>
+  );
+}
+
 export function StaffOrdersPage() {
   const qc = useQueryClient();
   const { showToast } = useToast();
@@ -59,6 +121,8 @@ export function StaffOrdersPage() {
   const [mobileColumn, setMobileColumn] = useState<ActiveColumn>('paid');
   const [cancelTarget, setCancelTarget] = useState<OrderDto | null>(null);
   const [cancelReason, setCancelReason] = useState('');
+  const [alertTarget, setAlertTarget] = useState<OrderDto | null>(null);
+  const [alertMessage, setAlertMessage] = useState('');
 
   const statusFilter = viewMode === 'active' ? undefined : 'completed,canceled';
 
@@ -86,6 +150,28 @@ export function StaffOrdersPage() {
     onError: (err) => {
       showToast(
         err instanceof ApiClientError ? err.message : 'Unable to update order status.',
+        'error'
+      );
+    }
+  });
+
+  const alertMutation = useMutation({
+    mutationFn: (payload: { orderId: string; message: string }) =>
+      api.staffOrders.sendAlert(payload.orderId, { message: payload.message }),
+    onSuccess: (res) => {
+      const sentParts: string[] = [];
+      if (res.channels.telegramSent) sentParts.push('Telegram');
+      if (res.channels.emailSent) sentParts.push('Email');
+      const suffix =
+        sentParts.length > 0 ? ` via ${sentParts.join(' & ')}` : ' on live order page';
+      showToast(`Alert sent for ${res.order.orderNumber}${suffix}`);
+      setAlertTarget(null);
+      setAlertMessage('');
+      void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+    },
+    onError: (err) => {
+      showToast(
+        err instanceof ApiClientError ? err.message : 'Unable to send customer alert.',
         'error'
       );
     }
@@ -274,6 +360,8 @@ export function StaffOrdersPage() {
                             </span>
                           </div>
 
+                          <CustomerContactChips order={order} />
+
                           <CupTicket
                             orderNumber={order.orderNumber}
                             totalCents={order.totalCents}
@@ -303,6 +391,19 @@ export function StaffOrdersPage() {
                               }
                             >
                               {col.actionLabel}
+                            </Button>
+
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="w-full"
+                              onClick={() => {
+                                setAlertTarget(order);
+                                setAlertMessage('');
+                              }}
+                            >
+                              <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Alert Customer…</span>
                             </Button>
 
                             {col.canCancel ? (
@@ -435,6 +536,7 @@ export function StaffOrdersPage() {
                     style={{ backgroundColor: 'var(--bg-canvas)' }}
                   >
                     <div className="space-y-1.5 pt-2">
+                      <CustomerContactChips order={order} />
                       {order.items.map((item) => (
                         <div
                           key={item.id}
@@ -521,6 +623,8 @@ export function StaffOrdersPage() {
                     </div>
                     <OrderStatusBadge status={order.status} />
                   </div>
+
+                  <CustomerContactChips order={order} />
 
                   {/* Clean Itemized List (no nested box) */}
                   <div className="space-y-2.5">
@@ -653,6 +757,136 @@ export function StaffOrdersPage() {
             </Button>
           </div>
         </form>
+      </ModalDialog>
+
+      {/* Alert Customer Modal */}
+      <ModalDialog
+        open={Boolean(alertTarget)}
+        onOpenChange={(open) => {
+          if (!open) setAlertTarget(null);
+        }}
+        title={alertTarget ? `Alert Customer — ${alertTarget.orderNumber}` : 'Alert Customer'}
+        description={
+          alertTarget
+            ? `Reach ${alertTarget.pickupName} directly by phone or send an immediate message via Telegram & Email.`
+            : undefined
+        }
+      >
+        {alertTarget ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!alertMessage.trim()) return;
+              alertMutation.mutate({
+                orderId: alertTarget.id,
+                message: alertMessage.trim()
+              });
+            }}
+            className="space-y-4"
+          >
+            {alertTarget.contactPhone ? (
+              <div
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-subtle)'
+                }}
+              >
+                <div>
+                  <div className="text-[0.75rem] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-secondary)' }}>
+                    Direct Call
+                  </div>
+                  <div className="tabular-nums text-[0.9375rem] font-bold">
+                    {alertTarget.contactPhone}
+                  </div>
+                </div>
+                <a
+                  href={formatTelHref(alertTarget.contactPhone)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-4 text-[0.875rem] font-semibold transition-opacity hover:opacity-90"
+                  style={{
+                    backgroundColor: 'var(--accent-primary)',
+                    color: 'var(--on-accent)'
+                  }}
+                >
+                  <Phone className="h-4 w-4" aria-hidden="true" />
+                  <span>Call Customer</span>
+                </a>
+              </div>
+            ) : null}
+
+            <div className="space-y-2">
+              <div className="text-[0.8125rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                Quick Presets
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {ALERT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setAlertMessage(preset.text)}
+                    className="min-h-[44px] rounded-full border px-3.5 py-1.5 text-[0.8125rem] font-semibold transition-colors hover:opacity-85 cursor-pointer sm:min-h-[36px] sm:px-3 sm:py-1"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)'
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="order-alert-message" className="block text-[0.875rem] font-semibold">
+                Message to Customer
+              </label>
+              <textarea
+                id="order-alert-message"
+                rows={3}
+                required
+                maxLength={400}
+                value={alertMessage}
+                onChange={(e) => setAlertMessage(e.target.value)}
+                placeholder="Explain the issue or question clearly…"
+                className="w-full rounded-xl border p-3 text-[0.9375rem]"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              />
+              <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                Delivery:{' '}
+                {[
+                  alertTarget.customerAllowsTelegramDm ? 'Telegram DM' : null,
+                  alertTarget.customerEmail ? `Email (${alertTarget.customerEmail})` : null,
+                  'Live Order Tracker'
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+            </div>
+
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setAlertTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={alertMessage.trim().length < 3}
+                loading={alertMutation.isPending}
+                loadingLabel="Sending Alert…"
+              >
+                Send Alert
+              </Button>
+            </div>
+          </form>
+        ) : null}
       </ModalDialog>
     </div>
   );

@@ -29,6 +29,7 @@ interface CustomerAuthContextValue {
   logout: () => Promise<void>;
   refreshCustomer: () => Promise<void>;
   applyLinkedCustomer: (next: CustomerDto) => Promise<void>;
+  updateProfile: (payload: { displayName?: string; phone?: string | null }) => Promise<CustomerDto>;
   markWriteAccessGranted: () => void;
 }
 
@@ -159,7 +160,10 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
   }, [customer?.email]);
 
   const logout = useCallback(async () => {
-    await authClient.signOut();
+    await Promise.all([
+      authClient.signOut().catch(() => {}),
+      api.auth.telegramWebLogout().catch(() => {})
+    ]);
     setCustomer(null);
     qc.removeQueries({ queryKey: ['cart'] });
     qc.removeQueries({ queryKey: ['orders'] });
@@ -174,6 +178,15 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
       ]);
     },
     [qc]
+  );
+
+  const updateProfile = useCallback(
+    async (payload: { displayName?: string; phone?: string | null }) => {
+      const res = await api.auth.updateProfile(payload);
+      setCustomer(res.customer);
+      return res.customer;
+    },
+    []
   );
 
   const markWriteAccessGranted = useCallback(() => {
@@ -192,6 +205,7 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
       logout,
       refreshCustomer: bootstrap,
       applyLinkedCustomer,
+      updateProfile,
       markWriteAccessGranted
     }),
     [
@@ -205,6 +219,7 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
       logout,
       bootstrap,
       applyLinkedCustomer,
+      updateProfile,
       markWriteAccessGranted
     ]
   );

@@ -4,9 +4,11 @@ import { createOrderSchema } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
 import {
+  authUsers,
   cartItemOptions,
   cartItems,
   carts,
+  customers,
   orderItemOptions,
   orderItems,
   orders,
@@ -165,6 +167,7 @@ export function registerOrderRoutes(
           customerId: auth.customerId,
           sourcePlatform: auth.platform,
           pickupName: body.pickupName,
+          contactPhone: body.contactPhone,
           pickupLocationId: selectedLocation?.id ?? null,
           pickupLocationNameSnapshot: selectedLocation?.name ?? store.storeName,
           pickupLocationAddressSnapshot: selectedLocation?.address ?? store.pickupAddress,
@@ -174,6 +177,19 @@ export function registerOrderRoutes(
           currency: 'USD'
         })
         .returning();
+
+      const now = new Date();
+      await tx
+        .update(customers)
+        .set({ phone: body.contactPhone, updatedAt: now })
+        .where(eq(customers.id, auth.customerId));
+
+      if (auth.betterAuthUserId) {
+        await tx
+          .update(authUsers)
+          .set({ phone: body.contactPhone, updatedAt: now })
+          .where(eq(authUsers.id, auth.betterAuthUserId));
+      }
 
       if (!insertedOrder) {
         throw new Error('Failed to insert order.');

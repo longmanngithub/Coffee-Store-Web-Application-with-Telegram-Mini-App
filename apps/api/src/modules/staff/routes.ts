@@ -6,6 +6,7 @@ import {
   ORDER_STATUSES,
   adminCustomersQuerySchema,
   createStaffUserSchema,
+  sendOrderIssueAlertSchema,
   updateOrderStatusSchema,
   updateStaffUserSchema,
   type OrderStatus,
@@ -25,13 +26,17 @@ import {
   hashBetterAuthPassword,
   type BetterAuthInstance
 } from '../../lib/auth.js';
+import type { EmailSender } from '../../lib/email.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
 import { loadOrderDtoById, loadOrdersDtos } from '../orders/queries.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
-import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
+import {
+  notifyAndPersistOrderReceipt,
+  notifyOrderIssueChannels
+} from '../telegram/orderReceipt.js';
 import { getAdminCustomerById, listAdminCustomers } from './customers.js';
 
 const STAFF_USER_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
@@ -63,7 +68,9 @@ export function registerStaffRoutes(
   env: AppEnv,
   betterAuth: BetterAuthInstance,
   telegramNotifier: TelegramNotifier,
-  realtimeHub?: OrderRealtimeHub
+  realtimeHub?: OrderRealtimeHub,
+  emailSender?: EmailSender,
+  appBaseUrl?: string
 ): void {
   const { authenticateStaff, requireAdmin } = createAuthMiddleware(db, env, betterAuth);
 
@@ -186,21 +193,76 @@ export function registerStaffRoutes(
       });
 
       if (
-        updatedOrder.sourcePlatform === 'telegram' &&
-        (body.status === 'preparing' ||
-          body.status === 'ready_for_pickup' ||
-          body.status === 'completed' ||
-          body.status === 'canceled')
+        body.status === 'preparing' ||
+        body.status === 'ready_for_pickup' ||
+        body.status === 'completed' ||
+        body.status === 'canceled'
       ) {
         await notifyAndPersistOrderReceipt({
           db,
           telegramNotifier,
+          emailSender,
+          appBaseUrl,
           orderId: updatedOrder.id,
           status: body.status
         });
       }
 
       return { order: fullOrder };
+    }
+  );
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/staff/orders/:orderId/alert',
+    async (request) => {
+      const staffAuth = await authenticateStaff(request);
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+      const body = parseBody(sendOrderIssueAlertSchema, request.body);
+
+      const [existing] = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.id, orderId))
+        .limit(1);
+
+      if (!existing) {
+        throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+      }
+
+      await db.insert(orderStatusEvents).values({
+        orderId,
+        fromStatus: existing.status,
+        toStatus: existing.status,
+        actorType: 'staff',
+        actorId: staffAuth.staffUserId,
+        note: `Barista Alert: ${body.message}`
+      });
+
+      const channels = await notifyOrderIssueChannels({
+        db,
+        telegramNotifier,
+        emailSender,
+        appBaseUrl,
+        orderId,
+        message: body.message
+      });
+
+      const nowIso = new Date().toISOString();
+      realtimeHub?.publishOrderEvent({
+        type: 'order.updated',
+        orderId: existing.id,
+        orderNumber: existing.orderNumber,
+        customerId: existing.customerId,
+        status: existing.status as OrderStatus,
+        updatedAt: nowIso
+      });
+
+      const fullOrder = await loadOrderDtoById(db, orderId, true);
+      return {
+        ok: true,
+        channels,
+        order: fullOrder
+      };
     }
   );
 

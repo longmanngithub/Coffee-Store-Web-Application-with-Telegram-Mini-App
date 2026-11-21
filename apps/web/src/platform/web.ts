@@ -67,6 +67,10 @@ export function createWebAdapter(): PlatformAdapter {
       return false;
     },
 
+    async requestContact() {
+      return { shared: false };
+    },
+
     triggerHaptic() {
       // No-op on standard desktop/web browsers.
     }

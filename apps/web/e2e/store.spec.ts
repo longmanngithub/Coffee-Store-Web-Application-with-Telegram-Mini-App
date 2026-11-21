@@ -75,6 +75,7 @@ test('Desktop customer flow: menu filters, configurator, web registration, cart 
   await page.getByRole('tab', { name: 'Create Account' }).click();
   const uniqueEmail = `qa+${Date.now()}@example.com`;
   await page.getByLabel('Display Name').fill('Maya QA');
+  await page.getByLabel('Phone Number').fill('+855 12 345 678');
   await page.getByLabel('Email').fill(uniqueEmail);
   await page.getByLabel('Password').fill('password123');
   await page.getByRole('button', { name: 'Create Account' }).click();

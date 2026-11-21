@@ -13,6 +13,8 @@ import {
 import type { AppDb } from '../../db/client.js';
 import {
   authIdentities,
+  authUsers,
+  customers,
   orderItemOptions,
   orderItems,
   orders,
@@ -145,6 +147,39 @@ export async function loadOrdersDtos(
     eventsByOrderId.set(ev.orderId, list);
   }
 
+  const customerIds = Array.from(new Set(orderRows.map((o) => o.customerId)));
+  const [customerContactRows, tgIdentityRows] =
+    customerIds.length > 0
+      ? await Promise.all([
+          db
+            .select({
+              customerId: customers.id,
+              customerPhone: customers.phone,
+              userEmail: authUsers.email,
+              userPhone: authUsers.phone
+            })
+            .from(customers)
+            .leftJoin(authUsers, eq(customers.betterAuthUserId, authUsers.id))
+            .where(inArray(customers.id, customerIds)),
+          db
+            .select({
+              customerId: authIdentities.customerId,
+              telegramUsername: authIdentities.telegramUsername,
+              allowsWriteToPm: authIdentities.allowsWriteToPm
+            })
+            .from(authIdentities)
+            .where(
+              and(
+                inArray(authIdentities.customerId, customerIds),
+                eq(authIdentities.provider, 'telegram')
+              )
+            )
+        ])
+      : [[], []];
+
+  const contactByCustomerId = new Map(customerContactRows.map((c) => [c.customerId, c]));
+  const tgByCustomerId = new Map(tgIdentityRows.map((t) => [t.customerId, t]));
+
   const needsQueueEta = orderRows.some(
     (o) => o.status === 'pending_payment' || o.status === 'paid' || o.status === 'preparing'
   );
@@ -164,6 +199,8 @@ export async function loadOrdersDtos(
     const orderItemsList = itemsByOrderId.get(o.id) ?? [];
     const totalDrinks = orderItemsList.reduce((sum, item) => sum + item.quantity, 0);
     const status = o.status as OrderStatus;
+    const customerContact = contactByCustomerId.get(o.customerId);
+    const tgContact = tgByCustomerId.get(o.customerId);
 
     let estimatedPrepMinutes: number | null = null;
     let estimatedReadyAt: string | null = null;
@@ -193,6 +230,10 @@ export async function loadOrdersDtos(
       customerId: o.customerId,
       sourcePlatform: o.sourcePlatform as Platform,
       pickupName: o.pickupName,
+      contactPhone: o.contactPhone ?? customerContact?.customerPhone ?? customerContact?.userPhone ?? null,
+      customerEmail: customerContact?.userEmail ?? null,
+      customerTelegramUsername: tgContact?.telegramUsername ?? null,
+      customerAllowsTelegramDm: Boolean(tgContact?.allowsWriteToPm),
       pickupLocationId: o.pickupLocationId,
       pickupLocationName: o.pickupLocationNameSnapshot,
       pickupLocationAddress: o.pickupLocationAddressSnapshot,

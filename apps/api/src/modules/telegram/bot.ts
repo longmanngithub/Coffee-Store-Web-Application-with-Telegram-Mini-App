@@ -1,9 +1,13 @@
 import { and, asc, eq } from 'drizzle-orm';
 import { formatUsdCents, type OrderDto, type OrderStatus } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
-import { authIdentities, categories } from '../../db/schema.js';
+import { authIdentities, authUsers, categories, customers } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
-import { redeemLinkCodeFromTelegramBot } from '../auth/linking.js';
+import {
+  approveTelegramWebLoginToken,
+  redeemLinkCodeFromTelegramBot,
+  saveTelegramVerifiedPhone
+} from '../auth/linking.js';
 import {
   loadPickupLocations,
   loadProductSummaries,
@@ -26,6 +30,7 @@ export const TELEGRAM_BOT_COMMANDS: readonly TelegramBotCommand[] = [
   { command: 'menu', description: 'Browse live drinks and USD prices' },
   { command: 'orders', description: 'View your recent pickup orders' },
   { command: 'status', description: 'Check live order progress (e.g. /status KC-1001)' },
+  { command: 'phone', description: 'Share your phone number for barista order alerts' },
   { command: 'locations', description: 'See Kampot Coffee pickup spots in Phnom Penh' },
   { command: 'hours', description: 'Check opening hours & store status' },
   { command: 'help', description: 'List all available bot commands' }
@@ -41,6 +46,26 @@ export interface TelegramInlineKeyboardMarkup {
   inline_keyboard: TelegramInlineKeyboardButton[][];
 }
 
+export interface TelegramReplyKeyboardButton {
+  text: string;
+  request_contact?: boolean;
+}
+
+export interface TelegramReplyKeyboardMarkup {
+  keyboard: TelegramReplyKeyboardButton[][];
+  resize_keyboard?: boolean;
+  one_time_keyboard?: boolean;
+}
+
+export interface TelegramReplyKeyboardRemove {
+  remove_keyboard: true;
+}
+
+export type TelegramReplyMarkup =
+  | TelegramInlineKeyboardMarkup
+  | TelegramReplyKeyboardMarkup
+  | TelegramReplyKeyboardRemove;
+
 export interface TelegramUpdateUser {
   id: number;
   first_name?: string;
@@ -48,11 +73,19 @@ export interface TelegramUpdateUser {
   username?: string;
 }
 
+export interface TelegramUpdateContact {
+  phone_number: string;
+  first_name?: string;
+  last_name?: string;
+  user_id?: number;
+}
+
 export interface TelegramUpdateMessage {
   message_id: number;
   chat: { id: number; type?: string };
   from?: TelegramUpdateUser;
   text?: string;
+  contact?: TelegramUpdateContact;
 }
 
 export interface TelegramUpdateCallbackQuery {
@@ -74,7 +107,7 @@ export interface TelegramBotClient {
     text: string;
     parseMode?: 'HTML';
     disableWebPagePreview?: boolean;
-    replyMarkup?: TelegramInlineKeyboardMarkup;
+    replyMarkup?: TelegramReplyMarkup;
   }): Promise<void>;
   answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void>;
   setMyCommands(commands: readonly TelegramBotCommand[]): Promise<void>;
@@ -117,7 +150,7 @@ export class DefaultTelegramBotClient implements TelegramBotClient {
     text: string;
     parseMode?: 'HTML';
     disableWebPagePreview?: boolean;
-    replyMarkup?: TelegramInlineKeyboardMarkup;
+    replyMarkup?: TelegramReplyMarkup;
   }): Promise<void> {
     await this.callApi('sendMessage', {
       chat_id: params.chatId,
@@ -171,6 +204,14 @@ function escapeHtml(value: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+export function buildSharePhoneReplyKeyboard(): TelegramReplyKeyboardMarkup {
+  return {
+    keyboard: [[{ text: '📱 Share My Phone Number', request_contact: true }]],
+    resize_keyboard: true,
+    one_time_keyboard: true
+  };
 }
 
 function buildAppLaunchKeyboard(appBaseUrl?: string): TelegramInlineKeyboardMarkup {
@@ -265,7 +306,7 @@ async function renderStartResponse(
   from: TelegramUpdateUser | undefined,
   appBaseUrl?: string,
   startArg?: string
-): Promise<{ text: string; replyMarkup: TelegramInlineKeyboardMarkup }> {
+): Promise<{ text: string; replyMarkup: TelegramReplyMarkup }> {
   if (from?.id) {
     await db
       .update(authIdentities)
@@ -278,10 +319,56 @@ async function renderStartResponse(
       );
   }
 
+  if (startArg && startArg.startsWith('login_') && from?.id) {
+    const rawToken = startArg.slice(6);
+    try {
+      const result = await approveTelegramWebLoginToken(db, {
+        rawToken,
+        telegramUser: {
+          id: from.id,
+          firstName: from.first_name,
+          lastName: from.last_name,
+          username: from.username
+        }
+      });
+
+      if (!result.phone) {
+        return {
+          text: [
+            '✅ <b>Signed In to Kampot Coffee Website!</b>',
+            '',
+            'Return to your browser tab — you are now signed in and live order alerts are enabled here.',
+            '',
+            '📱 Tap <b>Share My Phone Number</b> below so our baristas can call you if there is ever an issue with your order.'
+          ].join('\n'),
+          replyMarkup: buildSharePhoneReplyKeyboard()
+        };
+      }
+
+      return {
+        text: [
+          '✅ <b>Signed In to Kampot Coffee Website!</b>',
+          '',
+          `Return to your browser tab — you are signed in and order alerts will be sent here (phone on file: <code>${escapeHtml(result.phone)}</code>).`
+        ].join('\n'),
+        replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+      };
+    } catch (err) {
+      const reason =
+        err instanceof AppError
+          ? err.message
+          : 'This sign-in link has expired. Return to the website and click Continue with Telegram again.';
+      return {
+        text: `⚠️ <b>Could Not Complete Sign-In</b>\n${escapeHtml(reason)}`,
+        replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+      };
+    }
+  }
+
   if (startArg && startArg.startsWith('link_') && from?.id) {
     const rawCode = startArg.slice(5);
     try {
-      await redeemLinkCodeFromTelegramBot(db, {
+      const linked = await redeemLinkCodeFromTelegramBot(db, {
         rawCode,
         telegramUser: {
           id: from.id,
@@ -290,6 +377,30 @@ async function renderStartResponse(
           username: from.username
         }
       });
+
+      const [linkedCustomer] = await db
+        .select({
+          customerPhone: customers.phone,
+          userPhone: authUsers.phone
+        })
+        .from(customers)
+        .leftJoin(authUsers, eq(customers.betterAuthUserId, authUsers.id))
+        .where(eq(customers.id, linked.targetCustomerId))
+        .limit(1);
+
+      const existingPhone = linkedCustomer?.customerPhone ?? linkedCustomer?.userPhone ?? null;
+      if (!existingPhone) {
+        return {
+          text: [
+            '✅ <b>Web & Telegram Accounts Linked!</b>',
+            '',
+            'Your Telegram account is now connected to your Kampot Coffee Web account. Your cart and order history are synced across both platforms.',
+            '',
+            '📱 Tap <b>Share My Phone Number</b> below so baristas can call you if there is ever an issue with your order.'
+          ].join('\n'),
+          replyMarkup: buildSharePhoneReplyKeyboard()
+        };
+      }
 
       return {
         text: [
@@ -625,6 +736,21 @@ async function renderHoursResponse(
   };
 }
 
+function renderPhoneCommandResponse(): {
+  text: string;
+  replyMarkup: TelegramReplyMarkup;
+} {
+  return {
+    text: [
+      '📱 <b>Share Your Contact Phone Number</b>',
+      '',
+      'Tap the button below to share your Telegram-verified phone number with Kampot Coffee.',
+      'Our baristas only use it if they need to call you about an order issue or ingredient substitution.'
+    ].join('\n'),
+    replyMarkup: buildSharePhoneReplyKeyboard()
+  };
+}
+
 function renderHelpResponse(appBaseUrl?: string): {
   text: string;
   replyMarkup: TelegramInlineKeyboardMarkup;
@@ -637,6 +763,7 @@ function renderHelpResponse(appBaseUrl?: string): {
     '/locations — View our 5 Phnom Penh pickup counters',
     '/orders — View your 5 most recent orders',
     '/status [order#] — Track your active order (e.g. <code>/status KC-1001</code>)',
+    '/phone — Share your phone number for barista order alerts',
     '/hours — Check opening hours & open branches',
     '/help — Show this command guide',
     '',
@@ -668,7 +795,7 @@ export async function handleTelegramUpdate(
 
     await botClient.answerCallbackQuery(cq.id);
 
-    let reply: { text: string; replyMarkup: TelegramInlineKeyboardMarkup };
+    let reply: { text: string; replyMarkup: TelegramReplyMarkup };
     switch (data) {
       case 'cmd:menu':
         reply = await renderMenuResponse(db, appBaseUrl);
@@ -698,7 +825,7 @@ export async function handleTelegramUpdate(
   }
 
   const msg = update.message;
-  if (!msg || typeof msg.text !== 'string') {
+  if (!msg) {
     return;
   }
 
@@ -706,9 +833,50 @@ export async function handleTelegramUpdate(
     return;
   }
 
+  if (msg.contact) {
+    if (!msg.from?.id) {
+      return;
+    }
+    if (msg.contact.user_id !== undefined && msg.contact.user_id !== msg.from.id) {
+      await botClient.sendMessage({
+        chatId: msg.chat.id,
+        text: '⚠️ Please tap <b>Share My Phone Number</b> to share your own Telegram contact number.',
+        parseMode: 'HTML',
+        disableWebPagePreview: true,
+        replyMarkup: buildSharePhoneReplyKeyboard()
+      });
+      return;
+    }
+
+    const saved = await saveTelegramVerifiedPhone(db, {
+      telegramUserId: String(msg.from.id),
+      phoneNumber: msg.contact.phone_number,
+      firstName: msg.from.first_name,
+      lastName: msg.from.last_name,
+      username: msg.from.username
+    });
+
+    await botClient.sendMessage({
+      chatId: msg.chat.id,
+      text: [
+        '✅ <b>Phone Number Saved!</b>',
+        '',
+        `We saved <code>${escapeHtml(saved.phone)}</code> to your Kampot Coffee profile so our baristas can call you if there is ever an issue with your order.`
+      ].join('\n'),
+      parseMode: 'HTML',
+      disableWebPagePreview: true,
+      replyMarkup: { remove_keyboard: true }
+    });
+    return;
+  }
+
+  if (typeof msg.text !== 'string') {
+    return;
+  }
+
   const parsed = parseBotCommand(msg.text);
   const telegramUserId = msg.from?.id ? String(msg.from.id) : undefined;
-  let response: { text: string; replyMarkup: TelegramInlineKeyboardMarkup };
+  let response: { text: string; replyMarkup: TelegramReplyMarkup };
 
   if (!parsed) {
     response = {
@@ -733,6 +901,9 @@ export async function handleTelegramUpdate(
       case 'status':
       case 'track':
         response = await renderStatusResponse(db, telegramUserId, parsed.arg, appBaseUrl);
+        break;
+      case 'phone':
+        response = renderPhoneCommandResponse();
         break;
       case 'hours':
         response = await renderHoursResponse(db, appBaseUrl);

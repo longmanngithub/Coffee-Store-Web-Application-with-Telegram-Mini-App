@@ -5,12 +5,14 @@ import type { AppDb } from '../../db/client.js';
 import {
   accountLinkTokens,
   authIdentities,
+  authUsers,
   cartItemOptions,
   cartItems,
   carts,
   customers,
   orders,
-  sessions
+  sessions,
+  telegramLoginTokens
 } from '../../db/schema.js';
 import { hashToken } from '../../lib/crypto.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
@@ -81,12 +83,9 @@ export async function generateAccountLinkCode(
     throw conflict('ALREADY_LINKED', 'Your Web and Telegram accounts are already linked.');
   }
 
-  if (platform === 'web' && !customerRow.betterAuthUserId) {
-    throw badRequest('WEB_ACCOUNT_REQUIRED', 'Sign in with a Web account before generating a link code.');
-  }
-
-  if (platform === 'telegram' && !tgIdentity) {
-    throw badRequest('TELEGRAM_ACCOUNT_REQUIRED', 'A Telegram identity is required.');
+  const initiatorSide: Platform = customerRow.betterAuthUserId ? 'web' : 'telegram';
+  if (initiatorSide === 'telegram' && !tgIdentity) {
+    throw badRequest('TELEGRAM_ACCOUNT_REQUIRED', 'A Telegram or Web account is required.');
   }
 
   const rawCode = generateRawLinkCode();
@@ -106,14 +105,14 @@ export async function generateAccountLinkCode(
     await tx.insert(accountLinkTokens).values({
       codeHash,
       initiatorCustomerId: customerId,
-      initiatorPlatform: platform,
+      initiatorPlatform: initiatorSide,
       expiresAt
     });
   });
 
   const cleanBotUsername = botUsername?.replace(/^@/, '').trim();
   const deepLinkUrl =
-    platform === 'web' && cleanBotUsername
+    initiatorSide === 'web' && cleanBotUsername
       ? `https://t.me/${cleanBotUsername}?start=link_${rawCode}`
       : null;
 
@@ -153,12 +152,46 @@ export async function redeemAccountLinkCode(
     );
   }
 
-  if (token.initiatorPlatform === params.redeemerPlatform) {
+  const [redeemerCustomer] = await db
+    .select({
+      id: customers.id,
+      betterAuthUserId: customers.betterAuthUserId
+    })
+    .from(customers)
+    .where(eq(customers.id, params.redeemerCustomerId))
+    .limit(1);
+
+  if (!redeemerCustomer) {
+    throw notFound('CUSTOMER_NOT_FOUND', 'Customer account not found.');
+  }
+
+  const [redeemerTg] = await db
+    .select({ id: authIdentities.id })
+    .from(authIdentities)
+    .where(
+      and(
+        eq(authIdentities.customerId, redeemerCustomer.id),
+        eq(authIdentities.provider, 'telegram')
+      )
+    )
+    .limit(1);
+
+  if (redeemerCustomer.betterAuthUserId && redeemerTg) {
+    throw conflict('ALREADY_LINKED', 'Your Web and Telegram accounts are already linked.');
+  }
+
+  const redeemerSide: Platform = redeemerCustomer.betterAuthUserId
+    ? 'web'
+    : redeemerTg
+      ? 'telegram'
+      : params.redeemerPlatform;
+
+  if (token.initiatorPlatform === redeemerSide) {
     throw badRequest(
       'LINK_PLATFORM_MISMATCH',
       token.initiatorPlatform === 'web'
-        ? 'Open the Telegram Mini App (or bot link) to redeem a Web link code.'
-        : 'Sign in on the Website to redeem a Telegram link code.'
+        ? 'Open the Telegram Mini App (or sign in with Telegram) to redeem a Web link code.'
+        : 'Sign in with an Email/Web account to redeem a Telegram link code.'
     );
   }
 
@@ -519,4 +552,205 @@ export async function unlinkTelegramAccount(
 
     return { customerId: customerRow.id };
   });
+}
+
+export function normalizePhoneNumber(raw: string): string {
+  const trimmed = raw.trim().replace(/\s+/g, ' ');
+  if (!trimmed) return trimmed;
+  if (!trimmed.startsWith('+') && /^\d/.test(trimmed)) {
+    return `+${trimmed}`;
+  }
+  return trimmed;
+}
+
+export async function upsertTelegramCustomer(
+  db: AppDb,
+  telegramUser: {
+    telegramUserId: string;
+    displayName: string;
+    username?: string;
+    allowsWriteToPm: boolean;
+  }
+): Promise<{ customerId: string; phone: string | null }> {
+  return db.transaction(async (tx) => {
+    const now = new Date();
+    const [existing] = await tx
+      .select({
+        identityId: authIdentities.id,
+        customerId: customers.id,
+        phone: customers.phone,
+        betterAuthUserId: customers.betterAuthUserId
+      })
+      .from(authIdentities)
+      .innerJoin(customers, eq(authIdentities.customerId, customers.id))
+      .where(
+        and(
+          eq(authIdentities.provider, 'telegram'),
+          eq(authIdentities.providerUserId, telegramUser.telegramUserId)
+        )
+      )
+      .limit(1);
+
+    if (existing) {
+      await tx
+        .update(authIdentities)
+        .set({
+          telegramUsername: telegramUser.username ?? null,
+          allowsWriteToPm: telegramUser.allowsWriteToPm,
+          updatedAt: now
+        })
+        .where(eq(authIdentities.id, existing.identityId));
+
+      let resolvedPhone = existing.phone;
+      if (!resolvedPhone && existing.betterAuthUserId) {
+        const [linkedUser] = await tx
+          .select({ phone: authUsers.phone })
+          .from(authUsers)
+          .where(eq(authUsers.id, existing.betterAuthUserId))
+          .limit(1);
+        resolvedPhone = linkedUser?.phone ?? null;
+      }
+
+      return {
+        customerId: existing.customerId,
+        phone: resolvedPhone
+      };
+    }
+
+    const [created] = await tx
+      .insert(customers)
+      .values({
+        displayName: telegramUser.displayName
+      })
+      .returning({ id: customers.id });
+
+    if (!created) {
+      throw new Error('Failed to create Telegram customer.');
+    }
+
+    await tx.insert(authIdentities).values({
+      customerId: created.id,
+      provider: 'telegram',
+      providerUserId: telegramUser.telegramUserId,
+      telegramUsername: telegramUser.username ?? null,
+      allowsWriteToPm: telegramUser.allowsWriteToPm
+    });
+
+    return {
+      customerId: created.id,
+      phone: null
+    };
+  });
+}
+
+export async function approveTelegramWebLoginToken(
+  db: AppDb,
+  params: {
+    rawToken: string;
+    telegramUser: {
+      id: number;
+      firstName?: string;
+      lastName?: string;
+      username?: string;
+    };
+  }
+): Promise<{ customerId: string; phone: string | null }> {
+  const tokenHash = hashToken(params.rawToken.trim());
+  const now = new Date();
+
+  const [tokenRow] = await db
+    .select()
+    .from(telegramLoginTokens)
+    .where(eq(telegramLoginTokens.tokenHash, tokenHash))
+    .limit(1);
+
+  if (!tokenRow || tokenRow.consumedAt !== null || tokenRow.expiresAt <= now) {
+    throw badRequest(
+      'INVALID_OR_EXPIRED_LOGIN_TOKEN',
+      'This sign-in link has expired. Return to the website and click Continue with Telegram again.'
+    );
+  }
+
+  const displayName =
+    [params.telegramUser.firstName, params.telegramUser.lastName]
+      .filter((part): part is string => Boolean(part && part.trim().length > 0))
+      .join(' ')
+      .trim() ||
+    (params.telegramUser.username ? `@${params.telegramUser.username}` : 'Telegram Guest');
+
+  const resolved = await upsertTelegramCustomer(db, {
+    telegramUserId: String(params.telegramUser.id),
+    displayName,
+    username: params.telegramUser.username,
+    allowsWriteToPm: true
+  });
+
+  const [approved] = await db
+    .update(telegramLoginTokens)
+    .set({
+      customerId: resolved.customerId,
+      approvedAt: now
+    })
+    .where(
+      and(
+        eq(telegramLoginTokens.id, tokenRow.id),
+        isNull(telegramLoginTokens.consumedAt),
+        gt(telegramLoginTokens.expiresAt, now)
+      )
+    )
+    .returning({ id: telegramLoginTokens.id });
+
+  if (!approved) {
+    throw badRequest(
+      'INVALID_OR_EXPIRED_LOGIN_TOKEN',
+      'This sign-in link has expired or was already used.'
+    );
+  }
+
+  return resolved;
+}
+
+export async function saveTelegramVerifiedPhone(
+  db: AppDb,
+  params: {
+    telegramUserId: string;
+    phoneNumber: string;
+    firstName?: string;
+    lastName?: string;
+    username?: string;
+  }
+): Promise<{ customerId: string; phone: string }> {
+  const normalizedPhone = normalizePhoneNumber(params.phoneNumber);
+  const displayName =
+    [params.firstName, params.lastName]
+      .filter((part): part is string => Boolean(part && part.trim().length > 0))
+      .join(' ')
+      .trim() ||
+    (params.username ? `@${params.username}` : 'Telegram Guest');
+
+  const { customerId } = await upsertTelegramCustomer(db, {
+    telegramUserId: params.telegramUserId,
+    displayName,
+    username: params.username,
+    allowsWriteToPm: true
+  });
+
+  const now = new Date();
+  const [customerRow] = await db
+    .update(customers)
+    .set({ phone: normalizedPhone, updatedAt: now })
+    .where(eq(customers.id, customerId))
+    .returning({ betterAuthUserId: customers.betterAuthUserId });
+
+  if (customerRow?.betterAuthUserId) {
+    await db
+      .update(authUsers)
+      .set({ phone: normalizedPhone, updatedAt: now })
+      .where(eq(authUsers.id, customerRow.betterAuthUserId));
+  }
+
+  return {
+    customerId,
+    phone: normalizedPhone
+  };
 }

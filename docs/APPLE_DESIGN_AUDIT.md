@@ -54,3 +54,31 @@ The Coffee SPA (`apps/web`) implements a cohesive, non-templated natural artisan
 | Undersized touch targets & destructive cancel prominence | `buttons.md › Role` & `accessibility.md` (`44x44 pt`) | **High** | `min-h-[44px]` on mobile buttons/steppers/option pills; `Cancel Order…` opens confirmation modal with `Keep Order` and required reason | `store.spec.ts` (`addBox.height >= 44`) + `staff-orders.test.tsx` |
 | Sticky mobile CTA bar overlapping/peeking controls | `layout.md › Visual hierarchy` | **High** | Full-bleed `--bg-canvas` sticky bar above `bottom-[calc(3.5rem+var(--safe-bottom))]` (`DrinkDetailPage.tsx`) | `store.spec.ts` bounding-box check (`addBox.y + height <= navBox.y + 1`) + `mobile-configurator-light.png` |
 | Mobile pickup metadata bullet wrapping awkwardly | `typography.md` & `layout.md` | **Medium** | Replaced middot separator with inline `Clock` icon beside `operatingHoursText` (`MenuPage.tsx`) | `mobile-menu-light.png` & `mobile-menu-dark.png` visual re-check |
+
+---
+
+## Apple Design Skill Audit — Sign in with Telegram, Phone Collection & Barista Issue Alerts
+
+> Audited against `.agents/skills/apple-design/SKILL.md` and HIG pages `entering-data.md`, `managing-accounts.md`, `buttons.md`, `modality.md`, `writing.md`, `color.md`, and `accessibility.md`.
+
+### Findings & Resolutions Applied
+
+1. **Low-contrast Telegram link text in Barista Contact Strip (`color.md` & `accessibility.md` — High → Resolved):**
+   - *Finding:* Using Telegram brand blue `#229ED9` directly as `12px` (`0.75rem`) label text on `--bg-canvas` (`#F7F5F0`) yielded ~`2.79:1` contrast, below the `4.5:1` threshold for small text.
+   - *Fix applied in `StaffOrdersPage.tsx` (`CustomerContactChips`):* Kept `@username` text in `--text-primary` (`16.07:1` Light / `16.03:1` Dark) and the icon in `--accent-primary` (`8.94:1` Light / `9.0:1` Dark), aligning with `color.md` ("One color means one thing") while preserving unmistakable Telegram iconography.
+
+2. **Mobile Touch Targets on Contact Chips, Alert Presets & Profile Edit Action (`buttons.md › Best practices` & `accessibility.md` — High → Resolved):**
+   - *Finding:* `36px` height on contact chips, preset pills, and inline phone `Edit`/`Add` buttons was under the `44×44 pt` mobile target guideline.
+   - *Fix applied in `StaffOrdersPage.tsx` & `AuthPage.tsx`:* Upgraded mobile targets to `min-h-[44px]` (`sm:min-h-[36px]` on desktop) with `gap-2` spacing.
+
+3. **Zero-Friction Data Entry & Telegram Contact Pre-Gathering (`entering-data.md › Best practices` — Resolved by Design):**
+   - *Applied:* `CheckoutPage.tsx` and `AuthPage.tsx` prefill the contact phone from `customer.phone`, use `type="tel"` + `inputMode="tel"` + `autoComplete="tel"`, validate dynamically as the user types, disable `Continue to Simulated Payment` until valid required data is entered, and expose 1-tap `Use Telegram Phone` (`WebApp.requestContact`) inside the Mini App and `📱 Share My Phone Number` (`request_contact: true`) inside the Bot.
+
+4. **Quick Choices & Call-First Flow in Barista Issue Alert Modal (`entering-data.md`, `buttons.md › Push buttons`, `modality.md` — Resolved by Design):**
+   - *Applied:* `Alert Customer…` uses a trailing ellipsis (`buttons.md › Desktop (macOS) › Push buttons`), opens a single focused `ModalDialog` with an explicit `Cancel` button (`modality.md`), offers a 1-tap `tel:` call card when a phone number is on file, and provides 3 quick-preset chips (`Out of Ingredient`, `Drink Question`, `Short Delay`) so baristas don't have to type from scratch during rush hours.
+
+5. **Clear Authentication Method Identification & Non-Blocking Deep-Link Sign-In (`managing-accounts.md`, `modality.md` — Resolved by Design):**
+   - *Applied:* `AuthPage.tsx` explicitly labels the button `Continue with Telegram` (`managing-accounts.md`), delays sign-in until checkout/cart action, and pairs automatic polling with an in-modal `Open @<bot> in Telegram` fallback link + `Cancel` button so popup blockers on mobile Safari never trap the user.
+
+6. **Live Order Barista Alert Visibility (`writing.md` & `color.md` — Resolved by Design):**
+   - *Applied:* `OrderDetailPage.tsx` surfaces barista issue alerts in a high-contrast semantic status card (`--signal-preparing-bg`, `--signal-preparing` icon + `"Message from Your Barista"` title + timestamp) rather than relying on color alone, and displays `Contact phone` in the order details list.

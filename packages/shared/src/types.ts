@@ -181,6 +181,10 @@ export interface OrderDto {
   customerId: string;
   sourcePlatform: Platform;
   pickupName: string;
+  contactPhone: string | null;
+  customerEmail?: string | null;
+  customerTelegramUsername?: string | null;
+  customerAllowsTelegramDm?: boolean;
   pickupLocationId: string | null;
   pickupLocationName: string | null;
   pickupLocationAddress: string | null;
@@ -235,6 +239,28 @@ export interface AccountLinkCodeDto {
   code: string;
   expiresAt: string;
   deepLinkUrl: string | null;
+}
+
+export interface TelegramLoginRequestDto {
+  loginToken: string;
+  deepLinkUrl: string;
+  botUsername: string;
+  expiresAt: string;
+}
+
+export interface TelegramLoginPollResponseDto {
+  status: 'pending' | 'authenticated';
+  customer?: CustomerDto;
+}
+
+export interface TelegramWidgetAuthPayload {
+  id: number | string;
+  first_name: string;
+  last_name?: string;
+  username?: string;
+  photo_url?: string;
+  auth_date: number;
+  hash: string;
 }
 
 export interface AdminCustomerDto {

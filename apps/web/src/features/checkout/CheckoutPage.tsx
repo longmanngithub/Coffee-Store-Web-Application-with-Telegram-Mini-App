@@ -1,6 +1,6 @@
 import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Loader2, MapPin } from 'lucide-react';
+import { ArrowLeft, Loader2, MapPin, Phone } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import {
@@ -147,12 +147,14 @@ function StripePaymentForm({
   );
 }
 
+const PHONE_REGEX = /^[+\d][\d\s()-]{5,31}$/;
+
 export function CheckoutPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
-  const { isTelegram, colorScheme } = usePlatform();
-  const { customer, isLoading: authLoading } = useCustomerAuth();
+  const { adapter, isTelegram, colorScheme } = usePlatform();
+  const { customer, isLoading: authLoading, refreshCustomer } = useCustomerAuth();
   const { selectedLocation } = usePickupLocation();
   const { showToast } = useToast();
   const [locationPickerOpen, setLocationPickerOpen] = useState(false);
@@ -180,6 +182,8 @@ export function CheckoutPage() {
   });
 
   const [pickupName, setPickupName] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [importingPhone, setImportingPhone] = useState(false);
   const [activeOrder, setActiveOrder] = useState<OrderDto | null>(null);
   const [paymentSession, setPaymentSession] = useState<PaymentIntentResponseDto | null>(null);
   const [awaitingWebhook, setAwaitingWebhook] = useState(false);
@@ -192,6 +196,12 @@ export function CheckoutPage() {
       setPickupName(customer.displayName);
     }
   }, [customer?.displayName, pickupName]);
+
+  useEffect(() => {
+    if (customer?.phone && !contactPhone) {
+      setContactPhone(customer.phone);
+    }
+  }, [customer?.phone, contactPhone]);
 
   useEffect(() => {
     if (existingOrderQuery.data) {
@@ -229,12 +239,14 @@ export function CheckoutPage() {
     mutationFn: () =>
       api.orders.create({
         pickupName: pickupName.trim(),
+        contactPhone: contactPhone.trim(),
         ...(selectedLocation ? { pickupLocationId: selectedLocation.id } : {})
       }),
     onSuccess: (res) => {
       setActiveOrder(res.order);
       setSearchParams({ orderId: res.order.id }, { replace: true });
       setCheckoutError(null);
+      void refreshCustomer();
     },
     onError: (err) => {
       setCheckoutError(
@@ -242,6 +254,34 @@ export function CheckoutPage() {
       );
     }
   });
+
+  async function handleShareTelegramPhone() {
+    setImportingPhone(true);
+    try {
+      const res = await adapter.requestContact();
+      if (res.phoneNumber) {
+        setContactPhone(res.phoneNumber);
+        adapter.triggerHaptic('success');
+        showToast('Phone number imported from Telegram');
+      } else if (res.shared) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1200));
+        const me = await api.auth.me().catch(() => null);
+        if (me?.customer.phone) {
+          setContactPhone(me.customer.phone);
+          adapter.triggerHaptic('success');
+          showToast('Phone number synced from Telegram');
+        }
+      } else {
+        showToast('Contact sharing was canceled', 'error');
+      }
+    } finally {
+      setImportingPhone(false);
+    }
+  }
+
+  const trimmedPhone = contactPhone.trim();
+  const isPhoneValid = PHONE_REGEX.test(trimmedPhone);
+  const showPhoneHintError = trimmedPhone.length > 0 && !isPhoneValid;
 
   const cancelOrderMutation = useMutation({
     mutationFn: (orderId: string) => api.orders.cancelUnpaid(orderId),
@@ -459,28 +499,78 @@ export function CheckoutPage() {
         </section>
       ) : null}
 
-      {/* Step 1: Review Cart & Confirm Pickup Name */}
+      {/* Step 1: Review Cart & Confirm Pickup Name + Contact Phone */}
       {!activeOrder && cart ? (
         <div className="space-y-5">
-          <div className="surface-card rounded-2xl p-4 space-y-2">
-            <label htmlFor="pickup-name" className="block text-[0.9375rem] font-semibold">
-              Name for Pickup Counter
-            </label>
-            <input
-              id="pickup-name"
-              type="text"
-              maxLength={80}
-              required
-              value={pickupName}
-              onChange={(e) => setPickupName(e.target.value)}
-              placeholder="Your name"
-              className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
-              style={{
-                backgroundColor: 'var(--bg-canvas)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-primary)'
-              }}
-            />
+          <div className="surface-card rounded-2xl p-4 space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="pickup-name" className="block text-[0.9375rem] font-semibold">
+                Name for Pickup Counter
+              </label>
+              <input
+                id="pickup-name"
+                type="text"
+                maxLength={80}
+                required
+                autoComplete="name"
+                value={pickupName}
+                onChange={(e) => setPickupName(e.target.value)}
+                placeholder="Your name"
+                className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              />
+            </div>
+
+            <div className="space-y-1.5 border-t pt-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="contact-phone" className="block text-[0.9375rem] font-semibold">
+                  Contact Phone Number
+                </label>
+                {isTelegram ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    loading={importingPhone}
+                    loadingLabel="Sharing…"
+                    onClick={() => void handleShareTelegramPhone()}
+                  >
+                    <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Use Telegram Phone</span>
+                  </Button>
+                ) : null}
+              </div>
+              <input
+                id="contact-phone"
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                required
+                maxLength={32}
+                value={contactPhone}
+                onChange={(e) => setContactPhone(e.target.value)}
+                placeholder="+855 12 345 678"
+                aria-invalid={showPhoneHintError || undefined}
+                className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: showPhoneHintError ? 'var(--signal-danger)' : 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              />
+              <p
+                className="text-[0.8125rem]"
+                style={{ color: showPhoneHintError ? 'var(--signal-danger)' : 'var(--text-secondary)' }}
+              >
+                {showPhoneHintError
+                  ? 'Enter at least 6 digits (e.g. +855 12 345 678).'
+                  : 'Required so your barista can call you if an item is unavailable.'}
+              </p>
+            </div>
           </div>
 
           <CupTicket
@@ -503,6 +593,7 @@ export function CheckoutPage() {
             className="w-full"
             disabled={
               !pickupName.trim() ||
+              !isPhoneValid ||
               !store?.isOpen ||
               (selectedLocation ? !selectedLocation.isOpen : false)
             }

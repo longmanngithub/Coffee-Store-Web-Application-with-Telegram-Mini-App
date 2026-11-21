@@ -155,6 +155,7 @@ describe('StaffUsersPage', () => {
           customerId: 'cust-1',
           sourcePlatform: 'web',
           pickupName: 'Maya Bean',
+          contactPhone: '+855 12 345 678',
           pickupLocationId: null,
           pickupLocationName: 'Kampot Coffee — BKK1 Flagship',
           pickupLocationAddress: '#28 Street 306',

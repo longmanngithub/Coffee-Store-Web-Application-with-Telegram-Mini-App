@@ -6,11 +6,18 @@ import {
   TEMPERATURE_MODES
 } from './enums.js';
 
+export const phoneSchema = z
+  .string()
+  .trim()
+  .min(6, 'Enter a valid phone number (at least 6 digits).')
+  .max(32, 'Phone number must be 32 characters or fewer.')
+  .regex(/^[+\d][\d\s()-]{5,31}$/, 'Enter a valid phone number (e.g. +855 12 345 678).');
+
 export const webRegisterSchema = z.object({
   email: z.string().trim().email().max(255).transform((v) => v.toLowerCase()),
   password: z.string().min(8).max(128),
   displayName: z.string().trim().min(1).max(80),
-  phone: z.string().trim().min(4).max(32).optional()
+  phone: phoneSchema.optional()
 });
 
 export const webLoginSchema = z.object({
@@ -65,7 +72,35 @@ export const updateCartItemSchema = z
 
 export const createOrderSchema = z.object({
   pickupName: z.string().trim().min(1).max(80),
+  contactPhone: phoneSchema,
   pickupLocationId: z.string().uuid().optional()
+});
+
+export const updateCustomerProfileSchema = z
+  .object({
+    displayName: z.string().trim().min(1).max(80).optional(),
+    phone: phoneSchema.nullable().optional()
+  })
+  .refine((data) => data.displayName !== undefined || data.phone !== undefined, {
+    message: 'Provide a display name or phone number to update.'
+  });
+
+export const telegramLoginPollSchema = z.object({
+  loginToken: z.string().trim().min(16).max(128)
+});
+
+export const telegramWidgetAuthSchema = z.object({
+  id: z.union([z.number().int().positive(), z.string().trim().min(1)]),
+  first_name: z.string().trim().min(1).max(120),
+  last_name: z.string().trim().max(120).optional(),
+  username: z.string().trim().max(120).optional(),
+  photo_url: z.string().trim().url().max(500).optional(),
+  auth_date: z.coerce.number().int().positive(),
+  hash: z.string().trim().regex(/^[0-9a-f]{64}$/i, 'Invalid Telegram signature hash.')
+});
+
+export const sendOrderIssueAlertSchema = z.object({
+  message: z.string().trim().min(3, 'Enter a message for the customer.').max(400)
 });
 
 export const updateOrderStatusSchema = z.object({

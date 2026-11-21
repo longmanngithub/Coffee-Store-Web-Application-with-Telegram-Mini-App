@@ -19,7 +19,11 @@ import { parseEnv, type AppEnv } from '../src/config/env.js';
 import { createDb, type AppDb } from '../src/db/client.js';
 import { runMigrations } from '../src/db/migrate.js';
 import { seedDatabase } from '../src/db/seed.js';
-import type { EmailSender } from '../src/lib/email.js';
+import type {
+  EmailSender,
+  OrderIssueAlertEmailPayload,
+  OrderStatusEmailPayload
+} from '../src/lib/email.js';
 import type {
   CreatePaymentIntentInput,
   StripeGateway,
@@ -27,6 +31,7 @@ import type {
 } from '../src/modules/payments/gateway.js';
 import type { TelegramBotClient, TelegramBotCommand } from '../src/modules/telegram/bot.js';
 import type {
+  OrderIssueAlertPayload,
   OrderNotificationPayload,
   TelegramNotificationResult,
   TelegramNotifier
@@ -119,6 +124,7 @@ class TestStripeGateway implements StripeGateway {
 
 class SpyTelegramNotifier implements TelegramNotifier {
   readonly sent: OrderNotificationPayload[] = [];
+  readonly alerts: OrderIssueAlertPayload[] = [];
   private nextMessageId = 9001;
 
   async notifyOrderStatus(payload: OrderNotificationPayload): Promise<TelegramNotificationResult> {
@@ -127,6 +133,10 @@ class SpyTelegramNotifier implements TelegramNotifier {
       return { messageId: payload.existingMessageId };
     }
     return { messageId: this.nextMessageId++ };
+  }
+
+  async notifyOrderIssueAlert(payload: OrderIssueAlertPayload): Promise<void> {
+    this.alerts.push(payload);
   }
 }
 
@@ -152,6 +162,8 @@ class SpyTelegramBotClient implements TelegramBotClient {
 class SpyEmailSender implements EmailSender {
   readonly verificationEmails: Array<{ to: string; name: string; verifyUrl: string }> = [];
   readonly passwordResetEmails: Array<{ to: string; name: string; resetUrl: string }> = [];
+  readonly orderStatusEmails: OrderStatusEmailPayload[] = [];
+  readonly orderIssueAlertEmails: OrderIssueAlertEmailPayload[] = [];
 
   async sendVerificationEmail(params: {
     to: string;
@@ -167,6 +179,14 @@ class SpyEmailSender implements EmailSender {
     resetUrl: string;
   }): Promise<void> {
     this.passwordResetEmails.push(params);
+  }
+
+  async sendOrderStatusEmail(params: OrderStatusEmailPayload): Promise<void> {
+    this.orderStatusEmails.push(params);
+  }
+
+  async sendOrderIssueAlertEmail(params: OrderIssueAlertEmailPayload): Promise<void> {
+    this.orderIssueAlertEmails.push(params);
   }
 }
 
@@ -584,7 +604,11 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       method: 'POST',
       url: '/api/orders',
       headers: { authorization: `Bearer ${tgToken}` },
-      payload: { pickupName: 'Alex', pickupLocationId: toulKork.id }
+      payload: {
+        pickupName: 'Alex',
+        contactPhone: '+855 12 345 678',
+        pickupLocationId: toulKork.id
+      }
     });
     expect(orderRes.statusCode).toBe(201);
     const createdOrder = orderRes.json().order as OrderDto;
@@ -909,7 +933,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       method: 'POST',
       url: '/api/orders',
       headers: { authorization: `Bearer ${tgToken}` },
-      payload: { pickupName: 'Alex' }
+      payload: { pickupName: 'Alex', contactPhone: '+855 12 345 678' }
     });
     expect(closedOrderTry.statusCode).toBe(409);
     expect(closedOrderTry.json().error.code).toBe('STORE_CLOSED');
@@ -980,7 +1004,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
         method: 'POST',
         url: '/api/orders',
         headers: { authorization: `Bearer ${tgToken}` },
-        payload: { pickupName: 'Sam' }
+        payload: { pickupName: 'Sam', contactPhone: '+855 12 111 222' }
       })
     ).json().order as OrderDto;
 
@@ -1013,7 +1037,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
         method: 'POST',
         url: '/api/orders',
         headers: { authorization: `Bearer ${tgToken}` },
-        payload: { pickupName: 'Sam' }
+        payload: { pickupName: 'Sam', contactPhone: '+855 12 111 222' }
       })
     ).json().order as OrderDto;
 
@@ -1158,7 +1182,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       method: 'POST',
       url: '/api/orders',
       headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: webCookie },
-      payload: { pickupName: 'Linker Web' }
+      payload: { pickupName: 'Linker Web', contactPhone: '+855 12 999 000' }
     });
     const webOrder = webOrderRes.json().order as OrderDto;
     const webPi = (
@@ -1212,7 +1236,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
         method: 'POST',
         url: '/api/orders',
         headers: { authorization: `Bearer ${tgTokenA}` },
-        payload: { pickupName: 'Linker TG' }
+        payload: { pickupName: 'Linker TG', contactPhone: '+855 12 888 777' }
       })
     ).json().order as OrderDto;
 
@@ -1465,5 +1489,182 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     expect(reVerifyTgRes.statusCode).toBe(200);
     expect(reVerifyTgRes.json().customer.hasWebAccount).toBe(false);
     expect(reVerifyTgRes.json().customer.hasTelegramAccount).toBe(true);
+  });
+
+  it('supports Web Sign in with Telegram deep-link login, bot verified contact sharing, SMTP order status emails, and barista issue alerts', async () => {
+    // 1. Browser requests a Telegram deep-link login session
+    const loginReqRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/telegram/login-request',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' }
+    });
+    expect(loginReqRes.statusCode).toBe(200);
+    const { loginToken, deepLinkUrl } = loginReqRes.json() as {
+      loginToken: string;
+      deepLinkUrl: string;
+    };
+    expect(deepLinkUrl).toContain('https://t.me/KampotCoffeeTestBot?start=login_');
+
+    // Polling before approval returns pending
+    const pollPending = await app.inject({
+      method: 'POST',
+      url: '/api/auth/telegram/login-poll',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: { loginToken }
+    });
+    expect(pollPending.statusCode).toBe(200);
+    expect(pollPending.json().status).toBe('pending');
+
+    // 2. Customer taps Start in Telegram Bot -> approves login and prompts to share phone
+    const botApprove = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/telegram',
+      headers: { 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET! },
+      payload: {
+        message: {
+          message_id: 50,
+          chat: { id: 999111, type: 'private' },
+          from: { id: 999111, first_name: 'Nora', username: 'noracafe' },
+          text: `/start login_${loginToken}`
+        }
+      }
+    });
+    expect(botApprove.statusCode).toBe(200);
+    expect(telegramBotClient.messages.at(-1)?.text).toContain('Signed In to Kampot Coffee Website');
+
+    // 3. Browser polls again -> receives coffee_tg_web_sid cookie and authenticated customer
+    const pollApproved = await app.inject({
+      method: 'POST',
+      url: '/api/auth/telegram/login-poll',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: { loginToken }
+    });
+    expect(pollApproved.statusCode).toBe(200);
+    expect(pollApproved.json().status).toBe('authenticated');
+    expect(pollApproved.json().customer).toMatchObject({
+      displayName: 'Nora',
+      platform: 'web',
+      hasTelegramAccount: true,
+      allowsWriteToPm: true,
+      telegramUsername: 'noracafe'
+    });
+    const tgWebCookie = extractCookieHeader(pollApproved.headers['set-cookie']);
+
+    // 4. Customer shares verified phone number via Telegram Bot contact button
+    const contactShare = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/telegram',
+      headers: { 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET! },
+      payload: {
+        message: {
+          message_id: 51,
+          chat: { id: 999111, type: 'private' },
+          from: { id: 999111, first_name: 'Nora', username: 'noracafe' },
+          contact: { phone_number: '85512777888', first_name: 'Nora', user_id: 999111 }
+        }
+      }
+    });
+    expect(contactShare.statusCode).toBe(200);
+    expect(telegramBotClient.messages.at(-1)?.text).toContain('+85512777888');
+
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { host: 'localhost:5173', cookie: tgWebCookie }
+    });
+    expect(meRes.statusCode).toBe(200);
+    expect(meRes.json().customer.phone).toBe('+85512777888');
+
+    // 5. Also verify email+telegram linked order dispatches SMTP status email + barista issue alert
+    const emailReg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-up/email',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: {
+        email: 'alerts@example.com',
+        password: 'password123',
+        name: 'Alert Customer'
+      }
+    });
+    const emailCookie = extractCookieHeader(emailReg.headers['set-cookie']);
+
+    const espressoDetail = (
+      await app.inject({ method: 'GET', url: '/api/menu/espresso' })
+    ).json().product as ProductDetailDto;
+    const espSweet0 = espressoDetail.optionGroups
+      .find((g) => g.code === 'sweetness')!
+      .values.find((v) => v.code === '0')!.id;
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/cart/items',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: emailCookie },
+      payload: { productId: espressoDetail.id, quantity: 1, optionValueIds: [espSweet0] }
+    });
+
+    const orderRes = await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: emailCookie },
+      payload: { pickupName: 'Alert Customer', contactPhone: '+855 12 444 555' }
+    });
+    expect(orderRes.statusCode).toBe(201);
+    const alertOrder = orderRes.json().order as OrderDto;
+    expect(alertOrder.contactPhone).toBe('+855 12 444 555');
+
+    const piRes = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/orders/${alertOrder.id}/payment-intent`,
+        headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: emailCookie }
+      })
+    ).json() as PaymentIntentResponseDto;
+
+    const paidEvt = stripeGateway.buildSignedWebhook(
+      'evt_email_status_paid',
+      'payment_intent.succeeded',
+      { id: piRes.paymentIntentId, amount: alertOrder.totalCents },
+      env.STRIPE_WEBHOOK_SECRET
+    );
+    await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/stripe',
+      headers: { 'content-type': 'application/json', 'stripe-signature': paidEvt.header },
+      payload: paidEvt.payload
+    });
+
+    expect(
+      emailSender.orderStatusEmails.some(
+        (e) => e.to === 'alerts@example.com' && e.orderNumber === alertOrder.orderNumber && e.status === 'paid'
+      )
+    ).toBe(true);
+
+    // 6. Barista sends an issue alert via POST /api/staff/orders/:orderId/alert
+    const { cookie: staffCookie } = await signInWithBetterAuth(
+      app,
+      env.SEED_STAFF_EMAIL,
+      env.SEED_STAFF_PASSWORD
+    );
+    const alertRes = await app.inject({
+      method: 'POST',
+      url: `/api/staff/orders/${alertOrder.id}/alert`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: staffCookie },
+      payload: { message: 'Out of oat milk — would almond milk work?' }
+    });
+    expect(alertRes.statusCode).toBe(200);
+    expect(alertRes.json().channels).toEqual({ telegramSent: false, emailSent: true });
+    expect(
+      emailSender.orderIssueAlertEmails.some(
+        (e) =>
+          e.to === 'alerts@example.com' &&
+          e.orderNumber === alertOrder.orderNumber &&
+          e.message.includes('Out of oat milk')
+      )
+    ).toBe(true);
+    expect(
+      (alertRes.json().order as OrderDto).statusEvents?.some((ev) =>
+        ev.note?.includes('Barista Alert: Out of oat milk')
+      )
+    ).toBe(true);
   });
 });

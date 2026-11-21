@@ -48,6 +48,7 @@ declare module 'fastify' {
 }
 
 const MUTATING_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
+export const TELEGRAM_WEB_SESSION_COOKIE = 'coffee_tg_web_sid';
 
 export function assertAllowedOrigin(request: FastifyRequest, env: AppEnv): void {
   if (!MUTATING_METHODS.has(request.method.toUpperCase())) {
@@ -74,6 +75,83 @@ export function createAuthMiddleware(
   env: AppEnv,
   betterAuth: BetterAuthInstance
 ) {
+  async function resolveSessionCustomerContext(
+    sessionRow: {
+      sessionId: string;
+      customerId: string | null;
+      displayName: string;
+      phone: string | null;
+      betterAuthUserId: string | null;
+    },
+    platform: Platform
+  ): Promise<CustomerAuthContext> {
+    if (!sessionRow.customerId) {
+      throw unauthorized('SESSION_EXPIRED', 'Your session has expired. Please sign in again.');
+    }
+
+    const [[identity], [linkedUser], authMethods] = await Promise.all([
+      db
+        .select({
+          providerUserId: authIdentities.providerUserId,
+          telegramUsername: authIdentities.telegramUsername,
+          allowsWriteToPm: authIdentities.allowsWriteToPm
+        })
+        .from(authIdentities)
+        .where(
+          and(
+            eq(authIdentities.customerId, sessionRow.customerId),
+            eq(authIdentities.provider, 'telegram')
+          )
+        )
+        .limit(1),
+      sessionRow.betterAuthUserId
+        ? db
+            .select({
+              id: authUsers.id,
+              name: authUsers.name,
+              email: authUsers.email,
+              emailVerified: authUsers.emailVerified,
+              image: authUsers.image,
+              phone: authUsers.phone,
+              role: authUsers.role,
+              banned: authUsers.banned
+            })
+            .from(authUsers)
+            .where(eq(authUsers.id, sessionRow.betterAuthUserId))
+            .limit(1)
+        : Promise.resolve([undefined]),
+      loadCustomerAuthMethods(db, sessionRow.betterAuthUserId, true)
+    ]);
+
+    if (linkedUser?.banned) {
+      throw forbidden('ACCOUNT_DISABLED', 'This account has been deactivated.');
+    }
+
+    const hasTelegram = Boolean(identity);
+    const resolvedMethods = hasTelegram
+      ? authMethods
+      : authMethods.filter((m) => m !== 'telegram');
+
+    return {
+      sessionId: sessionRow.sessionId,
+      customerId: sessionRow.customerId,
+      betterAuthUserId: linkedUser?.id ?? null,
+      platform,
+      displayName: linkedUser?.name ?? sessionRow.displayName,
+      phone: sessionRow.phone ?? linkedUser?.phone ?? null,
+      email: linkedUser?.email ?? null,
+      emailVerified: linkedUser?.emailVerified ?? false,
+      image: linkedUser?.image ?? null,
+      role: normalizeUserRole(linkedUser?.role),
+      hasWebAccount: Boolean(linkedUser),
+      hasTelegramAccount: hasTelegram,
+      authMethods: resolvedMethods,
+      telegramUserId: identity?.providerUserId ?? null,
+      telegramUsername: identity?.telegramUsername ?? null,
+      allowsWriteToPm: identity?.allowsWriteToPm ?? false
+    };
+  }
+
   async function authenticateCustomer(
     request: FastifyRequest,
     options?: { freshSession?: boolean }
@@ -111,63 +189,7 @@ export function createAuthMiddleware(
         throw unauthorized('SESSION_EXPIRED', 'Your session has expired. Please sign in again.');
       }
 
-      const [[identity], [linkedUser], authMethods] = await Promise.all([
-        db
-          .select({
-            providerUserId: authIdentities.providerUserId,
-            telegramUsername: authIdentities.telegramUsername,
-            allowsWriteToPm: authIdentities.allowsWriteToPm
-          })
-          .from(authIdentities)
-          .where(
-            and(
-              eq(authIdentities.customerId, sessionRow.customerId),
-              eq(authIdentities.provider, 'telegram')
-            )
-          )
-          .limit(1),
-        sessionRow.betterAuthUserId
-          ? db
-              .select({
-                id: authUsers.id,
-                name: authUsers.name,
-                email: authUsers.email,
-                emailVerified: authUsers.emailVerified,
-                image: authUsers.image,
-                phone: authUsers.phone,
-                role: authUsers.role,
-                banned: authUsers.banned
-              })
-              .from(authUsers)
-              .where(eq(authUsers.id, sessionRow.betterAuthUserId))
-              .limit(1)
-          : Promise.resolve([undefined]),
-        loadCustomerAuthMethods(db, sessionRow.betterAuthUserId, true)
-      ]);
-
-      if (linkedUser?.banned) {
-        throw forbidden('ACCOUNT_DISABLED', 'This account has been deactivated.');
-      }
-
-      const ctx: CustomerAuthContext = {
-        sessionId: sessionRow.sessionId,
-        customerId: sessionRow.customerId,
-        betterAuthUserId: linkedUser?.id ?? null,
-        platform: 'telegram',
-        displayName: linkedUser?.name ?? sessionRow.displayName,
-        phone: sessionRow.phone ?? linkedUser?.phone ?? null,
-        email: linkedUser?.email ?? null,
-        emailVerified: linkedUser?.emailVerified ?? false,
-        image: linkedUser?.image ?? null,
-        role: normalizeUserRole(linkedUser?.role),
-        hasWebAccount: Boolean(linkedUser),
-        hasTelegramAccount: true,
-        authMethods,
-        telegramUserId: identity?.providerUserId ?? null,
-        telegramUsername: identity?.telegramUsername ?? null,
-        allowsWriteToPm: identity?.allowsWriteToPm ?? false
-      };
-
+      const ctx = await resolveSessionCustomerContext(sessionRow, 'telegram');
       request.customerAuth = ctx;
       return ctx;
     }
@@ -178,6 +200,38 @@ export function createAuthMiddleware(
     });
 
     if (!session) {
+      const tgWebCookie = request.cookies?.[TELEGRAM_WEB_SESSION_COOKIE]?.trim();
+      if (tgWebCookie) {
+        assertAllowedOrigin(request, env);
+        const tokenHash = hashToken(tgWebCookie);
+        const now = new Date();
+
+        const [tgWebRow] = await db
+          .select({
+            sessionId: sessions.id,
+            customerId: sessions.customerId,
+            displayName: customers.displayName,
+            phone: customers.phone,
+            betterAuthUserId: customers.betterAuthUserId
+          })
+          .from(sessions)
+          .innerJoin(customers, eq(sessions.customerId, customers.id))
+          .where(
+            and(
+              eq(sessions.tokenHash, tokenHash),
+              eq(sessions.platform, 'web'),
+              gt(sessions.expiresAt, now)
+            )
+          )
+          .limit(1);
+
+        if (tgWebRow && tgWebRow.customerId) {
+          const ctx = await resolveSessionCustomerContext(tgWebRow, 'web');
+          request.customerAuth = ctx;
+          return ctx;
+        }
+      }
+
       throw unauthorized('UNAUTHENTICATED', 'Authentication required.');
     }
 

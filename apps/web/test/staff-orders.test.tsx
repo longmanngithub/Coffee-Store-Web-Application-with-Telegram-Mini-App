@@ -16,6 +16,10 @@ const samplePaidOrder: OrderDto = {
   customerId: 'cust-1',
   sourcePlatform: 'telegram',
   pickupName: 'Alex',
+  contactPhone: '+855 12 345 678',
+  customerEmail: 'alex@example.com',
+  customerTelegramUsername: 'alextg',
+  customerAllowsTelegramDm: true,
   pickupLocationId: 'loc-bkk1',
   pickupLocationName: 'Kampot Coffee — BKK1 Flagship',
   pickupLocationAddress: '#28 Street 306, Sangkat Boeung Keng Kang 1, Phnom Penh',
@@ -90,6 +94,44 @@ describe('StaffOrdersPage queue actions', () => {
     expect(updateSpy).toHaveBeenCalledWith('order-1', {
       status: 'canceled',
       cancelReason: 'Out of oat milk'
+    });
+  });
+
+  it('displays customer phone tel: link, Telegram handle, and sends barista issue alert', async () => {
+    vi.spyOn(api.staffOrders, 'list').mockResolvedValue({ orders: [samplePaidOrder] });
+    const alertSpy = vi.spyOn(api.staffOrders, 'sendAlert').mockResolvedValue({
+      ok: true,
+      channels: { telegramSent: true, emailSent: true },
+      order: samplePaidOrder
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
+
+    render(
+      <QueryClientProvider client={qc}>
+        <PlatformProvider overrideAdapter={createWebAdapter()}>
+          <ToastProvider>
+            <MemoryRouter>
+              <StaffOrdersPage />
+            </MemoryRouter>
+          </ToastProvider>
+        </PlatformProvider>
+      </QueryClientProvider>
+    );
+
+    const callLink = await screen.findByRole('link', { name: /Call Alex at \+855 12 345 678/i });
+    expect(callLink).toHaveAttribute('href', 'tel:+85512345678');
+
+    const tgLink = screen.getByRole('link', { name: /Message @alextg on Telegram/i });
+    expect(tgLink).toHaveAttribute('href', 'https://t.me/alextg');
+
+    await user.click(screen.getByRole('button', { name: /Alert Customer…/i }));
+    await user.click(await screen.findByRole('button', { name: 'Out of Ingredient' }));
+    await user.click(screen.getByRole('button', { name: 'Send Alert' }));
+
+    expect(alertSpy).toHaveBeenCalledWith('order-1', {
+      message: expect.stringContaining('out of an item or milk option')
     });
   });
 });

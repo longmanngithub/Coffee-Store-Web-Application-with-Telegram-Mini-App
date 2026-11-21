@@ -18,6 +18,12 @@ export interface TelegramWebAppSdk {
   setBackgroundColor?: (color: string) => void;
   openLink?: (url: string) => void;
   requestWriteAccess?: (callback?: (granted: boolean) => void) => void;
+  requestContact?: (
+    callback?: (
+      shared: boolean,
+      response?: { responseUnsafe?: { contact?: { phone_number?: string } } }
+    ) => void
+  ) => void;
   onEvent?: (eventType: string, callback: () => void) => void;
   offEvent?: (eventType: string, callback: () => void) => void;
   BackButton?: {

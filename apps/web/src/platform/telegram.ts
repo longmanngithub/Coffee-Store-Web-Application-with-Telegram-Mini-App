@@ -109,6 +109,29 @@ export function createTelegramAdapter(): PlatformAdapter {
       });
     },
 
+    requestContact(): Promise<{ shared: boolean; phoneNumber?: string }> {
+      return new Promise((resolve) => {
+        if (!tg?.requestContact) {
+          resolve({ shared: false });
+          return;
+        }
+        try {
+          tg.requestContact((shared, response) => {
+            const rawPhone = response?.responseUnsafe?.contact?.phone_number;
+            const phoneNumber =
+              typeof rawPhone === 'string' && rawPhone.trim().length > 0
+                ? rawPhone.trim().startsWith('+')
+                  ? rawPhone.trim()
+                  : `+${rawPhone.trim()}`
+                : undefined;
+            resolve({ shared: Boolean(shared), phoneNumber });
+          });
+        } catch {
+          resolve({ shared: false });
+        }
+      });
+    },
+
     triggerHaptic(type) {
       try {
         if (type === 'light') {

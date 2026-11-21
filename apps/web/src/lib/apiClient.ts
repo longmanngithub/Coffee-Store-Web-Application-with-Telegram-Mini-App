@@ -20,6 +20,9 @@ import type {
   StaffRole,
   StaffUserDto,
   StoreSettingsDto,
+  TelegramLoginPollResponseDto,
+  TelegramLoginRequestDto,
+  TelegramWidgetAuthPayload,
   TemperatureMode
 } from '@coffee/shared';
 
@@ -151,6 +154,29 @@ export const api = {
       request<{ allowsWriteToPm: boolean }>('/api/auth/telegram/write-access', {
         method: 'POST'
       }),
+    requestTelegramLogin: () =>
+      request<TelegramLoginRequestDto>('/api/auth/telegram/login-request', {
+        method: 'POST'
+      }),
+    pollTelegramLogin: (loginToken: string) =>
+      request<TelegramLoginPollResponseDto>('/api/auth/telegram/login-poll', {
+        method: 'POST',
+        body: JSON.stringify({ loginToken })
+      }),
+    telegramWidgetLogin: (payload: TelegramWidgetAuthPayload) =>
+      request<{ customer: CustomerDto }>('/api/auth/telegram/widget', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    telegramWebLogout: () =>
+      request<{ ok: boolean }>('/api/auth/telegram/logout', {
+        method: 'POST'
+      }),
+    updateProfile: (payload: { displayName?: string; phone?: string | null }) =>
+      request<{ customer: CustomerDto }>('/api/auth/profile', {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
     createLinkCode: () =>
       request<AccountLinkCodeDto>('/api/auth/link/code', {
         method: 'POST'
@@ -198,7 +224,7 @@ export const api = {
   },
 
   orders: {
-    create: (payload: { pickupName: string; pickupLocationId?: string }) =>
+    create: (payload: { pickupName: string; contactPhone: string; pickupLocationId?: string }) =>
       request<{ order: OrderDto }>('/api/orders', {
         method: 'POST',
         body: JSON.stringify(payload)
@@ -266,6 +292,15 @@ export const api = {
     ) =>
       request<{ order: OrderDto }>(`/api/staff/orders/${orderId}/status`, {
         method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    sendAlert: (orderId: string, payload: { message: string }) =>
+      request<{
+        ok: boolean;
+        channels: { telegramSent: boolean; emailSent: boolean };
+        order: OrderDto;
+      }>(`/api/staff/orders/${orderId}/alert`, {
+        method: 'POST',
         body: JSON.stringify(payload)
       })
   },

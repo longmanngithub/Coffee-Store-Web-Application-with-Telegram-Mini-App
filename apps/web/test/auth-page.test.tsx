@@ -30,6 +30,7 @@ function renderAuthPage(options: {
       logout: vi.fn(),
       refreshCustomer: vi.fn(),
       applyLinkedCustomer: vi.fn(),
+      updateProfile: vi.fn(),
       markWriteAccessGranted: vi.fn()
     })
   );
@@ -138,6 +139,7 @@ describe('AuthPage', () => {
       setBackButton: () => () => {},
       openExternalLink: vi.fn(),
       requestWriteAccess: vi.fn().mockResolvedValue(true),
+      requestContact: vi.fn().mockResolvedValue({ shared: false }),
       triggerHaptic: vi.fn()
     };
 
@@ -218,5 +220,42 @@ describe('AuthPage', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Unlink Telegram' }));
     expect(unlinkSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows Continue with Telegram button when bot username is configured and opens deep-link login dialog', async () => {
+    spies.push(
+      vi.spyOn(api.auth, 'providers').mockResolvedValue({
+        emailPassword: true,
+        google: false,
+        facebook: false,
+        telegramBotUsername: 'KampotCoffeeBot'
+      })
+    );
+    const loginReqSpy = vi.spyOn(api.auth, 'requestTelegramLogin').mockResolvedValue({
+      loginToken: 'tg_login_tok_1234567890',
+      deepLinkUrl: 'https://t.me/KampotCoffeeBot?start=login_tg_login_tok_1234567890',
+      botUsername: 'KampotCoffeeBot',
+      expiresAt: new Date(Date.now() + 600_000).toISOString()
+    });
+    const pollSpy = vi.spyOn(api.auth, 'pollTelegramLogin').mockResolvedValue({
+      status: 'pending'
+    });
+    spies.push(loginReqSpy, pollSpy);
+
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    spies.push(openSpy);
+
+    const user = userEvent.setup();
+    renderAuthPage({ customer: null });
+
+    const tgBtn = await screen.findByRole('button', { name: /Continue with Telegram/i });
+    await user.click(tgBtn);
+
+    expect(loginReqSpy).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Open @KampotCoffeeBot in Telegram/i })).toHaveAttribute(
+      'href',
+      'https://t.me/KampotCoffeeBot?start=login_tg_login_tok_1234567890'
+    );
   });
 });

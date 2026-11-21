@@ -20,5 +20,6 @@ export interface PlatformAdapter {
   setBackButton(visible: boolean, onClick?: () => void): () => void;
   openExternalLink(url: string): void;
   requestWriteAccess(): Promise<boolean>;
+  requestContact(): Promise<{ shared: boolean; phoneNumber?: string }>;
   triggerHaptic(type: 'light' | 'success' | 'error'): void;
 }

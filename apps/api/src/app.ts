@@ -167,9 +167,20 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     betterAuth,
     stripeGateway,
     telegramNotifier,
-    realtimeHub
+    realtimeHub,
+    emailSender,
+    telegramAppBaseUrl
   );
-  registerStaffRoutes(fastify, db, env, betterAuth, telegramNotifier, realtimeHub);
+  registerStaffRoutes(
+    fastify,
+    db,
+    env,
+    betterAuth,
+    telegramNotifier,
+    realtimeHub,
+    emailSender,
+    telegramAppBaseUrl
+  );
   registerRealtimeRoutes(fastify, db, env, betterAuth, realtimeHub);
   registerTelegramRoutes(fastify, db, env, betterAuth, telegramBotClient, telegramAppBaseUrl);
 

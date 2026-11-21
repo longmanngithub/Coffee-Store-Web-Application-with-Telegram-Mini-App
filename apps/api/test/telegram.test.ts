@@ -5,7 +5,8 @@ import {
   DefaultTelegramNotifier,
   formatOrderNotificationHtml
 } from '../src/modules/telegram/notifier.js';
-import { verifyTelegramInitData } from '../src/modules/telegram/verifyInitData.js';
+import { DefaultEmailSender } from '../src/lib/email.js';
+import { verifyTelegramInitData, verifyTelegramWidgetAuth } from '../src/modules/telegram/verifyInitData.js';
 
 function signTelegramInitData(
   fields: Record<string, string>,
@@ -280,5 +281,122 @@ describe('Telegram rich order notifications & single-receipt live edits', () => 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0]?.[0]).toContain('/editMessageText');
     expect(fetchMock.mock.calls[1]?.[0]).toContain('/sendMessage');
+  });
+});
+
+function signTelegramWidgetPayload(
+  fields: Record<string, string | number>,
+  botToken: string
+): string {
+  const entries = Object.entries(fields)
+    .map(([k, v]) => [k, String(v)] as [string, string])
+    .sort(([a], [b]) => a.localeCompare(b));
+  const dataCheckString = entries.map(([k, v]) => `${k}=${v}`).join('\n');
+  const secretKey = crypto.createHash('sha256').update(botToken).digest();
+  return crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
+}
+
+describe('verifyTelegramWidgetAuth', () => {
+  const botToken = '123456:ABC-DEF-TEST-BOT-TOKEN';
+  const nowSec = 1_760_000_000;
+
+  it('verifies valid Telegram Login Widget payload', () => {
+    const base = {
+      id: 99887766,
+      first_name: 'Maya',
+      last_name: 'Bean',
+      username: 'mayabean',
+      auth_date: nowSec - 15
+    };
+    const hash = signTelegramWidgetPayload(base, botToken);
+
+    const verified = verifyTelegramWidgetAuth({ ...base, hash }, botToken, 900, nowSec);
+    expect(verified).toEqual({
+      telegramUserId: '99887766',
+      firstName: 'Maya',
+      lastName: 'Bean',
+      username: 'mayabean',
+      allowsWriteToPm: true,
+      displayName: 'Maya Bean'
+    });
+  });
+
+  it('rejects tampered widget signature and expired auth_date', () => {
+    const base = {
+      id: 99887766,
+      first_name: 'Maya',
+      auth_date: nowSec - 15
+    };
+    const hash = signTelegramWidgetPayload(base, botToken);
+
+    expect(() =>
+      verifyTelegramWidgetAuth({ ...base, first_name: 'Mallory', hash }, botToken, 900, nowSec)
+    ).toThrow(/Invalid Telegram login signature/);
+
+    const expiredBase = { id: 99887766, first_name: 'Maya', auth_date: nowSec - 901 };
+    const expiredHash = signTelegramWidgetPayload(expiredBase, botToken);
+    expect(() =>
+      verifyTelegramWidgetAuth({ ...expiredBase, hash: expiredHash }, botToken, 900, nowSec)
+    ).toThrow(/expired/);
+  });
+});
+
+describe('DefaultEmailSender order notifications', () => {
+  it('logs rich order status and barista issue alert emails in local fallback mode', async () => {
+    const logged: Array<{ obj: Record<string, unknown>; msg: string }> = [];
+    const sender = new DefaultEmailSender({
+      smtpHost: 'smtp.gmail.com',
+      smtpPort: 465,
+      from: 'Kampot Coffee <noreply@kampotcoffee.local>',
+      logger: {
+        info(obj, msg) {
+          logged.push({ obj, msg });
+        },
+        warn() {}
+      }
+    });
+
+    await sender.sendOrderStatusEmail({
+      to: 'maya@example.com',
+      customerName: 'Maya Bean',
+      orderId: 'order-1',
+      orderNumber: 'KC-1042',
+      status: 'preparing',
+      pickupName: 'Maya Bean',
+      contactPhone: '+855 12 345 678',
+      storeName: 'Kampot Coffee',
+      pickupLocationName: 'Kampot Coffee — BKK1 Flagship',
+      pickupAddress: '#28 Street 306, Phnom Penh',
+      totalCents: 800,
+      currency: 'USD',
+      estimatedPrepMinutes: 5,
+      items: [
+        {
+          productName: 'Caffe Latte',
+          quantity: 1,
+          lineTotalCents: 800,
+          modifiers: ['Iced', 'Oat Milk']
+        }
+      ],
+      orderUrl: 'http://localhost:5173/orders/order-1'
+    });
+
+    await sender.sendOrderIssueAlertEmail({
+      to: 'maya@example.com',
+      customerName: 'Maya Bean',
+      orderId: 'order-1',
+      orderNumber: 'KC-1042',
+      pickupName: 'Maya Bean',
+      storeName: 'Kampot Coffee',
+      pickupLocationName: 'Kampot Coffee — BKK1 Flagship',
+      message: 'Out of oat milk — would almond milk work?',
+      orderUrl: 'http://localhost:5173/orders/order-1'
+    });
+
+    expect(logged).toHaveLength(2);
+    expect(logged[0]!.obj.subject).toContain('KC-1042');
+    expect(logged[0]!.obj.subject).toContain('Preparing Your Drinks');
+    expect(logged[1]!.obj.subject).toContain('Action Needed');
+    expect(logged[1]!.obj.subject).toContain('KC-1042');
   });
 });

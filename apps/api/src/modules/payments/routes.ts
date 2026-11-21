@@ -13,6 +13,7 @@ import {
   stripeWebhookEvents
 } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
+import type { EmailSender } from '../../lib/email.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
@@ -55,7 +56,9 @@ export function registerPaymentRoutes(
   betterAuth: BetterAuthInstance,
   stripeGateway: StripeGateway,
   telegramNotifier: TelegramNotifier,
-  realtimeHub?: OrderRealtimeHub
+  realtimeHub?: OrderRealtimeHub,
+  emailSender?: EmailSender,
+  appBaseUrl?: string
 ): void {
   const { authenticateCustomer } = createAuthMiddleware(db, env, betterAuth);
 
@@ -423,12 +426,12 @@ export function registerPaymentRoutes(
           status: 'paid',
           updatedAt: new Date().toISOString()
         });
-      }
 
-      if (paidNotice && paidNotice.sourcePlatform === 'telegram') {
         await notifyAndPersistOrderReceipt({
           db,
           telegramNotifier,
+          emailSender,
+          appBaseUrl,
           orderId: paidNotice.orderId,
           status: 'paid'
         });

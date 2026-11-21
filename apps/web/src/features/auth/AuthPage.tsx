@@ -6,20 +6,31 @@ import {
   Eye,
   EyeOff,
   ExternalLink,
+  Loader2,
   Mail,
   MailCheck,
+  Pencil,
+  Phone,
   Send,
   ShieldAlert
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import type { AccountLinkCodeDto, AuthMethodType, CustomerDto } from '@coffee/shared';
+import type {
+  AccountLinkCodeDto,
+  AuthMethodType,
+  CustomerDto,
+  TelegramLoginRequestDto
+} from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
+import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { usePlatform } from '../../platform/context.js';
 import { useCustomerAuth } from './CustomerAuthContext.js';
+
+const PHONE_REGEX = /^[+\d][\d\s()-]{5,31}$/;
 
 function getSafeRedirect(raw: string | null): string {
   if (!raw || !raw.startsWith('/') || raw.startsWith('//')) {
@@ -197,6 +208,7 @@ function AccountLinkingSection({
   const [linkError, setLinkError] = useState<string | null>(null);
 
   const isAlreadyLinked = customer.hasWebAccount && customer.hasTelegramAccount;
+  const isWebEmailSide = customer.hasWebAccount;
 
   const generateMutation = useMutation({
     mutationFn: () => api.auth.createLinkCode(),
@@ -290,12 +302,12 @@ function AccountLinkingSection({
       <div className="surface-card rounded-2xl p-4 space-y-4">
         <div className="space-y-1">
           <h3 className="text-[0.9375rem] font-semibold">
-            {platform === 'web' ? 'Link Telegram Mini App' : 'Link Web Account'}
+            {isWebEmailSide ? 'Link Telegram Mini App' : 'Link Web Account'}
           </h3>
           <p className="text-[0.8125rem] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-            {platform === 'web'
+            {isWebEmailSide
               ? 'Sync your bag and order history with the Kampot Coffee Telegram Mini App.'
-              : 'Sync your bag and order history with your Kampot Coffee Web account.'}
+              : 'Sync your bag and order history with your Kampot Coffee Web email account.'}
           </p>
         </div>
 
@@ -342,7 +354,7 @@ function AccountLinkingSection({
                 </div>
                 <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
                   Valid for 10 minutes. Enter on your{' '}
-                  {platform === 'web' ? 'Telegram Mini App' : 'Web account'} page.
+                  {isWebEmailSide ? 'Telegram Mini App' : 'Web email account'} page.
                 </div>
               </div>
               <Button
@@ -375,7 +387,7 @@ function AccountLinkingSection({
           style={{ borderColor: 'var(--border-subtle)' }}
         >
           <label htmlFor="redeem-link-code" className="block text-[0.8125rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
-            {platform === 'web'
+            {isWebEmailSide
               ? 'Or enter a code from Telegram Mini App'
               : 'Enter a code from Web Account'}
           </label>
@@ -415,21 +427,82 @@ function AuthenticatedAccountView({
   customer,
   onLinked,
   onResendVerification,
+  onUpdateProfile,
+  onRefreshCustomer,
   onLogout
 }: {
   platform: 'web' | 'telegram';
   customer: CustomerDto;
   onLinked: (next: CustomerDto) => Promise<void>;
   onResendVerification: () => Promise<void>;
+  onUpdateProfile: (payload: { displayName?: string; phone?: string | null }) => Promise<CustomerDto>;
+  onRefreshCustomer: () => Promise<void>;
   onLogout: () => Promise<void>;
 }) {
   const navigate = useNavigate();
+  const { adapter } = usePlatform();
   const { showToast } = useToast();
   const [resendingVerify, setResendingVerify] = useState(false);
   const [verifySent, setVerifySent] = useState(false);
+  const [editingPhone, setEditingPhone] = useState(false);
+  const [phoneInput, setPhoneInput] = useState(customer.phone ?? '');
+  const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [savingPhone, setSavingPhone] = useState(false);
+  const [requestingContact, setRequestingContact] = useState(false);
+
+  useEffect(() => {
+    setPhoneInput(customer.phone ?? '');
+  }, [customer.phone]);
 
   const isStaff = customer.role === 'staff' || customer.role === 'admin';
   const hasEmailAuth = customer.authMethods.includes('email');
+
+  async function handleSavePhone(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = phoneInput.trim();
+    if (!PHONE_REGEX.test(trimmed)) {
+      setPhoneError('Enter a valid phone number (e.g. +855 12 345 678).');
+      return;
+    }
+    setPhoneError(null);
+    setSavingPhone(true);
+    try {
+      await onUpdateProfile({ phone: trimmed });
+      setEditingPhone(false);
+      showToast('Contact phone number saved');
+    } catch (err) {
+      setPhoneError(err instanceof ApiClientError ? err.message : 'Unable to save phone number.');
+    } finally {
+      setSavingPhone(false);
+    }
+  }
+
+  async function handleShareTelegramPhone() {
+    setRequestingContact(true);
+    setPhoneError(null);
+    try {
+      const res = await adapter.requestContact();
+      if (res.phoneNumber) {
+        await onUpdateProfile({ phone: res.phoneNumber });
+        setPhoneInput(res.phoneNumber);
+        setEditingPhone(false);
+        adapter.triggerHaptic('success');
+        showToast('Phone number synced from Telegram');
+      } else if (res.shared) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1200));
+        await onRefreshCustomer();
+        setEditingPhone(false);
+        adapter.triggerHaptic('success');
+        showToast('Phone number synced from Telegram');
+      } else {
+        showToast('Contact sharing was canceled', 'error');
+      }
+    } catch (err) {
+      setPhoneError(err instanceof ApiClientError ? err.message : 'Unable to import Telegram phone.');
+    } finally {
+      setRequestingContact(false);
+    }
+  }
 
   return (
     <div className="mx-auto max-w-lg space-y-6 py-2">
@@ -570,6 +643,119 @@ function AuthenticatedAccountView({
               <InfoRow label="Telegram" value={`@${customer.telegramUsername}`} />
             </div>
           ) : null}
+          <div style={{ borderColor: 'var(--border-subtle)' }}>
+            {editingPhone ? (
+              <form onSubmit={(e) => void handleSavePhone(e)} className="space-y-2.5 px-4 py-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="account-phone-input"
+                    className="text-[0.875rem] font-medium"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    Phone for Barista Calls
+                  </label>
+                  {platform === 'telegram' ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      loading={requestingContact}
+                      loadingLabel="Sharing…"
+                      onClick={() => void handleShareTelegramPhone()}
+                    >
+                      <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Use Telegram Phone</span>
+                    </Button>
+                  ) : null}
+                </div>
+                <input
+                  id="account-phone-input"
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  value={phoneInput}
+                  onChange={(e) => {
+                    setPhoneInput(e.target.value);
+                    if (phoneError) setPhoneError(null);
+                  }}
+                  placeholder="+855 12 345 678"
+                  className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: phoneError ? 'var(--signal-danger)' : 'var(--border-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                />
+                {phoneError ? (
+                  <p className="text-[0.8125rem]" style={{ color: 'var(--signal-danger)' }}>
+                    {phoneError}
+                  </p>
+                ) : (
+                  <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                    Used only if a barista needs to call about your pickup order.
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setEditingPhone(false);
+                      setPhoneInput(customer.phone ?? '');
+                      setPhoneError(null);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    loading={savingPhone}
+                    loadingLabel="Saving…"
+                  >
+                    Save Phone
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <div className="flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
+                <span className="shrink-0 text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
+                  Phone
+                </span>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <span
+                    className="text-[0.9375rem] font-medium"
+                    style={{ color: customer.phone ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+                  >
+                    {customer.phone ?? 'Not added'}
+                  </span>
+                  {platform === 'telegram' && !customer.phone ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      loading={requestingContact}
+                      loadingLabel="Sharing…"
+                      onClick={() => void handleShareTelegramPhone()}
+                    >
+                      <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Use Telegram Phone</span>
+                    </Button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setEditingPhone(true)}
+                    className="inline-flex min-h-[44px] items-center gap-1 rounded-full px-3.5 text-[0.8125rem] font-semibold transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:min-h-[36px] sm:px-3"
+                    style={{ color: 'var(--accent-primary)' }}
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{customer.phone ? 'Edit' : 'Add'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
           {customer.authMethods.length > 0 ? (
             <div style={{ borderColor: 'var(--border-subtle)' }}>
               <InfoRow
@@ -652,7 +838,8 @@ export function AuthPage() {
     resendVerificationEmail,
     logout,
     refreshCustomer,
-    applyLinkedCustomer
+    applyLinkedCustomer,
+    updateProfile
   } = useCustomerAuth();
   const { showToast } = useToast();
 
@@ -671,9 +858,11 @@ export function AuthPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState('');
+  const [phone, setPhone] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [socialPending, setSocialPending] = useState<'google' | 'facebook' | null>(null);
+  const [socialPending, setSocialPending] = useState<'google' | 'facebook' | 'telegram' | null>(null);
+  const [tgLoginSession, setTgLoginSession] = useState<TelegramLoginRequestDto | null>(null);
 
   useEffect(() => {
     if (verifiedParam) {
@@ -685,6 +874,38 @@ export function AuthPage() {
     }
   }, [verifiedParam, refreshCustomer, searchParams, setSearchParams, showToast]);
 
+  useEffect(() => {
+    if (!tgLoginSession) return;
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await api.auth.pollTelegramLogin(tgLoginSession.loginToken);
+        if (cancelled) return;
+        if (res.status === 'authenticated' && res.customer) {
+          setTgLoginSession(null);
+          await applyLinkedCustomer(res.customer);
+          showToast('Signed in with Telegram');
+          navigate(redirectTo, { replace: true });
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setTgLoginSession(null);
+        setError(
+          err instanceof ApiClientError
+            ? err.message
+            : 'Telegram sign-in request expired. Please try again.'
+        );
+      }
+    };
+
+    const timer = window.setInterval(() => void poll(), 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [tgLoginSession, applyLinkedCustomer, navigate, redirectTo, showToast]);
+
   if (isTelegram) {
     if (customer) {
       return (
@@ -693,6 +914,8 @@ export function AuthPage() {
           customer={customer}
           onLinked={applyLinkedCustomer}
           onResendVerification={resendVerificationEmail}
+          onUpdateProfile={updateProfile}
+          onRefreshCustomer={refreshCustomer}
           onLogout={logout}
         />
       );
@@ -723,6 +946,8 @@ export function AuthPage() {
         customer={customer}
         onLinked={applyLinkedCustomer}
         onResendVerification={resendVerificationEmail}
+        onUpdateProfile={updateProfile}
+        onRefreshCustomer={refreshCustomer}
         onLogout={logout}
       />
     );
@@ -735,6 +960,11 @@ export function AuthPage() {
       setError('Choose a password with at least 8 characters.');
       return;
     }
+    const trimmedPhone = phone.trim();
+    if (mode === 'register' && trimmedPhone.length > 0 && !PHONE_REGEX.test(trimmedPhone)) {
+      setError('Enter a valid phone number (e.g. +855 12 345 678).');
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -744,7 +974,8 @@ export function AuthPage() {
         await register({
           email: email.trim(),
           password,
-          displayName: displayName.trim()
+          displayName: displayName.trim(),
+          ...(trimmedPhone ? { phone: trimmedPhone } : {})
         });
       }
       showToast(mode === 'login' ? 'Signed in' : 'Account created');
@@ -767,9 +998,26 @@ export function AuthPage() {
     }
   }
 
+  async function handleTelegramWebSignIn() {
+    setError(null);
+    setSocialPending('telegram');
+    try {
+      const session = await api.auth.requestTelegramLogin();
+      setTgLoginSession(session);
+      if (typeof window !== 'undefined') {
+        window.open(session.deepLinkUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Unable to start Telegram sign-in.');
+    } finally {
+      setSocialPending(null);
+    }
+  }
+
   const hasGoogle = Boolean(providersQuery.data?.google);
   const hasFacebook = Boolean(providersQuery.data?.facebook);
-  const hasSocialProviders = hasGoogle || hasFacebook;
+  const hasTelegramBot = Boolean(providersQuery.data?.telegramBotUsername);
+  const hasSocialProviders = hasTelegramBot || hasGoogle || hasFacebook;
 
   return (
     <div className="mx-auto max-w-[400px] space-y-6 py-4">
@@ -826,26 +1074,49 @@ export function AuthPage() {
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
           {mode === 'register' ? (
-            <div className="space-y-1.5">
-              <label htmlFor="auth-name" className="block text-[0.8125rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                Display Name
-              </label>
-              <input
-                id="auth-name"
-                type="text"
-                required
-                autoComplete="name"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Your name"
-                className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
-                style={{
-                  backgroundColor: 'var(--bg-canvas)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
-              />
-            </div>
+            <>
+              <div className="space-y-1.5">
+                <label htmlFor="auth-name" className="block text-[0.8125rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Display Name
+                </label>
+                <input
+                  id="auth-name"
+                  type="text"
+                  required
+                  autoComplete="name"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="Your name"
+                  className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="auth-phone" className="block text-[0.8125rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Phone Number <span className="font-normal">(for barista order calls)</span>
+                </label>
+                <input
+                  id="auth-phone"
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="+855 12 345 678"
+                  className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                />
+              </div>
+            </>
           ) : null}
 
           <div className="space-y-1.5">
@@ -935,6 +1206,21 @@ export function AuthPage() {
             </div>
 
             <div className="space-y-2.5">
+              {hasTelegramBot ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="w-full"
+                  loading={socialPending === 'telegram'}
+                  loadingLabel="Opening Telegram…"
+                  disabled={socialPending !== null}
+                  onClick={() => void handleTelegramWebSignIn()}
+                >
+                  <Send className="h-4 w-4" style={{ color: '#229ED9' }} aria-hidden="true" />
+                  <span>Continue with Telegram</span>
+                </Button>
+              ) : null}
+
               {hasGoogle ? (
                 <Button
                   type="button"
@@ -987,6 +1273,67 @@ export function AuthPage() {
         </Link>
         .
       </p>
+
+      <ModalDialog
+        open={Boolean(tgLoginSession)}
+        onOpenChange={(open) => {
+          if (!open) setTgLoginSession(null);
+        }}
+        title="Sign In with Telegram"
+        description="Tap Start in Telegram to sign in, enable order alerts, and optionally share your phone number."
+        maxWidthClass="max-w-md"
+      >
+        {tgLoginSession ? (
+          <div className="space-y-4">
+            <div
+              className="flex items-center gap-3 rounded-2xl border p-4"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-subtle)'
+              }}
+            >
+              <Loader2
+                className="h-5 w-5 shrink-0 animate-spin"
+                style={{ color: 'var(--accent-primary)' }}
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <div className="text-[0.9375rem] font-semibold">
+                  Waiting for Telegram confirmation…
+                </div>
+                <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                  Approve in @{tgLoginSession.botUsername} and return here — this page signs in automatically.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2.5">
+              <a
+                href={tgLoginSession.deepLinkUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full px-5 py-2.5 text-[0.9375rem] font-semibold transition-opacity hover:opacity-95"
+                style={{
+                  backgroundColor: 'var(--accent-primary)',
+                  color: 'var(--on-accent)'
+                }}
+              >
+                <Send className="h-4 w-4" aria-hidden="true" />
+                <span>Open @{tgLoginSession.botUsername} in Telegram</span>
+                <ExternalLink className="h-3.5 w-3.5 opacity-80" aria-hidden="true" />
+              </a>
+              <Button
+                type="button"
+                variant="secondary"
+                className="w-full"
+                onClick={() => setTgLoginSession(null)}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </ModalDialog>
     </div>
   );
 }

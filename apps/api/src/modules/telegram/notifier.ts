@@ -45,8 +45,22 @@ export interface TelegramNotificationResult {
   messageId: number | null;
 }
 
+export interface OrderIssueAlertPayload {
+  telegramUserId: string;
+  allowsWriteToPm: boolean;
+  orderId: string;
+  orderNumber: string;
+  pickupName: string;
+  storeName?: string;
+  pickupLocationName?: string | null;
+  pickupAddress?: string | null;
+  message: string;
+  appBaseUrl?: string;
+}
+
 export interface TelegramNotifier {
   notifyOrderStatus(payload: OrderNotificationPayload): Promise<TelegramNotificationResult>;
+  notifyOrderIssueAlert?(payload: OrderIssueAlertPayload): Promise<void>;
 }
 
 export interface LoggerLike {
@@ -425,5 +439,50 @@ export class DefaultTelegramNotifier implements TelegramNotifier {
     }
 
     return this.sendNewReceipt(payload, text, replyMarkup);
+  }
+
+  async notifyOrderIssueAlert(payload: OrderIssueAlertPayload): Promise<void> {
+    if (!payload.allowsWriteToPm) {
+      return;
+    }
+
+    const brandTitle = payload.storeName ?? 'Kampot Coffee';
+    const branchLabel = payload.pickupLocationName ?? brandTitle;
+    const lines = [
+      `⚠️ <b>${escapeHtml(brandTitle)} — Barista Message</b>`,
+      `<b>Order:</b> <code>${escapeHtml(payload.orderNumber)}</code> · ${escapeHtml(payload.pickupName)}`,
+      '',
+      escapeHtml(payload.message),
+      '',
+      `📍 <b>${escapeHtml(branchLabel)}</b>`
+    ];
+    if (payload.pickupAddress) {
+      lines.push(escapeHtml(payload.pickupAddress));
+    }
+
+    const rawBase = (payload.appBaseUrl ?? this.appBaseUrl ?? '').trim().replace(/\/+$/, '');
+    const replyMarkup = rawBase.startsWith('https://')
+      ? {
+          inline_keyboard: [
+            [
+              {
+                text: `🧾 Open Order #${payload.orderNumber}`,
+                web_app: { url: `${rawBase}/orders/${encodeURIComponent(payload.orderId)}` }
+              }
+            ]
+          ]
+        }
+      : undefined;
+
+    await this.sendNewReceipt(
+      {
+        telegramUserId: payload.telegramUserId,
+        allowsWriteToPm: payload.allowsWriteToPm,
+        orderNumber: payload.orderNumber,
+        status: 'paid'
+      },
+      lines.join('\n'),
+      replyMarkup
+    );
   }
 }

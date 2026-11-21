@@ -182,6 +182,24 @@ export const accountLinkTokens = pgTable(
   ]
 ).enableRLS();
 
+export const telegramLoginTokens = pgTable(
+  'telegram_login_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tokenHash: text('token_hash').notNull(),
+    customerId: uuid('customer_id').references(() => customers.id, { onDelete: 'cascade' }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('telegram_login_tokens_token_hash_uq').on(t.tokenHash),
+    index('telegram_login_tokens_customer_idx').on(t.customerId),
+    index('telegram_login_tokens_expires_at_idx').on(t.expiresAt)
+  ]
+).enableRLS();
+
 export const authIdentities = pgTable(
   'auth_identities',
   {
@@ -411,6 +429,7 @@ export const orders = pgTable(
       .references(() => customers.id, { onDelete: 'restrict' }),
     sourcePlatform: text('source_platform').notNull(),
     pickupName: text('pickup_name').notNull(),
+    contactPhone: text('contact_phone'),
     pickupLocationId: uuid('pickup_location_id').references(() => pickupLocations.id, {
       onDelete: 'set null'
     }),
