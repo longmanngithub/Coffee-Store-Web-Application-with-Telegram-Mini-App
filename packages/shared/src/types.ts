@@ -97,11 +97,25 @@ export interface ProductDetailDto extends ProductSummaryDto {
   optionGroups: OptionGroupDto[];
 }
 
+export interface PromoBannerDto {
+  id: string;
+  slug: string;
+  imagePath: string | null;
+  alt: string;
+  ctaLabel: string;
+  ctaAriaLabel: string;
+  theme: 'espresso' | 'cream';
+  actionType: 'category' | 'link';
+  actionTarget: string;
+  sortOrder: number;
+}
+
 export interface MenuResponseDto {
   store: StoreSettingsDto;
   locations: PickupLocationDto[];
   categories: CategoryDto[];
   products: ProductSummaryDto[];
+  banners?: PromoBannerDto[];
 }
 
 export interface CartItemOptionDto {

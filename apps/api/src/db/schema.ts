@@ -61,6 +61,31 @@ export const pickupLocations = pgTable(
   ]
 ).enableRLS();
 
+export const promoBanners = pgTable(
+  'promo_banners',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    slug: text('slug').notNull(),
+    imagePath: text('image_path'),
+    alt: text('alt').notNull(),
+    ctaLabel: text('cta_label').notNull(),
+    ctaAriaLabel: text('cta_aria_label').notNull(),
+    theme: text('theme').notNull().default('espresso'),
+    actionType: text('action_type').notNull().default('category'),
+    actionTarget: text('action_target').notNull().default('all'),
+    isActive: boolean('is_active').notNull().default(true),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('promo_banners_slug_uq').on(t.slug),
+    index('promo_banners_sort_idx').on(t.sortOrder),
+    check('promo_banners_theme_check', sql`${t.theme} IN ('espresso', 'cream')`),
+    check('promo_banners_action_type_check', sql`${t.actionType} IN ('category', 'link')`)
+  ]
+).enableRLS();
+
 export const authUsers = pgTable(
   'auth_users',
   {

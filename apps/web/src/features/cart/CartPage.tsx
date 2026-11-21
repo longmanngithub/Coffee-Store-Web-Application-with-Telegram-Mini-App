@@ -7,6 +7,7 @@ import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { CartPageSkeleton } from '../../design-system/PageSkeletons.js';
 import { QuantityStepper } from '../../design-system/QuantityStepper.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
@@ -67,12 +68,7 @@ export function CartPage() {
   });
 
   if (authLoading) {
-    return (
-      <div
-        className="h-48 animate-pulse rounded-3xl"
-        style={{ backgroundColor: 'var(--bg-subtle)' }}
-      />
-    );
+    return <CartPageSkeleton />;
   }
 
   if (!customer && !isTelegram) {
@@ -95,12 +91,7 @@ export function CartPage() {
   }
 
   if (cartQuery.isLoading) {
-    return (
-      <div
-        className="h-64 animate-pulse rounded-3xl"
-        style={{ backgroundColor: 'var(--bg-subtle)' }}
-      />
-    );
+    return <CartPageSkeleton />;
   }
 
   if (cartQuery.isError || !cartQuery.data) {
@@ -136,7 +127,7 @@ export function CartPage() {
   const branchClosed = selectedLocation ? !selectedLocation.isOpen : false;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="w-full space-y-6">
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-[1.625rem] font-extrabold tracking-tight">Your Bag</h1>

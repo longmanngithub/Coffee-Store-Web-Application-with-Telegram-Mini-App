@@ -21,6 +21,7 @@ import {
 import { Button } from '../../design-system/Button.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { StaffUserDetailSkeleton, StaffUsersSkeleton } from '../../design-system/PageSkeletons.js';
 import { OrderStatusBadge } from '../../design-system/StatusBadge.js';
 import { api } from '../../lib/apiClient.js';
 import { useStaffAuth } from './StaffAuthContext.js';
@@ -215,7 +216,7 @@ export function StaffUsersPage() {
   const rangeEnd = Math.min(offset + users.length, total);
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
+    <div className="mx-auto w-full max-w-6xl space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-[1.625rem] font-extrabold tracking-tight">
@@ -330,15 +331,7 @@ export function StaffUsersPage() {
       ) : null}
 
       {usersQuery.isLoading ? (
-        <div className="space-y-3">
-          {[1, 2, 3].map((i) => (
-            <div
-              key={i}
-              className="h-20 animate-pulse rounded-2xl"
-              style={{ backgroundColor: 'var(--bg-subtle)' }}
-            />
-          ))}
-        </div>
+        <StaffUsersSkeleton showHeader={false} />
       ) : users.length === 0 ? (
         <EmptyState
           title="No matching users"
@@ -534,16 +527,7 @@ export function StaffUsersPage() {
         maxWidthClass="max-w-2xl"
       >
         {detailQuery.isLoading ? (
-          <div className="space-y-3 py-4">
-            <div
-              className="h-24 animate-pulse rounded-2xl"
-              style={{ backgroundColor: 'var(--bg-subtle)' }}
-            />
-            <div
-              className="h-32 animate-pulse rounded-2xl"
-              style={{ backgroundColor: 'var(--bg-subtle)' }}
-            />
-          </div>
+          <StaffUserDetailSkeleton />
         ) : detailQuery.isError ? (
           <ErrorBanner
             message={

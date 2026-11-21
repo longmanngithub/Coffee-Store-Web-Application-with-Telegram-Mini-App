@@ -14,6 +14,15 @@ const EXT_BY_MIME: Record<string, string> = {
   'image/gif': 'gif'
 };
 
+export const MIME_BY_EXT: Record<string, string> = {
+  '.webp': 'image/webp',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.avif': 'image/avif',
+  '.gif': 'image/gif'
+};
+
 export interface ParsedImageDataUrl {
   mimeType: string;
   extension: string;
@@ -34,14 +43,26 @@ export function parseImageDataUrl(dataUrl: string): ParsedImageDataUrl | null {
   return { mimeType, extension, buffer };
 }
 
+export function bufferToImageDataUrl(buffer: Buffer, mimeType: string): string {
+  const normalized = mimeType.toLowerCase() === 'image/jpg' ? 'image/jpeg' : mimeType.toLowerCase();
+  return `data:${normalized};base64,${buffer.toString('base64')}`;
+}
+
+export type StorageFolder = 'drinks' | 'banners';
+
 /**
  * Uploads base64 Data URLs to Supabase Storage when SUPABASE_URL and
  * SUPABASE_SERVICE_ROLE_KEY are configured (production), returning a public CDN URL.
- * Falls back to keeping the Data URL in local dev/test when storage credentials are absent.
+ * Falls back to keeping the Data URL in PostgreSQL in local dev/test when storage credentials are absent.
  */
-export async function resolveProductImagePath(
+export async function resolveStorageImagePath(
   env: Pick<AppEnv, 'SUPABASE_URL' | 'SUPABASE_SERVICE_ROLE_KEY' | 'SUPABASE_STORAGE_BUCKET'>,
-  input: { slug: string; imagePath: string | null | undefined },
+  input: {
+    folder?: StorageFolder;
+    slug: string;
+    imagePath: string | null | undefined;
+    skipUpload?: boolean;
+  },
   fetchImpl: typeof fetch = fetch
 ): Promise<string | null> {
   const raw = input.imagePath?.trim();
@@ -50,24 +71,45 @@ export async function resolveProductImagePath(
   }
 
   if (!raw.startsWith('data:image/')) {
+    if (raw.startsWith('http://') || raw.startsWith('//')) {
+      throw new AppError(400, 'INVALID_IMAGE_URL', 'Insecure HTTP image URLs are not allowed.');
+    }
+    if (raw.startsWith('https://') && env.SUPABASE_URL) {
+      let allowedOrigin: string;
+      let candidateOrigin: string;
+      try {
+        allowedOrigin = new URL(env.SUPABASE_URL).origin;
+        candidateOrigin = new URL(raw).origin;
+      } catch {
+        throw new AppError(400, 'INVALID_IMAGE_URL', 'Image URL is not a valid URL.');
+      }
+      if (candidateOrigin !== allowedOrigin) {
+        throw new AppError(
+          400,
+          'UNTRUSTED_IMAGE_ORIGIN',
+          'External image URLs must be hosted on the configured Supabase Storage origin.'
+        );
+      }
+    }
     return raw;
   }
 
-  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+  if (input.skipUpload || !env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
     return raw;
   }
 
   const parsed = parseImageDataUrl(raw);
   if (!parsed) {
-    throw new AppError(400, 'INVALID_IMAGE_DATA_URL', 'Uploaded drink photo is not a valid image.');
+    throw new AppError(400, 'INVALID_IMAGE_DATA_URL', 'Uploaded image is not a valid image.');
   }
 
+  const folder = input.folder ?? 'drinks';
   const safeSlug =
     input.slug
       .toLowerCase()
       .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'drink';
-  const objectKey = `drinks/${safeSlug}-${Date.now()}-${randomUUID().slice(0, 8)}.${parsed.extension}`;
+      .replace(/^-+|-+$/g, '') || 'asset';
+  const objectKey = `${folder}/${safeSlug}-${Date.now()}-${randomUUID().slice(0, 8)}.${parsed.extension}`;
   const baseUrl = env.SUPABASE_URL.replace(/\/+$/, '');
   const bucket = encodeURIComponent(env.SUPABASE_STORAGE_BUCKET || 'drink-images');
   const uploadUrl = `${baseUrl}/storage/v1/object/${bucket}/${objectKey}`;
@@ -86,11 +128,32 @@ export async function resolveProductImagePath(
 
   if (!response.ok) {
     const detail = await response.text().catch(() => '');
-    throw new AppError(502, 'STORAGE_UPLOAD_FAILED', 'Unable to upload drink photo to Supabase Storage.', {
-      status: response.status,
-      detail: detail.slice(0, 300)
-    });
+    throw new AppError(
+      502,
+      'STORAGE_UPLOAD_FAILED',
+      `Unable to upload ${folder === 'banners' ? 'banner' : 'drink'} photo to Supabase Storage.`,
+      {
+        status: response.status,
+        detail: detail.slice(0, 300)
+      }
+    );
   }
 
   return `${baseUrl}/storage/v1/object/public/${bucket}/${objectKey}`;
+}
+
+export async function resolveProductImagePath(
+  env: Pick<AppEnv, 'SUPABASE_URL' | 'SUPABASE_SERVICE_ROLE_KEY' | 'SUPABASE_STORAGE_BUCKET'>,
+  input: { slug: string; imagePath: string | null | undefined; skipUpload?: boolean },
+  fetchImpl: typeof fetch = fetch
+): Promise<string | null> {
+  return resolveStorageImagePath(env, { ...input, folder: 'drinks' }, fetchImpl);
+}
+
+export async function resolveBannerImagePath(
+  env: Pick<AppEnv, 'SUPABASE_URL' | 'SUPABASE_SERVICE_ROLE_KEY' | 'SUPABASE_STORAGE_BUCKET'>,
+  input: { slug: string; imagePath: string | null | undefined; skipUpload?: boolean },
+  fetchImpl: typeof fetch = fetch
+): Promise<string | null> {
+  return resolveStorageImagePath(env, { ...input, folder: 'banners' }, fetchImpl);
 }

@@ -6,6 +6,9 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   envDir: '../../',
   build: {
+    target: 'es2022',
+    cssCodeSplit: true,
+    chunkSizeWarningLimit: 1150,
     rollupOptions: {
       output: {
         manualChunks(id) {
@@ -15,11 +18,11 @@ export default defineConfig({
           if (id.includes('@tanstack/')) return 'query-vendor';
           if (id.includes('lucide-react') || id.includes('@radix-ui/')) return 'ui-vendor';
           if (id.includes('/zod/')) return 'validation-vendor';
+          if (id.includes('/react-router')) return 'router-vendor';
           if (
             id.includes('/react/') ||
             id.includes('/react-dom/') ||
-            id.includes('/scheduler/') ||
-            id.includes('/react-router')
+            id.includes('/scheduler/')
           ) {
             return 'react-vendor';
           }

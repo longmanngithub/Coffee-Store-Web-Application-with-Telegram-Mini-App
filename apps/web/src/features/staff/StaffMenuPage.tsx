@@ -13,8 +13,10 @@ import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { StaffMenuSkeleton } from '../../design-system/PageSkeletons.js';
 import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
+import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api, ApiClientError, type StaffMenuResponse } from '../../lib/apiClient.js';
 import { ImageUploadField } from './ImageUploadField.js';
 import {
@@ -268,6 +270,12 @@ export function StaffMenuPage() {
       );
     });
   }, [data?.products, selectedCategory, searchTerm]);
+
+  const productsScroll = useInfiniteScroll(filteredProducts, {
+    initialCount: 24,
+    step: 24,
+    resetKey: `${selectedCategory}:${searchTerm.trim().toLowerCase()}`
+  });
 
   const stats = useMemo(() => {
     const list = (data?.products ?? []).filter((p) => !p.isArchived);
@@ -531,7 +539,7 @@ export function StaffMenuPage() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="mx-auto w-full max-w-6xl space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-[1.625rem] font-extrabold tracking-tight">
@@ -641,12 +649,7 @@ export function StaffMenuPage() {
         </div>
       ) : null}
 
-      {staffMenuQuery.isLoading ? (
-        <div
-          className="h-64 animate-pulse rounded-3xl"
-          style={{ backgroundColor: 'var(--bg-subtle)' }}
-        />
-      ) : null}
+      {staffMenuQuery.isLoading ? <StaffMenuSkeleton showHeader={false} /> : null}
 
       {/* Menu Table/List */}
       {data ? (
@@ -674,7 +677,7 @@ export function StaffMenuPage() {
               <div className="col-span-2 text-right">Action</div>
             </div>
 
-            {filteredProducts.map((product) => {
+            {productsScroll.visibleItems.map((product) => {
               const boundGroups = product.optionGroups ?? [];
               const milkGrp = boundGroups.find((g) => g.code === 'milk');
               const defaultMilk = milkGrp?.values.find((v) => v.id === milkGrp.defaultOptionValueId);
@@ -776,6 +779,13 @@ export function StaffMenuPage() {
                 </div>
               );
             })}
+            <InfiniteScrollSentinel
+              hasMore={productsScroll.hasMore}
+              remainingCount={productsScroll.remainingCount}
+              sentinelRef={productsScroll.sentinelRef}
+              onLoadMore={productsScroll.loadMore}
+              itemLabel="items"
+            />
           </div>
         )
       ) : null}

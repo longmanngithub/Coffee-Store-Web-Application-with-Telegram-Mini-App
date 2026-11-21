@@ -2,6 +2,7 @@ import { Check, Clock, Crosshair, MapPin } from 'lucide-react';
 import { useMemo } from 'react';
 import { Link } from 'react-router';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { formatDistanceLabel, haversineKm } from './geo.js';
 import { usePickupLocation } from './PickupLocationContext.js';
 
@@ -38,6 +39,12 @@ export function PickupLocationPickerModal({
     if (!userCoords) return null;
     return sortedLocations.find(({ loc }) => loc.isOpen)?.loc.id ?? null;
   }, [sortedLocations, userCoords]);
+
+  const branchScroll = useInfiniteScroll(sortedLocations, {
+    initialCount: 15,
+    step: 15,
+    resetKey: `${open}:${Boolean(userCoords)}`
+  });
 
   return (
     <ModalDialog
@@ -80,7 +87,7 @@ export function PickupLocationPickerModal({
         ) : null}
 
         <div className="max-h-[50dvh] space-y-2.5 overflow-y-auto pr-1">
-          {sortedLocations.map(({ loc, distanceKm }) => {
+          {branchScroll.visibleItems.map(({ loc, distanceKm }) => {
             const active = selectedLocation?.id === loc.id;
             const isNearest = nearestOpenId === loc.id;
             return (
@@ -159,6 +166,13 @@ export function PickupLocationPickerModal({
               </button>
             );
           })}
+          <InfiniteScrollSentinel
+            hasMore={branchScroll.hasMore}
+            remainingCount={branchScroll.remainingCount}
+            sentinelRef={branchScroll.sentinelRef}
+            onLoadMore={branchScroll.loadMore}
+            itemLabel="branches"
+          />
         </div>
 
         <div className="pt-1">

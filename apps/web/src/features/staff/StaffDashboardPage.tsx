@@ -13,6 +13,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { formatUsdCents } from '@coffee/shared';
 import { ErrorBanner } from '../../design-system/Feedback.js';
+import { StaffDashboardSkeleton } from '../../design-system/PageSkeletons.js';
 import { OrderStatusBadge, StoreOpenBadge } from '../../design-system/StatusBadge.js';
 import { api } from '../../lib/apiClient.js';
 import { useStaffAuth } from './StaffAuthContext.js';
@@ -156,8 +157,12 @@ export function StaffDashboardPage() {
   const totalProducts = menuQuery.data?.products.length ?? 0;
   const soldOutProducts = menuQuery.data?.products.filter((p) => !p.isAvailable).length ?? 0;
 
+  if (ordersQuery.isLoading) {
+    return <StaffDashboardSkeleton />;
+  }
+
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
+    <div className="mx-auto w-full max-w-6xl space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>

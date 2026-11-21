@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
-import type { AccountLinkCodeDto, Platform } from '@coffee/shared';
+import { phoneSchema, type AccountLinkCodeDto, type Platform } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
 import {
   accountLinkTokens,
@@ -721,6 +721,15 @@ export async function saveTelegramVerifiedPhone(
   }
 ): Promise<{ customerId: string; phone: string }> {
   const normalizedPhone = normalizePhoneNumber(params.phoneNumber);
+  const parsedPhone = phoneSchema.safeParse(normalizedPhone);
+  if (!parsedPhone.success) {
+    throw badRequest(
+      'INVALID_PHONE_NUMBER',
+      parsedPhone.error.issues[0]?.message ?? 'Invalid phone number.'
+    );
+  }
+  const validatedPhone = parsedPhone.data;
+
   const displayName =
     [params.firstName, params.lastName]
       .filter((part): part is string => Boolean(part && part.trim().length > 0))
@@ -738,19 +747,19 @@ export async function saveTelegramVerifiedPhone(
   const now = new Date();
   const [customerRow] = await db
     .update(customers)
-    .set({ phone: normalizedPhone, updatedAt: now })
+    .set({ phone: validatedPhone, updatedAt: now })
     .where(eq(customers.id, customerId))
     .returning({ betterAuthUserId: customers.betterAuthUserId });
 
   if (customerRow?.betterAuthUserId) {
     await db
       .update(authUsers)
-      .set({ phone: normalizedPhone, updatedAt: now })
+      .set({ phone: validatedPhone, updatedAt: now })
       .where(eq(authUsers.id, customerRow.betterAuthUserId));
   }
 
   return {
     customerId,
-    phone: normalizedPhone
+    phone: validatedPhone
   };
 }

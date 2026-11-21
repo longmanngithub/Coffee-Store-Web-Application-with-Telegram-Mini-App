@@ -12,12 +12,17 @@ import {
 import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
+import { DrinkDetailSkeleton } from '../../design-system/PageSkeletons.js';
 import { QuantityStepper } from '../../design-system/QuantityStepper.js';
 import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
+
+function isFoodProduct(product: ProductDetailDto): boolean {
+  return product.optionGroups.some((g) => g.code === 'warming');
+}
 
 function getServingBadgeLabel(mode: TemperatureMode): string {
   switch (mode) {
@@ -283,12 +288,15 @@ export function DrinkDetailPage() {
       };
     }
 
+    const foodItem = isFoodProduct(product);
     const ids: string[] = [];
     const labels: string[] = [];
-    if (product.temperatureMode === 'hot_only') {
-      labels.push('Hot');
-    } else if (product.temperatureMode === 'iced_only') {
-      labels.push('Iced');
+    if (!foodItem) {
+      if (product.temperatureMode === 'hot_only') {
+        labels.push('Hot');
+      } else if (product.temperatureMode === 'iced_only') {
+        labels.push('Iced');
+      }
     }
     let delta = 0;
 
@@ -297,7 +305,9 @@ export function DrinkDetailPage() {
       for (const val of grp.values) {
         if (pickedIds.includes(val.id)) {
           ids.push(val.id);
-          labels.push(grp.code === 'addon' ? `+${val.label}` : val.label);
+          labels.push(
+            grp.code === 'addon' || grp.code === 'food_addons' ? `+${val.label}` : val.label
+          );
           delta += val.priceDeltaCents;
         }
       }
@@ -405,12 +415,7 @@ export function DrinkDetailPage() {
   }
 
   if (detailQuery.isLoading) {
-    return (
-      <div
-        className="h-96 animate-pulse rounded-3xl"
-        style={{ backgroundColor: 'var(--bg-subtle)' }}
-      />
-    );
+    return <DrinkDetailSkeleton />;
   }
 
   if (detailQuery.isError || !product) {
@@ -481,7 +486,13 @@ export function DrinkDetailPage() {
                 ) : (
                   <Coffee className="h-3 w-3" aria-hidden="true" />
                 )}
-                <span>{getServingBadgeLabel(product.temperatureMode)}</span>
+                <span>
+                  {isFoodProduct(product)
+                    ? product.temperatureMode === 'iced_only'
+                      ? 'Chilled & Fresh'
+                      : 'Served Warm'
+                    : getServingBadgeLabel(product.temperatureMode)}
+                </span>
               </span>
               {!product.isAvailable ? <SoldOutBadge /> : null}
             </div>
@@ -506,7 +517,7 @@ export function DrinkDetailPage() {
                   className="text-[0.6875rem] font-bold uppercase tracking-wider"
                   style={{ color: 'var(--text-secondary)' }}
                 >
-                  Your Cup Configuration
+                  {isFoodProduct(product) ? 'Your Order Configuration' : 'Your Cup Configuration'}
                 </div>
                 <p className="mt-0.5 text-[0.8125rem] font-semibold leading-snug">
                   {summaryLabels.join(' · ')}

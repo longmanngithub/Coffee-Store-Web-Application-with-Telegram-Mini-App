@@ -6,8 +6,10 @@ import { Button } from '../../design-system/Button.js';
 import { CupTicket } from '../../design-system/CupTicket.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { StaffOrdersSkeleton } from '../../design-system/PageSkeletons.js';
 import { OrderStatusBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
+import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 
 function formatElapsed(iso: string): string {
@@ -128,7 +130,8 @@ export function StaffOrdersPage() {
 
   const ordersQuery = useQuery({
     queryKey: ['staff-orders', viewMode],
-    queryFn: async () => (await api.staffOrders.list(statusFilter)).orders
+    queryFn: async () => (await api.staffOrders.list(statusFilter)).orders,
+    refetchInterval: viewMode === 'active' ? 5_000 : false
   });
 
   const transitionMutation = useMutation({
@@ -178,9 +181,18 @@ export function StaffOrdersPage() {
   });
 
   const orders = ordersQuery.data ?? [];
+  const historyScroll = useInfiniteScroll(orders, {
+    initialCount: 20,
+    step: 20,
+    resetKey: `${viewMode}:${historyLayout}`
+  });
+
+  if (ordersQuery.isLoading) {
+    return <StaffOrdersSkeleton />;
+  }
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto w-full max-w-6xl space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-[1.625rem] font-semibold tracking-tight">
@@ -455,7 +467,7 @@ export function StaffOrdersPage() {
             <div className="col-span-1 text-right">Total</div>
           </div>
 
-          {orders.map((order) => {
+          {historyScroll.visibleItems.map((order) => {
             const expanded = expandedOrderId === order.id;
             const totalCups = order.items.reduce((sum, item) => sum + item.quantity, 0);
             const itemsPreview = order.items
@@ -579,10 +591,18 @@ export function StaffOrdersPage() {
               </div>
             );
           })}
+          <InfiniteScrollSentinel
+            hasMore={historyScroll.hasMore}
+            remainingCount={historyScroll.remainingCount}
+            sentinelRef={historyScroll.sentinelRef}
+            onLoadMore={historyScroll.loadMore}
+            itemLabel="orders"
+          />
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {orders.map((order, idx) => {
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {historyScroll.visibleItems.map((order, idx) => {
             const totalCups = order.items.reduce((sum, i) => sum + i.quantity, 0);
             const dateStr = new Date(order.createdAt).toLocaleString(undefined, {
               month: 'short',
@@ -693,6 +713,14 @@ export function StaffOrdersPage() {
               </article>
             );
           })}
+          </div>
+          <InfiniteScrollSentinel
+            hasMore={historyScroll.hasMore}
+            remainingCount={historyScroll.remainingCount}
+            sentinelRef={historyScroll.sentinelRef}
+            onLoadMore={historyScroll.loadMore}
+            itemLabel="orders"
+          />
         </div>
       )}
 

@@ -12,6 +12,7 @@
     "db:generate": "pnpm --filter @coffee/api db:generate",
     "db:migrate": "pnpm --filter @coffee/api db:migrate",
     "db:seed": "pnpm --filter @coffee/api db:seed",
+    "db:seed-images": "pnpm --filter @coffee/api db:seed-images",
     "telegram:setup": "pnpm --filter @coffee/api telegram:setup"
   }
 }

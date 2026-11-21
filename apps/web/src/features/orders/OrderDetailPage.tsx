@@ -28,6 +28,7 @@ import { formatUsdCents, type OrderStatus } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { OrderDetailSkeleton } from '../../design-system/PageSkeletons.js';
 import { ReceiptPrinter } from '../../design-system/ReceiptPrinter.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
@@ -353,18 +354,7 @@ export function OrderDetailPage() {
   }
 
   if (orderQuery.isLoading) {
-    return (
-      <div className="mx-auto max-w-5xl space-y-4 px-4 py-5 md:grid md:grid-cols-[440px_1fr] md:gap-6 md:space-y-0">
-        <div
-          className="h-[520px] animate-pulse rounded-[28px]"
-          style={{ backgroundColor: 'var(--bg-subtle)' }}
-        />
-        <div
-          className="hidden h-[520px] animate-pulse rounded-[28px] md:block"
-          style={{ backgroundColor: 'var(--bg-subtle)' }}
-        />
-      </div>
-    );
+    return <OrderDetailSkeleton />;
   }
 
   if (orderQuery.isError || !orderQuery.data) {

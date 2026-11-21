@@ -6,6 +6,11 @@ import {
   STAFF_ROLES,
   TEMPERATURE_MODES
 } from './enums.js';
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  validatePasswordStrength
+} from './passwordPolicy.js';
 
 export const phoneSchema = z
   .string()
@@ -158,11 +163,10 @@ export const productImagePathSchema = z
   .refine(
     (v) =>
       v.length === 0 ||
-      v.startsWith('/') ||
+      (v.startsWith('/') && !v.startsWith('//')) ||
       v.startsWith('https://') ||
-      v.startsWith('http://') ||
       /^data:image\/(webp|png|jpeg|jpg|avif|gif);base64,[A-Za-z0-9+/=]+$/i.test(v),
-    'Provide a valid image file or URL.'
+    'Provide a valid image file or HTTPS URL.'
   );
 
 export const createProductSchema = z.object({
@@ -285,19 +289,43 @@ export const updateOptionValueSchema = z
     message: 'At least one option value field must be provided.'
   });
 
-export const createStaffUserSchema = z.object({
-  email: z.string().trim().email().max(255).transform((v) => v.toLowerCase()),
-  displayName: z.string().trim().min(1).max(80),
-  role: z.enum(STAFF_ROLES),
-  password: z.string().min(8).max(128),
-  isActive: z.boolean().optional().default(true)
-});
+export const createStaffUserSchema = z
+  .object({
+    email: z.string().trim().email().max(255).transform((v) => v.toLowerCase()),
+    displayName: z.string().trim().min(1).max(80),
+    role: z.enum(STAFF_ROLES),
+    password: z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH),
+    isActive: z.boolean().optional().default(true)
+  })
+  .superRefine((data, ctx) => {
+    const check = validatePasswordStrength(data.password, { email: data.email });
+    if (!check.ok) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['password'],
+        message: check.message
+      });
+    }
+  });
 
 export const updateStaffUserSchema = z
   .object({
     displayName: z.string().trim().min(1).max(80).optional(),
     role: z.enum(STAFF_ROLES).optional(),
-    password: z.string().min(8).max(128).optional(),
+    password: z
+      .string()
+      .min(PASSWORD_MIN_LENGTH)
+      .max(PASSWORD_MAX_LENGTH)
+      .superRefine((password, ctx) => {
+        const check = validatePasswordStrength(password);
+        if (!check.ok) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: check.message
+          });
+        }
+      })
+      .optional(),
     isActive: z.boolean().optional()
   })
   .refine((data) => Object.keys(data).length > 0, {

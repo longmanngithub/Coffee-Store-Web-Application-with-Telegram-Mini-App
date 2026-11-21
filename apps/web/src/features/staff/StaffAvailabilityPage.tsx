@@ -4,8 +4,10 @@ import { useMemo, useState } from 'react';
 import { formatUsdCents } from '@coffee/shared';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
+import { StaffAvailabilitySkeleton } from '../../design-system/PageSkeletons.js';
 import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
+import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 
 export function StaffAvailabilityPage() {
@@ -75,6 +77,12 @@ export function StaffAvailabilityPage() {
     });
   }, [activeProducts, filterMode, q]);
 
+  const productsScroll = useInfiniteScroll(filteredProducts, {
+    initialCount: 24,
+    step: 24,
+    resetKey: `${filterMode}:${q}`
+  });
+
   const filteredModifierGroups = useMemo(() => {
     return modifierGroups
       .map((grp) => ({
@@ -101,18 +109,7 @@ export function StaffAvailabilityPage() {
   }, [activeProducts, modifierGroups]);
 
   if (staffMenuQuery.isLoading) {
-    return (
-      <div className="mx-auto max-w-5xl space-y-5">
-        <div
-          className="h-24 animate-pulse rounded-3xl"
-          style={{ backgroundColor: 'var(--bg-subtle)' }}
-        />
-        <div
-          className="h-72 animate-pulse rounded-3xl"
-          style={{ backgroundColor: 'var(--bg-subtle)' }}
-        />
-      </div>
-    );
+    return <StaffAvailabilitySkeleton />;
   }
 
   if (staffMenuQuery.isError || !staffMenuQuery.data) {
@@ -120,7 +117,7 @@ export function StaffAvailabilityPage() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="mx-auto w-full max-w-6xl space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -236,11 +233,8 @@ export function StaffAvailabilityPage() {
           <h2 className="text-[0.8125rem] font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
             Coffee Drinks ({filteredProducts.length})
           </h2>
-          <div
-            className="surface-card divide-y overflow-hidden rounded-3xl"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            {filteredProducts.map((product) => {
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {productsScroll.visibleItems.map((product) => {
               const isBusy =
                 toggleProductMutation.isPending &&
                 toggleProductMutation.variables?.id === product.id;
@@ -248,8 +242,7 @@ export function StaffAvailabilityPage() {
               return (
                 <div
                   key={product.id}
-                  className="flex items-center justify-between gap-4 px-4 py-3.5 transition-colors hover:bg-black/[0.015] dark:hover:bg-white/[0.015] sm:px-5"
-                  style={{ borderColor: 'var(--border-subtle)' }}
+                  className="surface-card flex items-center justify-between gap-4 rounded-2xl px-4 py-3.5 transition-colors hover:bg-black/[0.015] dark:hover:bg-white/[0.015] sm:px-5"
                 >
                   <div className="flex min-w-0 items-center gap-3.5">
                     <DrinkImage
@@ -298,6 +291,13 @@ export function StaffAvailabilityPage() {
               );
             })}
           </div>
+          <InfiniteScrollSentinel
+            hasMore={productsScroll.hasMore}
+            remainingCount={productsScroll.remainingCount}
+            sentinelRef={productsScroll.sentinelRef}
+            onLoadMore={productsScroll.loadMore}
+            itemLabel="items"
+          />
         </section>
       ) : null}
 

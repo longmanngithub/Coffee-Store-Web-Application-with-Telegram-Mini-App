@@ -2,10 +2,12 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
+import { forbidden } from '../../lib/errors.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
 import type { OrderRealtimeEvent, OrderRealtimeHub } from './hub.js';
 
 const HEARTBEAT_INTERVAL_MS = 25_000;
+export const MAX_SSE_STREAMS_PER_PRINCIPAL = 5;
 
 export function registerRealtimeRoutes(
   fastify: FastifyInstance,
@@ -16,25 +18,42 @@ export function registerRealtimeRoutes(
 ): void {
   const { authenticateCustomer, authenticateStaff } = createAuthMiddleware(db, env, betterAuth);
   const activeCleanups = new Set<() => void>();
+  const streamsByPrincipal = new Map<string, Set<() => void>>();
 
   fastify.addHook('onClose', async () => {
     for (const cleanup of activeCleanups) {
       cleanup();
     }
     activeCleanups.clear();
+    streamsByPrincipal.clear();
   });
 
   function openSseStream(
     request: FastifyRequest,
     reply: FastifyReply,
+    principalKey: string,
     subscribe: (listener: (event: OrderRealtimeEvent) => void) => () => void
   ): void {
     const origin = request.headers.origin;
     const corsHeaders: Record<string, string> = {};
-    if (origin && env.FRONTEND_ORIGINS.includes(origin)) {
+    if (origin) {
+      if (!env.FRONTEND_ORIGINS.includes(origin)) {
+        throw forbidden('ORIGIN_NOT_ALLOWED', 'Cross-origin request is not allowed.');
+      }
       corsHeaders['Access-Control-Allow-Origin'] = origin;
       corsHeaders['Access-Control-Allow-Credentials'] = 'true';
       corsHeaders['Vary'] = 'Origin';
+    }
+
+    let principalStreams = streamsByPrincipal.get(principalKey);
+    if (!principalStreams) {
+      principalStreams = new Set<() => void>();
+      streamsByPrincipal.set(principalKey, principalStreams);
+    }
+    while (principalStreams.size >= MAX_SSE_STREAMS_PER_PRINCIPAL) {
+      const oldestCleanup = principalStreams.values().next().value;
+      if (!oldestCleanup) break;
+      oldestCleanup();
     }
 
     reply.hijack();
@@ -71,11 +90,19 @@ export function registerRealtimeRoutes(
       clearInterval(heartbeat);
       unsubscribe();
       activeCleanups.delete(cleanup);
+      const setForPrincipal = streamsByPrincipal.get(principalKey);
+      if (setForPrincipal) {
+        setForPrincipal.delete(cleanup);
+        if (setForPrincipal.size === 0) {
+          streamsByPrincipal.delete(principalKey);
+        }
+      }
       if (!reply.raw.writableEnded) {
         reply.raw.end();
       }
     };
 
+    principalStreams.add(cleanup);
     activeCleanups.add(cleanup);
     request.raw.on('close', cleanup);
     request.raw.on('error', cleanup);
@@ -86,7 +113,7 @@ export function registerRealtimeRoutes(
     { config: { rateLimit: false } },
     async (request, reply) => {
       const auth = await authenticateCustomer(request);
-      openSseStream(request, reply, (listener) =>
+      openSseStream(request, reply, `customer:${auth.customerId}`, (listener) =>
         hub.subscribeCustomer(auth.customerId, listener)
       );
     }
@@ -96,8 +123,10 @@ export function registerRealtimeRoutes(
     '/api/staff/orders/stream',
     { config: { rateLimit: false } },
     async (request, reply) => {
-      await authenticateStaff(request);
-      openSseStream(request, reply, (listener) => hub.subscribeStaff(listener));
+      const staffAuth = await authenticateStaff(request);
+      openSseStream(request, reply, `staff:${staffAuth.staffUserId}`, (listener) =>
+        hub.subscribeStaff(listener)
+      );
     }
   );
 }

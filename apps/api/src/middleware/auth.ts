@@ -55,11 +55,29 @@ export function assertAllowedOrigin(request: FastifyRequest, env: AppEnv): void 
     return;
   }
   const originHeader = request.headers.origin;
-  if (!originHeader) {
+  if (originHeader) {
+    if (!env.FRONTEND_ORIGINS.includes(originHeader)) {
+      throw forbidden('INVALID_ORIGIN', 'Cross-origin request rejected.');
+    }
     return;
   }
-  if (!env.FRONTEND_ORIGINS.includes(originHeader)) {
-    throw forbidden('INVALID_ORIGIN', 'Cross-origin request rejected.');
+
+  const refererHeader = request.headers.referer;
+  if (typeof refererHeader === 'string' && refererHeader.trim().length > 0) {
+    let refererOrigin: string;
+    try {
+      refererOrigin = new URL(refererHeader).origin;
+    } catch {
+      throw forbidden('INVALID_ORIGIN', 'Cross-origin request rejected.');
+    }
+    if (!env.FRONTEND_ORIGINS.includes(refererOrigin)) {
+      throw forbidden('INVALID_ORIGIN', 'Cross-origin request rejected.');
+    }
+    return;
+  }
+
+  if (env.NODE_ENV === 'production') {
+    throw forbidden('INVALID_ORIGIN', 'Origin header is required for browser mutations.');
   }
 }
 
@@ -194,9 +212,12 @@ export function createAuthMiddleware(
       return ctx;
     }
 
+    const disableCache =
+      Boolean(options?.freshSession) ||
+      (request.method !== 'GET' && request.method !== 'HEAD');
     const session = await betterAuth.api.getSession({
       headers: fromNodeHeaders(request.headers),
-      ...(options?.freshSession ? { query: { disableCookieCache: true } } : {})
+      ...(disableCache ? { query: { disableCookieCache: true } } : {})
     });
 
     if (!session) {

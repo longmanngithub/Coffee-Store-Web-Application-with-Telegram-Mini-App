@@ -1,5 +1,7 @@
+import { Eye, EyeOff } from 'lucide-react';
 import { useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router';
+import { PASSWORD_MAX_LENGTH } from '@coffee/shared';
 import { BrandMark } from '../../design-system/BrandMark.js';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
@@ -11,6 +13,7 @@ export function StaffLoginPage() {
   const { staff, isLoading, login } = useStaffAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -64,6 +67,7 @@ export function StaffLoginPage() {
               id="staff-email"
               type="email"
               required
+              maxLength={254}
               autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -90,21 +94,37 @@ export function StaffLoginPage() {
                 Forgot password?
               </Link>
             </div>
-            <input
-              id="staff-password"
-              type="password"
-              required
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Your staff password"
-              className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
-              style={{
-                backgroundColor: 'var(--bg-canvas)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-primary)'
-              }}
-            />
+            <div className="relative">
+              <input
+                id="staff-password"
+                type={showPassword ? 'text' : 'password'}
+                required
+                maxLength={PASSWORD_MAX_LENGTH}
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Your staff password"
+                className="min-h-[44px] w-full rounded-xl border pl-3.5 pr-11 text-[0.9375rem]"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {showPassword ? (
+                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
           </div>
 
           <Button

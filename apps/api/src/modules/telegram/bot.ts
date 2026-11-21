@@ -320,49 +320,31 @@ async function renderStartResponse(
   }
 
   if (startArg && startArg.startsWith('login_') && from?.id) {
-    const rawToken = startArg.slice(6);
-    try {
-      const result = await approveTelegramWebLoginToken(db, {
-        rawToken,
-        telegramUser: {
-          id: from.id,
-          firstName: from.first_name,
-          lastName: from.last_name,
-          username: from.username
-        }
-      });
-
-      if (!result.phone) {
-        return {
-          text: [
-            '✅ <b>Signed In to Kampot Coffee Website!</b>',
-            '',
-            'Return to your browser tab — you are now signed in and live order alerts are enabled here.',
-            '',
-            '📱 Tap <b>Share My Phone Number</b> below so our baristas can call you if there is ever an issue with your order.'
-          ].join('\n'),
-          replyMarkup: buildSharePhoneReplyKeyboard()
-        };
-      }
-
+    const rawToken = startArg.slice(6).trim();
+    if (!rawToken || rawToken.length > 46) {
       return {
-        text: [
-          '✅ <b>Signed In to Kampot Coffee Website!</b>',
-          '',
-          `Return to your browser tab — you are signed in and order alerts will be sent here (phone on file: <code>${escapeHtml(result.phone)}</code>).`
-        ].join('\n'),
-        replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
-      };
-    } catch (err) {
-      const reason =
-        err instanceof AppError
-          ? err.message
-          : 'This sign-in link has expired. Return to the website and click Continue with Telegram again.';
-      return {
-        text: `⚠️ <b>Could Not Complete Sign-In</b>\n${escapeHtml(reason)}`,
+        text: '⚠️ <b>Invalid Sign-In Link</b>\nPlease return to the website and click Continue with Telegram again.',
         replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
       };
     }
+
+    return {
+      text: [
+        '🔐 <b>Confirm Website Sign-In</b>',
+        '',
+        'A browser requested to sign in to <b>Kampot Coffee</b> using your Telegram account.',
+        '',
+        'Only tap <b>Approve Sign-In</b> if <b>you</b> initiated this login in your browser.'
+      ].join('\n'),
+      replyMarkup: {
+        inline_keyboard: [
+          [
+            { text: '✅ Approve Sign-In', callback_data: `tg_login_approve:${rawToken}` },
+            { text: '❌ Cancel', callback_data: 'tg_login_cancel' }
+          ]
+        ]
+      }
+    };
   }
 
   if (startArg && startArg.startsWith('link_') && from?.id) {
@@ -467,24 +449,37 @@ async function renderMenuResponse(
   ]);
 
   const lines: string[] = [
-    `☕ <b>${escapeHtml(store.storeName)} — Menu</b>`,
+    `☕ <b>${escapeHtml(store.storeName)} — Menu (${products.length} drinks)</b>`,
     store.isOpen ? '🟢 Open for counter pickup in Phnom Penh' : '🔴 Store currently closed',
     ''
   ];
 
+  const MAX_ITEMS_PER_CATEGORY = 4;
   for (const cat of categoryRows) {
     const catProducts = products.filter((p) => p.categoryId === cat.id);
     if (catProducts.length === 0) continue;
-    lines.push(`<b>${escapeHtml(cat.name)}</b>`);
-    for (const product of catProducts) {
+    const sectionLines: string[] = [`<b>${escapeHtml(cat.name)}</b> (${catProducts.length})`];
+    for (const product of catProducts.slice(0, MAX_ITEMS_PER_CATEGORY)) {
       const price = formatUsdCents(product.basePriceCents);
       const stockTag = product.isAvailable ? '' : ' <i>(Sold Out)</i>';
-      lines.push(`• ${escapeHtml(product.name)} — <b>${escapeHtml(price)}</b>${stockTag}`);
+      sectionLines.push(`• ${escapeHtml(product.name)} — <b>${escapeHtml(price)}</b>${stockTag}`);
     }
-    lines.push('');
+    if (catProducts.length > MAX_ITEMS_PER_CATEGORY) {
+      sectionLines.push(
+        `<i>…and ${catProducts.length - MAX_ITEMS_PER_CATEGORY} more in the Mini App</i>`
+      );
+    }
+    sectionLines.push('');
+
+    const candidate = [...lines, ...sectionLines].join('\n');
+    if (candidate.length > 3600) {
+      lines.push(`<i>…plus more categories in the Mini App (${products.length} drinks total)</i>`, '');
+      break;
+    }
+    lines.push(...sectionLines);
   }
 
-  lines.push('Tap below to customize size, milk, sweetness, and pick your Phnom Penh branch.');
+  lines.push('Tap below to browse all drinks, customize size, milk, sweetness, and pick your Phnom Penh branch.');
 
   return {
     text: lines.join('\n'),
@@ -793,6 +788,69 @@ export async function handleTelegramUpdate(
     const telegramUserId = String(cq.from.id);
     const data = cq.data ?? '';
 
+    if (data === 'tg_login_cancel') {
+      await botClient.answerCallbackQuery(cq.id, 'Sign-in canceled');
+      await botClient.sendMessage({
+        chatId,
+        text: '❌ Website sign-in canceled. If you did not request this login, you can safely ignore it.',
+        parseMode: 'HTML',
+        disableWebPagePreview: true,
+        replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+      });
+      return;
+    }
+
+    if (data.startsWith('tg_login_approve:')) {
+      const rawToken = data.slice('tg_login_approve:'.length).trim();
+      await botClient.answerCallbackQuery(cq.id, 'Verifying sign-in…');
+      try {
+        const result = await approveTelegramWebLoginToken(db, {
+          rawToken,
+          telegramUser: {
+            id: cq.from.id,
+            firstName: cq.from.first_name,
+            lastName: cq.from.last_name,
+            username: cq.from.username
+          }
+        });
+
+        const text = !result.phone
+          ? [
+              '✅ <b>Signed In to Kampot Coffee Website!</b>',
+              '',
+              'Return to your browser tab — you are now signed in and live order alerts are enabled here.',
+              '',
+              '📱 Tap <b>Share My Phone Number</b> below so our baristas can call you if there is ever an issue with your order.'
+            ].join('\n')
+          : [
+              '✅ <b>Signed In to Kampot Coffee Website!</b>',
+              '',
+              `Return to your browser tab — you are signed in and order alerts will be sent here (phone on file: <code>${escapeHtml(result.phone)}</code>).`
+            ].join('\n');
+
+        await botClient.sendMessage({
+          chatId,
+          text,
+          parseMode: 'HTML',
+          disableWebPagePreview: true,
+          replyMarkup: !result.phone ? buildSharePhoneReplyKeyboard() : buildAppLaunchKeyboard(appBaseUrl)
+        });
+      } catch (err) {
+        const reason =
+          err instanceof AppError
+            ? err.message
+            : 'This sign-in link has expired. Return to the website and click Continue with Telegram again.';
+        await botClient.sendMessage({
+          chatId,
+          text: `⚠️ <b>Could Not Complete Sign-In</b>\n${escapeHtml(reason)}`,
+          parseMode: 'HTML',
+          disableWebPagePreview: true,
+          replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+        });
+      }
+      return;
+    }
+
     await botClient.answerCallbackQuery(cq.id);
 
     let reply: { text: string; replyMarkup: TelegramReplyMarkup };
@@ -837,7 +895,7 @@ export async function handleTelegramUpdate(
     if (!msg.from?.id) {
       return;
     }
-    if (msg.contact.user_id !== undefined && msg.contact.user_id !== msg.from.id) {
+    if (msg.contact.user_id !== msg.from.id) {
       await botClient.sendMessage({
         chatId: msg.chat.id,
         text: '⚠️ Please tap <b>Share My Phone Number</b> to share your own Telegram contact number.',
@@ -848,25 +906,39 @@ export async function handleTelegramUpdate(
       return;
     }
 
-    const saved = await saveTelegramVerifiedPhone(db, {
-      telegramUserId: String(msg.from.id),
-      phoneNumber: msg.contact.phone_number,
-      firstName: msg.from.first_name,
-      lastName: msg.from.last_name,
-      username: msg.from.username
-    });
+    try {
+      const saved = await saveTelegramVerifiedPhone(db, {
+        telegramUserId: String(msg.from.id),
+        phoneNumber: msg.contact.phone_number,
+        firstName: msg.from.first_name,
+        lastName: msg.from.last_name,
+        username: msg.from.username
+      });
 
-    await botClient.sendMessage({
-      chatId: msg.chat.id,
-      text: [
-        '✅ <b>Phone Number Saved!</b>',
-        '',
-        `We saved <code>${escapeHtml(saved.phone)}</code> to your Kampot Coffee profile so our baristas can call you if there is ever an issue with your order.`
-      ].join('\n'),
-      parseMode: 'HTML',
-      disableWebPagePreview: true,
-      replyMarkup: { remove_keyboard: true }
-    });
+      await botClient.sendMessage({
+        chatId: msg.chat.id,
+        text: [
+          '✅ <b>Phone Number Saved!</b>',
+          '',
+          `We saved <code>${escapeHtml(saved.phone)}</code> to your Kampot Coffee profile so our baristas can call you if there is ever an issue with your order.`
+        ].join('\n'),
+        parseMode: 'HTML',
+        disableWebPagePreview: true,
+        replyMarkup: { remove_keyboard: true }
+      });
+    } catch (err) {
+      const reason =
+        err instanceof AppError
+          ? err.message
+          : 'Please tap Share My Phone Number to save a valid phone number.';
+      await botClient.sendMessage({
+        chatId: msg.chat.id,
+        text: `⚠️ ${escapeHtml(reason)}`,
+        parseMode: 'HTML',
+        disableWebPagePreview: true,
+        replyMarkup: buildSharePhoneReplyKeyboard()
+      });
+    }
     return;
   }
 

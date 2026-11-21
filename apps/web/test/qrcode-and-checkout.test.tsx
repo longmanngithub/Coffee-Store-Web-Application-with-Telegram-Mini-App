@@ -181,6 +181,13 @@ describe('QR matrix encoder & CutLuy KHQR Checkout UI', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('QR Scanned — Confirm in Bank App')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Open CutLuy Checkout Page/i })).toBeInTheDocument();
+
+    const orderCardHeading = screen.getByText('KC-1024');
+    const paymentHeading = screen.getByText('Scan KHQR to Pay');
+    expect(
+      orderCardHeading.compareDocumentPosition(paymentHeading) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
   });
 
   it('falls back gracefully to Stripe Sandbox when CutLuy hits 402 quota_exceeded', async () => {

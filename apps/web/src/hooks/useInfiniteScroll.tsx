@@ -1,0 +1,106 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+export interface UseInfiniteScrollOptions {
+  initialCount?: number;
+  step?: number;
+  resetKey?: string;
+  rootMargin?: string;
+}
+
+export function useInfiniteScroll<T>(
+  items: readonly T[],
+  options: UseInfiniteScrollOptions = {}
+) {
+  const {
+    initialCount = 24,
+    step = 24,
+    resetKey = '',
+    rootMargin = '320px 0px'
+  } = options;
+
+  const [visibleCount, setVisibleCount] = useState(initialCount);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVisibleCount(initialCount);
+  }, [resetKey, initialCount]);
+
+  const hasMore = visibleCount < items.length;
+  const remainingCount = Math.max(0, items.length - visibleCount);
+
+  const loadMore = useCallback(() => {
+    setVisibleCount((prev) => Math.min(items.length, prev + step));
+  }, [items.length, step]);
+
+  useEffect(() => {
+    if (!hasMore || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+    const node = sentinelRef.current;
+    if (!node) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(items.length, prev + step));
+        }
+      },
+      { rootMargin }
+    );
+
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasMore, items.length, step, rootMargin, visibleCount]);
+
+  const visibleItems = useMemo(
+    () => items.slice(0, visibleCount),
+    [items, visibleCount]
+  );
+
+  return {
+    visibleItems,
+    hasMore,
+    remainingCount,
+    sentinelRef,
+    loadMore
+  };
+}
+
+export function InfiniteScrollSentinel({
+  hasMore,
+  remainingCount,
+  sentinelRef,
+  onLoadMore,
+  itemLabel = 'items'
+}: {
+  hasMore: boolean;
+  remainingCount: number;
+  sentinelRef: React.RefObject<HTMLDivElement | null>;
+  onLoadMore: () => void;
+  itemLabel?: string;
+}) {
+  if (!hasMore) {
+    return null;
+  }
+
+  return (
+    <div ref={sentinelRef} className="flex flex-col items-center justify-center py-4">
+      <button
+        type="button"
+        onClick={onLoadMore}
+        className="inline-flex min-h-[38px] items-center gap-2 rounded-full border px-4 py-1.5 text-[0.8125rem] font-semibold transition-all duration-150 hover:opacity-90 active:scale-95 cursor-pointer"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-subtle)',
+          color: 'var(--text-secondary)'
+        }}
+      >
+        <span>
+          Load more ({remainingCount} {remainingCount === 1 ? itemLabel.replace(/s$/, '') : itemLabel} left)
+        </span>
+      </button>
+    </div>
+  );
+}

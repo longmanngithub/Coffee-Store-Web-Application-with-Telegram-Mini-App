@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import http from 'node:http';
 import { sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import Stripe from 'stripe';
@@ -430,6 +431,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
         auth_sessions,
         auth_users,
         staff_users,
+        promo_banners,
         pickup_locations,
         store_settings
       RESTART IDENTITY CASCADE
@@ -481,8 +483,12 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       'russian-market-ttp',
       'koh-pich'
     ]);
-    expect(menu.categories).toHaveLength(3);
-    expect(menu.products).toHaveLength(9);
+    expect(menu.categories).toHaveLength(13);
+    expect(menu.products).toHaveLength(160);
+    expect(menu.banners).toHaveLength(3);
+    expect(menu.banners!.every((b) => Boolean(b.imagePath && b.imagePath.startsWith('data:image/')))).toBe(true);
+    const espressoInMenu = menu.products.find((p) => p.slug === 'espresso');
+    expect(espressoInMenu?.imagePath).toMatch(/^data:image\//);
 
     const locsRes = await app.inject({ method: 'GET', url: '/api/locations' });
     expect(locsRes.statusCode).toBe(200);
@@ -522,18 +528,35 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       telegramBotUsername: 'KampotCoffeeTestBot'
     });
 
-    const reg = await app.inject({
+    // Weak password must be rejected on email sign-up
+    const weakReg = await app.inject({
       method: 'POST',
       url: '/api/auth/sign-up/email',
       headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
       payload: {
         email: 'Maya@Example.com',
         password: 'password123',
+        name: 'Maya Bean'
+      }
+    });
+    expect(weakReg.statusCode).toBe(400);
+    expect(weakReg.json().error.code).toBe('WEAK_PASSWORD');
+
+    const reg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-up/email',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: {
+        email: 'Maya@Example.com',
+        password: 'CoffeePass123!',
         name: 'Maya Bean',
+        role: 'admin',
+        emailVerified: true,
         callbackURL: 'http://localhost:5173/auth?verified=1'
       }
     });
     expect(reg.statusCode).toBe(200);
+    expect(reg.headers['cache-control']).toContain('no-store');
     const cookie = extractCookieHeader(reg.headers['set-cookie']);
 
     // Verification email dispatched via SpyEmailSender
@@ -644,7 +667,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       method: 'POST',
       url: '/api/auth/sign-in/email',
       headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
-      payload: { email: 'maya@example.com', password: 'password123' }
+      payload: { email: 'maya@example.com', password: 'CoffeePass123!' }
     });
     expect(oldPwFail.statusCode).toBe(401);
 
@@ -1235,6 +1258,19 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     });
     expect(selfDemote.statusCode).toBe(400);
 
+    const weakStaffPwRes = await app.inject({
+      method: 'POST',
+      url: '/api/staff/users',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: adminCookie },
+      payload: {
+        email: 'weak-staff@coffee.local',
+        displayName: 'Weak PW',
+        role: 'staff',
+        password: 'short123'
+      }
+    });
+    expect(weakStaffPwRes.statusCode).toBe(400);
+
     const createBarista = await app.inject({
       method: 'POST',
       url: '/api/staff/users',
@@ -1243,7 +1279,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
         email: 'junior@coffee.local',
         displayName: 'Junior Barista',
         role: 'staff',
-        password: 'barista-password-123'
+        password: 'BaristaPass#123'
       }
     });
     expect(createBarista.statusCode).toBe(201);
@@ -1253,7 +1289,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     const { cookie: juniorCookie } = await signInWithBetterAuth(
       app,
       'junior@coffee.local',
-      'barista-password-123'
+      'BaristaPass#123'
     );
     const juniorMe = await app.inject({
       method: 'GET',
@@ -1261,6 +1297,54 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       headers: { host: 'localhost:5173', cookie: juniorCookie }
     });
     expect(juniorMe.statusCode).toBe(200);
+
+    // Changing staff role or rotating password immediately revokes existing Better Auth sessions
+    const rolePromote = await app.inject({
+      method: 'PATCH',
+      url: `/api/staff/users/${createdStaffId}`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: adminCookie },
+      payload: { role: 'admin' }
+    });
+    expect(rolePromote.statusCode).toBe(200);
+    const juniorMeAfterRoleChange = await app.inject({
+      method: 'GET',
+      url: '/api/auth/staff/me',
+      headers: { host: 'localhost:5173', cookie: juniorCookie }
+    });
+    expect(juniorMeAfterRoleChange.statusCode).toBe(401);
+
+    const { cookie: juniorAdminCookie } = await signInWithBetterAuth(
+      app,
+      'junior@coffee.local',
+      'BaristaPass#123'
+    );
+    const rotatePwWeak = await app.inject({
+      method: 'PATCH',
+      url: `/api/staff/users/${createdStaffId}`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: adminCookie },
+      payload: { password: 'password123' }
+    });
+    expect(rotatePwWeak.statusCode).toBe(400);
+
+    const rotatePwOk = await app.inject({
+      method: 'PATCH',
+      url: `/api/staff/users/${createdStaffId}`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: adminCookie },
+      payload: { role: 'staff', password: 'RotatedBarista#456' }
+    });
+    expect(rotatePwOk.statusCode).toBe(200);
+    const juniorMeAfterRotate = await app.inject({
+      method: 'GET',
+      url: '/api/auth/staff/me',
+      headers: { host: 'localhost:5173', cookie: juniorAdminCookie }
+    });
+    expect(juniorMeAfterRotate.statusCode).toBe(401);
+
+    const { cookie: juniorFreshCookie } = await signInWithBetterAuth(
+      app,
+      'junior@coffee.local',
+      'RotatedBarista#456'
+    );
 
     const disableBarista = await app.inject({
       method: 'PATCH',
@@ -1275,7 +1359,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     const juniorMeAfterDisable = await app.inject({
       method: 'GET',
       url: '/api/auth/staff/me',
-      headers: { host: 'localhost:5173', cookie: juniorCookie }
+      headers: { host: 'localhost:5173', cookie: juniorFreshCookie }
     });
     expect(juniorMeAfterDisable.statusCode).toBe(401);
 
@@ -1303,7 +1387,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
       payload: {
         email: 'linker@example.com',
-        password: 'password123',
+        password: 'KampotPass#2026',
         name: 'Linker Web'
       }
     });
@@ -1469,7 +1553,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
       payload: {
         email: 'webonly@example.com',
-        password: 'password123',
+        password: 'KampotPass#2026',
         name: 'Web Only'
       }
     });
@@ -1481,7 +1565,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
       payload: {
         email: 'botlink@example.com',
-        password: 'password123',
+        password: 'KampotPass#2026',
         name: 'Bot Link User'
       }
     });
@@ -1637,24 +1721,36 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       headers: { host: 'localhost:5173', origin: 'http://localhost:5173' }
     });
     expect(loginReqRes.statusCode).toBe(200);
+    expect(loginReqRes.headers['cache-control']).toContain('no-store');
+    const loginNonceCookie = extractCookieHeader(loginReqRes.headers['set-cookie']);
+    expect(loginNonceCookie).toContain('coffee_tg_login_nonce=');
     const { loginToken, deepLinkUrl } = loginReqRes.json() as {
       loginToken: string;
       deepLinkUrl: string;
     };
     expect(deepLinkUrl).toContain('https://t.me/KampotCoffeeTestBot?start=login_');
 
-    // Polling before approval returns pending
-    const pollPending = await app.inject({
+    // Polling from another browser without the bound nonce cookie must be rejected
+    const pollWrongBrowser = await app.inject({
       method: 'POST',
       url: '/api/auth/telegram/login-poll',
       headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
       payload: { loginToken }
     });
+    expect(pollWrongBrowser.statusCode).toBe(403);
+
+    // Polling before approval returns pending
+    const pollPending = await app.inject({
+      method: 'POST',
+      url: '/api/auth/telegram/login-poll',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: loginNonceCookie },
+      payload: { loginToken }
+    });
     expect(pollPending.statusCode).toBe(200);
     expect(pollPending.json().status).toBe('pending');
 
-    // 2. Customer taps Start in Telegram Bot -> approves login and prompts to share phone
-    const botApprove = await app.inject({
+    // 2. Customer taps Start in Telegram Bot -> receives explicit confirmation prompt (not auto-approved)
+    const botStart = await app.inject({
       method: 'POST',
       url: '/api/webhooks/telegram',
       headers: { 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET! },
@@ -1667,14 +1763,41 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
         }
       }
     });
+    expect(botStart.statusCode).toBe(200);
+    expect(telegramBotClient.messages.at(-1)?.text).toContain('Confirm Website Sign-In');
+
+    // Still pending until explicit Approve Sign-In button click
+    const pollStillPending = await app.inject({
+      method: 'POST',
+      url: '/api/auth/telegram/login-poll',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: loginNonceCookie },
+      payload: { loginToken }
+    });
+    expect(pollStillPending.statusCode).toBe(200);
+    expect(pollStillPending.json().status).toBe('pending');
+
+    // 2b. Customer taps Approve Sign-In inline button -> approves login and prompts to share phone
+    const botApprove = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/telegram',
+      headers: { 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET! },
+      payload: {
+        callback_query: {
+          id: 'cb-approve-1',
+          from: { id: 999111, first_name: 'Nora', username: 'noracafe' },
+          message: { message_id: 50, chat: { id: 999111, type: 'private' } },
+          data: `tg_login_approve:${loginToken}`
+        }
+      }
+    });
     expect(botApprove.statusCode).toBe(200);
     expect(telegramBotClient.messages.at(-1)?.text).toContain('Signed In to Kampot Coffee Website');
 
-    // 3. Browser polls again -> receives coffee_tg_web_sid cookie and authenticated customer
+    // 3. Browser polls again with bound nonce cookie -> receives coffee_tg_web_sid cookie and authenticated customer
     const pollApproved = await app.inject({
       method: 'POST',
       url: '/api/auth/telegram/login-poll',
-      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: loginNonceCookie },
       payload: { loginToken }
     });
     expect(pollApproved.statusCode).toBe(200);
@@ -1688,7 +1811,46 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     });
     const tgWebCookie = extractCookieHeader(pollApproved.headers['set-cookie']);
 
-    // 4. Customer shares verified phone number via Telegram Bot contact button
+    // 4. Unverified vCard contact (missing or mismatched user_id) or invalid phone must NOT save/overwrite phone
+    const unverifiedVCard = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/telegram',
+      headers: { 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET! },
+      payload: {
+        message: {
+          message_id: 50_1,
+          chat: { id: 999111, type: 'private' },
+          from: { id: 999111, first_name: 'Nora', username: 'noracafe' },
+          contact: { phone_number: '85512999999', first_name: 'Spoofed' }
+        }
+      }
+    });
+    expect(unverifiedVCard.statusCode).toBe(200);
+    expect(telegramBotClient.messages.at(-1)?.text).toContain('Share My Phone Number');
+
+    const invalidPhoneShare = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/telegram',
+      headers: { 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET! },
+      payload: {
+        message: {
+          message_id: 50_2,
+          chat: { id: 999111, type: 'private' },
+          from: { id: 999111, first_name: 'Nora', username: 'noracafe' },
+          contact: { phone_number: 'not-a-phone', first_name: 'Nora', user_id: 999111 }
+        }
+      }
+    });
+    expect(invalidPhoneShare.statusCode).toBe(200);
+
+    const meBeforeContact = await app.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { host: 'localhost:5173', cookie: tgWebCookie }
+    });
+    expect(meBeforeContact.json().customer.phone).toBeNull();
+
+    // Verified contact matching msg.from.id saves phone number
     const contactShare = await app.inject({
       method: 'POST',
       url: '/api/webhooks/telegram',
@@ -1705,6 +1867,21 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     expect(contactShare.statusCode).toBe(200);
     expect(telegramBotClient.messages.at(-1)?.text).toContain('+85512777888');
 
+    // Subsequent spoofed vCard without user_id must not overwrite saved verified phone
+    await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/telegram',
+      headers: { 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET! },
+      payload: {
+        message: {
+          message_id: 52,
+          chat: { id: 999111, type: 'private' },
+          from: { id: 999111, first_name: 'Nora', username: 'noracafe' },
+          contact: { phone_number: '85512000000', first_name: 'Spoofed' }
+        }
+      }
+    });
+
     const meRes = await app.inject({
       method: 'GET',
       url: '/api/auth/me',
@@ -1720,7 +1897,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
       payload: {
         email: 'alerts@example.com',
-        password: 'password123',
+        password: 'KampotPass#2026',
         name: 'Alert Customer'
       }
     });
@@ -1965,7 +2142,23 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     expect(repriceRes.statusCode).toBe(200);
     expect((repriceRes.json().optionValue as { priceDeltaCents: number }).priceDeltaCents).toBe(60);
 
-    // 5. Create drink with WebP Data URL photo and modular option bindings
+    // 5. Reject plaintext http:// image URLs, then create drink with WebP Data URL photo and modular option bindings
+    const badHttpImageRes = await app.inject({
+      method: 'POST',
+      url: '/api/staff/products',
+      headers: adminHeaders,
+      payload: {
+        categoryId: customCategory.id,
+        slug: 'bad-http-image-drink',
+        name: 'Bad HTTP Image Drink',
+        description: 'Should fail validation.',
+        imagePath: 'http://evil.example/track.png',
+        basePriceCents: 450,
+        temperatureMode: 'hot_and_iced'
+      }
+    });
+    expect(badHttpImageRes.statusCode).toBe(400);
+
     const sampleWebpDataUrl =
       'data:image/webp;base64,UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/vuUAAA=';
     const createProductRes = await app.inject({
@@ -2011,7 +2204,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       payload: {
         name: 'Modular Drink Tester',
         email: 'modular-drink-tester@example.com',
-        password: 'Password123!'
+        password: 'KampotPass#2026'
       }
     });
     expect([200, 201]).toContain(custReg.statusCode);
@@ -2079,7 +2272,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
       payload: {
         email: 'khqr@example.com',
-        password: 'Password123!',
+        password: 'KampotPass#2026',
         name: 'Sokha KHQR'
       }
     });
@@ -2302,5 +2495,130 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     });
     expect(fallbackStripeRes.statusCode).toBe(200);
     expect((fallbackStripeRes.json() as PaymentIntentResponseDto).sandbox).toBe(true);
+  });
+
+  it('enforces SSE origin rejection before hijack, per-principal concurrent stream cap, and customer cookieCache bypass on mutations', async () => {
+    const custReg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-up/email',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: {
+        email: 'sse-cust@example.com',
+        password: 'KampotPass#2026',
+        name: 'SSE Customer'
+      }
+    });
+    expect([200, 201]).toContain(custReg.statusCode);
+    const custCookie = extractCookieHeader(custReg.headers['set-cookie']);
+
+    const { cookie: staffCookie } = await signInWithBetterAuth(
+      app,
+      env.SEED_STAFF_EMAIL,
+      env.SEED_STAFF_PASSWORD
+    );
+
+    // 1. Disallowed Origin rejected with 403 before SSE hijack
+    const badCustSse = await app.inject({
+      method: 'GET',
+      url: '/api/orders/stream',
+      headers: { host: 'localhost:5173', origin: 'https://evil.example', cookie: custCookie }
+    });
+    expect(badCustSse.statusCode).toBe(403);
+    expect(badCustSse.json().error.code).toBe('ORIGIN_NOT_ALLOWED');
+
+    const badStaffSse = await app.inject({
+      method: 'GET',
+      url: '/api/staff/orders/stream',
+      headers: { host: 'localhost:5173', origin: 'https://evil.example', cookie: staffCookie }
+    });
+    expect(badStaffSse.statusCode).toBe(403);
+    expect(badStaffSse.json().error.code).toBe('ORIGIN_NOT_ALLOWED');
+
+    // 2. Concurrent SSE streams beyond MAX_SSE_STREAMS_PER_PRINCIPAL (5) evict the oldest stream
+    const address = await app.listen({ port: 0, host: '127.0.0.1' });
+    const baseUrl = new URL(address);
+    const openRequests: http.ClientRequest[] = [];
+    const openResponses: http.IncomingMessage[] = [];
+    try {
+      const openSse = () =>
+        new Promise<{
+          req: http.ClientRequest;
+          res: http.IncomingMessage;
+          closedPromise: Promise<void>;
+        }>((resolve, reject) => {
+          const req = http.request(
+            {
+              hostname: baseUrl.hostname,
+              port: baseUrl.port,
+              path: '/api/orders/stream',
+              method: 'GET',
+              headers: {
+                host: 'localhost:5173',
+                origin: 'http://localhost:5173',
+                cookie: custCookie
+              }
+            },
+            (res) => {
+              const closedPromise = new Promise<void>((resClosed) => {
+                res.on('end', resClosed);
+                res.on('close', resClosed);
+              });
+              res.once('data', () => resolve({ req, res, closedPromise }));
+            }
+          );
+          req.on('error', reject);
+          req.end();
+        });
+
+      const streams: Array<{
+        req: http.ClientRequest;
+        res: http.IncomingMessage;
+        closedPromise: Promise<void>;
+      }> = [];
+      for (let i = 0; i < 5; i++) {
+        const s = await openSse();
+        streams.push(s);
+        openRequests.push(s.req);
+        openResponses.push(s.res);
+      }
+
+      // Opening the 6th stream evicts the 1st stream
+      const sixth = await openSse();
+      streams.push(sixth);
+      openRequests.push(sixth.req);
+      openResponses.push(sixth.res);
+
+      await expect(
+        Promise.race([
+          streams[0]!.closedPromise.then(() => 'closed'),
+          new Promise<string>((r) => setTimeout(() => r('timeout'), 1500))
+        ])
+      ).resolves.toBe('closed');
+
+      for (const res of openResponses) res.destroy();
+      for (const req of openRequests) req.destroy();
+
+      // 3. Banning a customer immediately blocks subsequent mutating requests despite cookieCache
+      const espressoDetail = (
+        await app.inject({ method: 'GET', url: '/api/menu/espresso' })
+      ).json().product as ProductDetailDto;
+      const espSweet0 = espressoDetail.optionGroups
+        .find((g) => g.code === 'sweetness')!
+        .values.find((v) => v.code === '0')!.id;
+
+      await db.execute(
+        sql`UPDATE auth_users SET banned = true WHERE email = 'sse-cust@example.com'`
+      );
+
+      const bannedMutation = await app.inject({
+        method: 'POST',
+        url: '/api/cart/items',
+        headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+        payload: { productId: espressoDetail.id, quantity: 1, optionValueIds: [espSweet0] }
+      });
+      expect([401, 403]).toContain(bannedMutation.statusCode);
+    } finally {
+      await app.close();
+    }
   });
 });

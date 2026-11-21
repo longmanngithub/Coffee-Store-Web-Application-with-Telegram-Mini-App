@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { resolveProductImagePath } from '../src/lib/storage.js';
+import { resolveBannerImagePath, resolveProductImagePath } from '../src/lib/storage.js';
 
 const SAMPLE_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -65,6 +65,36 @@ describe('resolveProductImagePath', () => {
     );
   });
 
+  it('uploads banner data URLs under banners/ folder in Supabase Storage', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ Key: 'drink-images/banners/banner-1.png' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    );
+
+    const configuredEnv = {
+      SUPABASE_URL: 'https://ekggdqycwigwiqrqdkho.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+      SUPABASE_STORAGE_BUCKET: 'drink-images'
+    };
+
+    const result = await resolveBannerImagePath(
+      configuredEnv,
+      { slug: 'banner-1', imagePath: SAMPLE_PNG_DATA_URL },
+      fetchMock
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toMatch(
+      /^https:\/\/ekggdqycwigwiqrqdkho\.supabase\.co\/storage\/v1\/object\/drink-images\/banners\/banner-1-\d+-[a-f0-9]+\.png$/
+    );
+    expect(result).toMatch(
+      /^https:\/\/ekggdqycwigwiqrqdkho\.supabase\.co\/storage\/v1\/object\/public\/drink-images\/banners\/banner-1-\d+-[a-f0-9]+\.png$/
+    );
+  });
+
   it('throws STORAGE_UPLOAD_FAILED when Supabase Storage rejects the upload', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
@@ -81,5 +111,40 @@ describe('resolveProductImagePath', () => {
         fetchMock
       )
     ).rejects.toMatchObject({ code: 'STORAGE_UPLOAD_FAILED', statusCode: 502 });
+  });
+
+  it('rejects plaintext http://, protocol-relative //, and untrusted external origins when SUPABASE_URL is configured', async () => {
+    const configuredEnv = {
+      SUPABASE_URL: 'https://ekggdqycwigwiqrqdkho.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+      SUPABASE_STORAGE_BUCKET: 'drink-images'
+    };
+
+    await expect(
+      resolveProductImagePath(configuredEnv, {
+        slug: 'latte',
+        imagePath: 'http://evil.example/latte.png'
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_IMAGE_URL', statusCode: 400 });
+
+    await expect(
+      resolveProductImagePath(configuredEnv, {
+        slug: 'latte',
+        imagePath: '//evil.example/latte.png'
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_IMAGE_URL', statusCode: 400 });
+
+    await expect(
+      resolveProductImagePath(configuredEnv, {
+        slug: 'latte',
+        imagePath: 'https://evil.example/track.png'
+      })
+    ).rejects.toMatchObject({ code: 'UNTRUSTED_IMAGE_ORIGIN', statusCode: 400 });
+
+    const trustedUrl =
+      'https://ekggdqycwigwiqrqdkho.supabase.co/storage/v1/object/public/drink-images/drinks/latte.webp';
+    await expect(
+      resolveProductImagePath(configuredEnv, { slug: 'latte', imagePath: trustedUrl })
+    ).resolves.toBe(trustedUrl);
   });
 });

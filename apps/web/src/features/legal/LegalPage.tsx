@@ -373,7 +373,7 @@ export function LegalPage({ kind }: { kind: LegalDocKind }) {
         : 'Compliance, Cookies & Allergens';
 
   return (
-    <div className="mx-auto max-w-[680px] space-y-6 py-2">
+    <div className="w-full space-y-6 py-2">
       {!isTelegram ? (
         <Link
           to="/auth"
@@ -385,45 +385,47 @@ export function LegalPage({ kind }: { kind: LegalDocKind }) {
         </Link>
       ) : null}
 
-      {/* Document Switcher */}
-      <nav
-        aria-label="Legal documents"
-        className="grid grid-cols-3 rounded-xl p-1"
-        style={{ backgroundColor: 'var(--bg-subtle)' }}
-      >
-        {LEGAL_TABS.map(({ kind: tabKind, to, label }) => (
-          <NavLink
-            key={tabKind}
-            to={to}
-            className="flex min-h-[38px] items-center justify-center rounded-lg px-2 text-center text-[0.8125rem] font-semibold transition-colors"
-            style={({ isActive }) => ({
-              backgroundColor: isActive ? 'var(--bg-surface)' : 'transparent',
-              color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)'
-            })}
-          >
-            {label}
-          </NavLink>
-        ))}
-      </nav>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+        {/* Document Switcher — Mobile pill bar / Desktop sticky sidebar */}
+        <nav
+          aria-label="Legal documents"
+          className="grid grid-cols-3 rounded-xl p-1 lg:col-span-3 lg:sticky lg:top-20 lg:grid-cols-1 lg:gap-1 lg:rounded-2xl lg:p-1.5"
+          style={{ backgroundColor: 'var(--bg-subtle)' }}
+        >
+          {LEGAL_TABS.map(({ kind: tabKind, to, label }) => (
+            <NavLink
+              key={tabKind}
+              to={to}
+              className="flex min-h-[38px] items-center justify-center rounded-lg px-3 py-2 text-center text-[0.8125rem] font-semibold transition-colors lg:justify-start lg:text-left"
+              style={({ isActive }) => ({
+                backgroundColor: isActive ? 'var(--bg-surface)' : 'transparent',
+                color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)'
+              })}
+            >
+              {label}
+            </NavLink>
+          ))}
+        </nav>
 
-      {/* Editorial Document Container */}
-      <div className="surface-card rounded-2xl p-6 sm:p-9 space-y-6">
-        <header className="space-y-2">
-          <h1 className="font-display text-[1.625rem] font-semibold tracking-tight sm:text-[1.875rem]">
-            {title}
-          </h1>
-          <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-            Effective {EFFECTIVE_DATE} · Kampot Coffee, Phnom Penh
-          </p>
-        </header>
+        {/* Editorial Document Container */}
+        <div className="surface-card rounded-2xl p-6 sm:p-9 space-y-6 lg:col-span-9">
+          <header className="space-y-2">
+            <h1 className="font-display text-[1.625rem] font-semibold tracking-tight sm:text-[1.875rem]">
+              {title}
+            </h1>
+            <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+              Effective {EFFECTIVE_DATE} · Kampot Coffee, Phnom Penh
+            </p>
+          </header>
 
-        {kind === 'terms' ? (
-          <TermsDocument />
-        ) : kind === 'privacy' ? (
-          <PrivacyDocument />
-        ) : (
-          <ComplianceDocument />
-        )}
+          {kind === 'terms' ? (
+            <TermsDocument />
+          ) : kind === 'privacy' ? (
+            <PrivacyDocument />
+          ) : (
+            <ComplianceDocument />
+          )}
+        </div>
       </div>
     </div>
   );

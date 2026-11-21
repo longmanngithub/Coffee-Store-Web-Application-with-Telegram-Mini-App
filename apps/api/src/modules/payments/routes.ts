@@ -891,22 +891,21 @@ export function registerPaymentRoutes(
 
       const paidNotice = postCommitPaidNotification as { orderId: string } | null;
       if (paidNotice) {
-        // Respond 2xx immediately; dispatch Telegram DM & SMTP receipt asynchronously.
-        setImmediate(() => {
-          void notifyAndPersistOrderReceipt({
+        try {
+          await notifyAndPersistOrderReceipt({
             db,
             telegramNotifier,
             emailSender,
             appBaseUrl,
             orderId: paidNotice.orderId,
             status: 'paid'
-          }).catch((err) => {
-            request.log.warn(
-              { err, orderId: paidNotice.orderId },
-              'Async CutLuy receipt notification failed'
-            );
           });
-        });
+        } catch (err) {
+          request.log.warn(
+            { err, orderId: paidNotice.orderId },
+            'CutLuy receipt notification failed'
+          );
+        }
       }
 
       if (outcome === 'duplicate') {

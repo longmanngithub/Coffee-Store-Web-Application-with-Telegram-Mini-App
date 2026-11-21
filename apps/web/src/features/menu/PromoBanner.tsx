@@ -1,11 +1,11 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Coffee } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import type { CategoryDto, ProductSummaryDto } from '@coffee/shared';
+import type { CategoryDto, ProductSummaryDto, PromoBannerDto } from '@coffee/shared';
 
 interface BannerSlideConfig {
   id: string;
-  imageSrc: string;
+  imageSrc: string | null;
   alt: string;
   ctaLabel: string;
   ctaAriaLabel: string;
@@ -22,11 +22,70 @@ const CTA_CLASS_BY_THEME: Record<BannerSlideConfig['theme'], string> = {
     'bg-[#F5EBDC] text-[#3B2314] hover:bg-[#ECE0CD] active:bg-[#E2D1B8] focus-visible:outline-[#F5EBDC]'
 };
 
+function BannerImage({
+  src,
+  alt,
+  loading,
+  theme
+}: {
+  src: string | null;
+  alt: string;
+  loading: 'eager' | 'lazy';
+  theme: 'espresso' | 'cream';
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (src && !failed) {
+    return (
+      <img
+        src={src}
+        alt={alt}
+        className="block h-full w-full object-cover transition-transform duration-700 ease-out group-hover/carousel:scale-[1.015]"
+        loading={loading}
+        decoding="async"
+        fetchPriority={loading === 'eager' ? 'high' : 'low'}
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+
+  const isCream = theme === 'cream';
+  return (
+    <div
+      className="flex h-full w-full flex-col justify-between p-6 sm:p-10"
+      style={{
+        background: isCream
+          ? 'linear-gradient(135deg, #2D1B12 0%, #4A2E1E 60%, #63402B 100%)'
+          : 'linear-gradient(135deg, #E8E2D5 0%, #F5F1E8 55%, #DCE5DC 100%)',
+        color: isCream ? '#FAF4EC' : '#1C1915'
+      }}
+      role="img"
+      aria-label={alt}
+    >
+      <div className="flex items-center gap-2 text-[0.75rem] font-semibold uppercase tracking-widest opacity-80">
+        <Coffee className="h-4 w-4" aria-hidden="true" />
+        <span>Kampot Coffee</span>
+      </div>
+      <div className="max-w-lg pb-10 sm:pb-14">
+        <p className="font-display text-[1.125rem] font-bold leading-snug sm:text-[1.625rem]">
+          {alt}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export function PromoBanner({
+  banners,
   categories,
   products,
   onSelectCategory
 }: {
+  banners?: PromoBannerDto[];
   categories: CategoryDto[];
   products: ProductSummaryDto[];
   onSelectCategory: (slug: string) => void;
@@ -36,6 +95,21 @@ export function PromoBanner({
   const touchStartXRef = useRef<number | null>(null);
 
   const slides = useMemo<BannerSlideConfig[]>(() => {
+    if (banners && banners.length > 0) {
+      return banners.map((b) => ({
+        id: b.id || b.slug,
+        imageSrc: b.imagePath,
+        alt: b.alt,
+        ctaLabel: b.ctaLabel,
+        ctaAriaLabel: b.ctaAriaLabel,
+        theme: b.theme,
+        action:
+          b.actionType === 'link'
+            ? { type: 'link', to: b.actionTarget }
+            : { type: 'category', categorySlug: b.actionTarget }
+      }));
+    }
+
     const icedCategory = categories.find(
       (c) =>
         c.slug.includes('cold') ||
@@ -51,8 +125,8 @@ export function PromoBanner({
     return [
       {
         id: 'banner-morning-coffee',
-        imageSrc: '/assets/banners/banner-1.webp',
-        alt: 'Kampot Coffee — Your morning, made better. Rich, balanced coffee crafted to start your day right.',
+        imageSrc: null,
+        alt: 'Your morning, made better. Rich, balanced coffee crafted to start your day right.',
         ctaLabel: 'Order Now',
         ctaAriaLabel: 'Order Now — browse Kampot Coffee menu',
         theme: 'espresso',
@@ -60,8 +134,8 @@ export function PromoBanner({
       },
       {
         id: 'banner-iced-coffee',
-        imageSrc: '/assets/banners/banner-2.webp',
-        alt: 'Kampot Coffee — Iced coffee, anytime. A refreshing blend of rich espresso and smooth, creamy milk.',
+        imageSrc: null,
+        alt: 'Iced coffee, anytime. A refreshing blend of rich espresso and smooth, creamy milk.',
         ctaLabel: 'Explore Iced Drinks',
         ctaAriaLabel: 'Explore Iced Drinks category',
         theme: 'espresso',
@@ -69,8 +143,8 @@ export function PromoBanner({
       },
       {
         id: 'banner-chocolate-mocha',
-        imageSrc: '/assets/banners/banner-3.webp',
-        alt: 'Kampot Coffee — Chocolate meets coffee. Rich espresso and velvety chocolate, finished with a smooth, creamy layer.',
+        imageSrc: null,
+        alt: 'Chocolate meets coffee. Rich espresso and velvety chocolate, finished with a smooth, creamy layer.',
         ctaLabel: 'View Mocha',
         ctaAriaLabel: mochaProduct
           ? `View ${mochaProduct.name} product page`
@@ -81,7 +155,9 @@ export function PromoBanner({
           : { type: 'category', categorySlug: 'all' }
       }
     ];
-  }, [categories, products]);
+  }, [banners, categories, products]);
+
+  const safeActiveSlide = activeSlide >= slides.length ? 0 : activeSlide;
 
   const goPrev = useCallback(() => {
     setActiveSlide((prev) => (prev - 1 + slides.length) % slides.length);
@@ -169,21 +245,21 @@ export function PromoBanner({
       >
         {/* Horizontal sliding track */}
         <div
-          className="flex transition-transform duration-300 ease-out motion-reduce:transition-none"
+          className="flex transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
           style={{
-            transform: `translate3d(-${activeSlide * 100}%, 0, 0)`
+            transform: `translate3d(-${safeActiveSlide * 100}%, 0, 0)`
           }}
         >
           {slides.map((slide, idx) => {
-            const isActive = idx === activeSlide;
+            const isActive = idx === safeActiveSlide;
             return (
               <div key={slide.id} className="w-full shrink-0">
                 {/* Preserve exact 16:7 composition without cropping embedded text */}
                 <div className="relative aspect-[16/7] w-full overflow-hidden">
-                  <img
+                  <BannerImage
                     src={slide.imageSrc}
                     alt={slide.alt}
-                    className="block h-full w-full object-cover"
+                    theme={slide.theme}
                     loading={idx === 0 ? 'eager' : 'lazy'}
                   />
                   {renderCta(slide, isActive)}
@@ -222,7 +298,7 @@ export function PromoBanner({
       {/* Pagination Dots */}
       <div className="flex items-center justify-center gap-2" role="tablist" aria-label="Banner slides">
         {slides.map((slide, idx) => {
-          const selected = idx === activeSlide;
+          const selected = idx === safeActiveSlide;
           return (
             <button
               key={slide.id}
@@ -234,7 +310,7 @@ export function PromoBanner({
                 setActiveSlide(idx);
                 setPaused(true);
               }}
-              className="h-2 rounded-full transition-all duration-200 cursor-pointer"
+              className="h-2 rounded-full transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] cursor-pointer"
               style={{
                 width: selected ? '22px' : '8px',
                 backgroundColor: selected ? 'var(--accent-primary)' : 'var(--border-subtle)'

@@ -32,6 +32,7 @@ import {
   loadPickupLocations,
   loadProductDetailBySlugOrId,
   loadProductSummaries,
+  loadPromoBanners,
   loadStoreSettings
 } from './queries.js';
 
@@ -91,10 +92,11 @@ export function registerCatalogRoutes(
 ): void {
   const { authenticateStaff, requireAdmin } = createAuthMiddleware(db, env, betterAuth);
 
-  fastify.get('/api/menu', async (): Promise<MenuResponseDto> => {
-    const [store, locations, categoryRows, productRows] = await Promise.all([
+  fastify.get('/api/menu', async (_request, reply): Promise<MenuResponseDto> => {
+    const [store, locations, banners, categoryRows, productRows] = await Promise.all([
       loadStoreSettings(db),
       loadPickupLocations(db),
+      loadPromoBanners(db),
       db
         .select()
         .from(categories)
@@ -103,9 +105,11 @@ export function registerCatalogRoutes(
       loadProductSummaries(db, { includeArchived: false })
     ]);
 
+    reply.header('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
     return {
       store,
       locations,
+      banners,
       categories: categoryRows.map((c) => ({
         id: c.id,
         slug: c.slug,
@@ -116,12 +120,13 @@ export function registerCatalogRoutes(
     };
   });
 
-  fastify.get<{ Params: { slug: string } }>('/api/menu/:slug', async (request) => {
+  fastify.get<{ Params: { slug: string } }>('/api/menu/:slug', async (request, reply) => {
     const slug = request.params.slug.trim();
     const loaded = await loadProductDetailBySlugOrId(db, { slug });
     if (!loaded) {
       throw notFound('PRODUCT_NOT_FOUND', 'Drink not found.');
     }
+    reply.header('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
     return { product: loaded.detail };
   });
 

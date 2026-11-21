@@ -67,10 +67,59 @@ describe('parseEnv sandbox guard', () => {
       })
     ).toThrow(/BETTER_AUTH_SECRET/);
 
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        BETTER_AUTH_SECRET: 'a_very_secure_32_plus_char_secret_key_for_prod'
+      })
+    ).toThrow(/TELEGRAM_WEBHOOK_SECRET/);
+
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        BETTER_AUTH_SECRET: 'replace_with_32_plus_char_random_secret_xyz',
+        TELEGRAM_WEBHOOK_SECRET: 'prod_telegram_webhook_secret_32chars'
+      })
+    ).toThrow(/BETTER_AUTH_SECRET/);
+
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        BETTER_AUTH_SECRET: 'a_very_secure_32_plus_char_secret_key_for_prod',
+        TELEGRAM_WEBHOOK_SECRET: 'replace_with_random_secret_token'
+      })
+    ).toThrow(/TELEGRAM_WEBHOOK_SECRET/);
+
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        BETTER_AUTH_SECRET: 'a_very_secure_32_plus_char_secret_key_for_prod',
+        TELEGRAM_WEBHOOK_SECRET: 'prod_telegram_webhook_secret_32chars',
+        STRIPE_SECRET_KEY: 'sk_test_replace_with_sandbox_secret_key'
+      })
+    ).toThrow(/placeholder credentials/i);
+
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        BETTER_AUTH_SECRET: 'a_very_secure_32_plus_char_secret_key_for_prod',
+        TELEGRAM_WEBHOOK_SECRET: 'prod_telegram_webhook_secret_32chars',
+        TELEGRAM_BOT_TOKEN: 'replace_with_telegram_bot_token'
+      })
+    ).toThrow(/placeholder credentials/i);
+
+    const { COOKIE_SECURE: _omittedCookieSecure, ...prodSourceWithoutCookieSecure } = baseEnv;
     const prod = parseEnv({
-      ...baseEnv,
+      ...prodSourceWithoutCookieSecure,
+      COOKIE_SECURE: '',
       NODE_ENV: 'production',
       BETTER_AUTH_SECRET: 'a_very_secure_32_plus_char_secret_key_for_prod',
+      TELEGRAM_WEBHOOK_SECRET: 'prod_telegram_webhook_secret_32chars',
       BETTER_AUTH_URL: 'https://coffee.example.com',
       TELEGRAM_BOT_USERNAME: '@KampotCoffeeBot',
       GOOGLE_CLIENT_ID: 'google-cid',
@@ -80,6 +129,7 @@ describe('parseEnv sandbox guard', () => {
     });
 
     expect(prod.BETTER_AUTH_SECRET).toBe('a_very_secure_32_plus_char_secret_key_for_prod');
+    expect(prod.COOKIE_SECURE).toBe(true);
     expect(prod.TELEGRAM_BOT_USERNAME).toBe('KampotCoffeeBot');
     expect(prod.GOOGLE_CLIENT_ID).toBe('google-cid');
     expect(prod.SMTP_HOST).toBe('smtp.gmail.com');

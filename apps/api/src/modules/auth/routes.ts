@@ -28,7 +28,7 @@ import {
 } from '../../db/schema.js';
 import { loadCustomerAuthMethods, type BetterAuthInstance } from '../../lib/auth.js';
 import { generateSessionToken, hashToken } from '../../lib/crypto.js';
-import { badRequest } from '../../lib/errors.js';
+import { badRequest, forbidden, unauthorized } from '../../lib/errors.js';
 import { parseBody } from '../../lib/validation.js';
 import {
   assertAllowedOrigin,
@@ -43,9 +43,46 @@ import {
   unlinkTelegramAccount,
   upsertTelegramCustomer
 } from './linking.js';
+import {
+  AuthRateLimitGuard,
+  rateLimitedError,
+  validateAndSanitizeEmailAuthBody
+} from './security.js';
 
 const TELEGRAM_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const TELEGRAM_LOGIN_TOKEN_TTL_MS = 10 * 60 * 1000;
+const TELEGRAM_LOGIN_TOKEN_TTL_MS = 5 * 60 * 1000;
+const TELEGRAM_LOGIN_NONCE_COOKIE = 'coffee_tg_login_nonce';
+
+function setNoStoreHeaders(reply: FastifyReply): void {
+  reply.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+  reply.header('Pragma', 'no-cache');
+}
+
+function setTelegramLoginNonceCookie(reply: FastifyReply, tokenHash: string, env: AppEnv): void {
+  reply.setCookie(TELEGRAM_LOGIN_NONCE_COOKIE, tokenHash, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/api/auth/telegram',
+    secure: env.COOKIE_SECURE,
+    maxAge: Math.floor(TELEGRAM_LOGIN_TOKEN_TTL_MS / 1000)
+  });
+}
+
+function clearTelegramLoginNonceCookie(reply: FastifyReply, env: AppEnv): void {
+  reply.clearCookie(TELEGRAM_LOGIN_NONCE_COOKIE, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/api/auth/telegram',
+    secure: env.COOKIE_SECURE
+  });
+}
+
+function matchesExpectedHash(provided: string | undefined, expected: string): boolean {
+  if (!provided || provided.length !== expected.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(Buffer.from(provided, 'utf8'), Buffer.from(expected, 'utf8'));
+}
 
 function setTelegramWebSessionCookie(reply: FastifyReply, rawToken: string, env: AppEnv): void {
   reply.setCookie(TELEGRAM_WEB_SESSION_COOKIE, rawToken, {
@@ -156,9 +193,12 @@ export function registerAuthRoutes(
   fastify: FastifyInstance,
   db: AppDb,
   env: AppEnv,
-  betterAuth: BetterAuthInstance
+  betterAuth: BetterAuthInstance,
+  options: { enableRateLimit?: boolean } = {}
 ): void {
   const { authenticateCustomer, authenticateStaff } = createAuthMiddleware(db, env, betterAuth);
+  const authGuard = new AuthRateLimitGuard();
+  const authRateLimitEnabled = options.enableRateLimit !== false;
 
   fastify.get('/api/auth/providers', async (): Promise<AuthProvidersDto> => {
     return {
@@ -169,12 +209,14 @@ export function registerAuthRoutes(
     };
   });
 
-  fastify.get('/api/auth/me', async (request) => {
+  fastify.get('/api/auth/me', async (request, reply) => {
+    setNoStoreHeaders(reply);
     const auth = await authenticateCustomer(request, { freshSession: true });
     return { customer: toCustomerDto(auth) };
   });
 
-  fastify.get('/api/auth/staff/me', async (request) => {
+  fastify.get('/api/auth/staff/me', async (request, reply) => {
+    setNoStoreHeaders(reply);
     const staffAuth = await authenticateStaff(request);
     const [row] = await db
       .select()
@@ -189,7 +231,18 @@ export function registerAuthRoutes(
     return { staff: mapStaffDto(row) };
   });
 
-  fastify.post('/api/auth/telegram/verify', async (request) => {
+  fastify.post('/api/auth/telegram/verify', async (request, reply) => {
+    setNoStoreHeaders(reply);
+    if (authRateLimitEnabled) {
+      const rateCheck = authGuard.checkEndpointRateLimit('telegram-auth', request.ip || 'unknown');
+      if (!rateCheck.allowed) {
+        reply.header('Retry-After', String(rateCheck.retryAfterSeconds));
+        throw rateLimitedError(
+          rateCheck.retryAfterSeconds,
+          'Too many Telegram verification attempts. Please wait and try again.'
+        );
+      }
+    }
     const body = parseBody(telegramVerifySchema, request.body);
     const verified = verifyTelegramInitData(
       body.initData,
@@ -287,8 +340,19 @@ export function registerAuthRoutes(
     return { allowsWriteToPm: true };
   });
 
-  fastify.post('/api/auth/telegram/login-request', async (request): Promise<TelegramLoginRequestDto> => {
+  fastify.post('/api/auth/telegram/login-request', async (request, reply): Promise<TelegramLoginRequestDto> => {
     assertAllowedOrigin(request, env);
+    setNoStoreHeaders(reply);
+    if (authRateLimitEnabled) {
+      const rateCheck = authGuard.checkEndpointRateLimit('telegram-auth', request.ip || 'unknown');
+      if (!rateCheck.allowed) {
+        reply.header('Retry-After', String(rateCheck.retryAfterSeconds));
+        throw rateLimitedError(
+          rateCheck.retryAfterSeconds,
+          'Too many Telegram login requests. Please wait a few minutes and try again.'
+        );
+      }
+    }
     const botUsername = env.TELEGRAM_BOT_USERNAME?.replace(/^@/, '').trim();
     if (!botUsername) {
       throw badRequest(
@@ -298,12 +362,15 @@ export function registerAuthRoutes(
     }
 
     const rawToken = crypto.randomBytes(24).toString('base64url');
+    const tokenHash = hashToken(rawToken);
     const expiresAt = new Date(Date.now() + TELEGRAM_LOGIN_TOKEN_TTL_MS);
 
     await db.insert(telegramLoginTokens).values({
-      tokenHash: hashToken(rawToken),
+      tokenHash,
       expiresAt
     });
+
+    setTelegramLoginNonceCookie(reply, tokenHash, env);
 
     return {
       loginToken: rawToken,
@@ -315,8 +382,28 @@ export function registerAuthRoutes(
 
   fastify.post('/api/auth/telegram/login-poll', async (request, reply): Promise<TelegramLoginPollResponseDto> => {
     assertAllowedOrigin(request, env);
+    setNoStoreHeaders(reply);
+    if (authRateLimitEnabled) {
+      const rateCheck = authGuard.checkEndpointRateLimit('telegram-poll', request.ip || 'unknown');
+      if (!rateCheck.allowed) {
+        reply.header('Retry-After', String(rateCheck.retryAfterSeconds));
+        throw rateLimitedError(
+          rateCheck.retryAfterSeconds,
+          'Too many Telegram login poll attempts. Please wait a moment.'
+        );
+      }
+    }
     const body = parseBody(telegramLoginPollSchema, request.body);
     const tokenHash = hashToken(body.loginToken);
+
+    const nonceCookie = request.cookies?.[TELEGRAM_LOGIN_NONCE_COOKIE]?.trim();
+    if (!matchesExpectedHash(nonceCookie, tokenHash)) {
+      throw forbidden(
+        'LOGIN_BROWSER_MISMATCH',
+        'Telegram sign-in must be completed in the same browser that started it.'
+      );
+    }
+
     const now = new Date();
 
     const [tokenRow] = await db
@@ -326,6 +413,7 @@ export function registerAuthRoutes(
       .limit(1);
 
     if (!tokenRow || tokenRow.consumedAt !== null || tokenRow.expiresAt <= now) {
+      clearTelegramLoginNonceCookie(reply, env);
       throw badRequest(
         'INVALID_OR_EXPIRED_LOGIN_TOKEN',
         'Telegram sign-in request has expired. Please start again.'
@@ -369,6 +457,7 @@ export function registerAuthRoutes(
       return consumed.customerId;
     });
 
+    clearTelegramLoginNonceCookie(reply, env);
     setTelegramWebSessionCookie(reply, rawSessionToken, env);
     const customer = await loadUnifiedCustomerDto(db, customerId, 'web');
 
@@ -380,12 +469,30 @@ export function registerAuthRoutes(
 
   fastify.post('/api/auth/telegram/widget', async (request, reply) => {
     assertAllowedOrigin(request, env);
+    setNoStoreHeaders(reply);
+    if (authRateLimitEnabled) {
+      const rateCheck = authGuard.checkEndpointRateLimit('telegram-auth', request.ip || 'unknown');
+      if (!rateCheck.allowed) {
+        reply.header('Retry-After', String(rateCheck.retryAfterSeconds));
+        throw rateLimitedError(
+          rateCheck.retryAfterSeconds,
+          'Too many Telegram login attempts. Please wait and try again.'
+        );
+      }
+    }
     const body = parseBody(telegramWidgetAuthSchema, request.body);
     const verified = verifyTelegramWidgetAuth(
       body,
       env.TELEGRAM_BOT_TOKEN,
       env.TELEGRAM_INIT_DATA_MAX_AGE_SECONDS
     );
+
+    if (!authGuard.consumeOneTimeHash(body.hash, env.TELEGRAM_INIT_DATA_MAX_AGE_SECONDS)) {
+      throw unauthorized(
+        'REPLAYED_TELEGRAM_AUTH',
+        'This Telegram sign-in payload has already been used. Please sign in again.'
+      );
+    }
 
     const { customerId } = await upsertTelegramCustomer(db, {
       telegramUserId: verified.telegramUserId,
@@ -412,6 +519,7 @@ export function registerAuthRoutes(
 
   fastify.post('/api/auth/telegram/logout', async (request, reply) => {
     assertAllowedOrigin(request, env);
+    setNoStoreHeaders(reply);
     const rawCookie = request.cookies?.[TELEGRAM_WEB_SESSION_COOKIE]?.trim();
     if (rawCookie) {
       await db
@@ -419,6 +527,7 @@ export function registerAuthRoutes(
         .where(and(eq(sessions.tokenHash, hashToken(rawCookie)), eq(sessions.platform, 'web')));
     }
     clearTelegramWebSessionCookie(reply, env);
+    clearTelegramLoginNonceCookie(reply, env);
     return { ok: true };
   });
 
@@ -461,7 +570,8 @@ export function registerAuthRoutes(
     return { customer };
   });
 
-  fastify.post('/api/auth/link/code', async (request) => {
+  fastify.post('/api/auth/link/code', async (request, reply) => {
+    setNoStoreHeaders(reply);
     const auth = await authenticateCustomer(request);
     return generateAccountLinkCode(db, {
       customerId: auth.customerId,
@@ -470,8 +580,27 @@ export function registerAuthRoutes(
     });
   });
 
-  fastify.post('/api/auth/link/redeem', async (request) => {
+  fastify.post('/api/auth/link/redeem', async (request, reply) => {
+    setNoStoreHeaders(reply);
     const auth = await authenticateCustomer(request);
+    if (authRateLimitEnabled) {
+      const ipCheck = authGuard.checkEndpointRateLimit('link-redeem', request.ip || 'unknown');
+      if (!ipCheck.allowed) {
+        reply.header('Retry-After', String(ipCheck.retryAfterSeconds));
+        throw rateLimitedError(
+          ipCheck.retryAfterSeconds,
+          'Too many account link attempts. Please wait and try again.'
+        );
+      }
+      const userCheck = authGuard.checkEndpointRateLimit('link-redeem', `user:${auth.customerId}`);
+      if (!userCheck.allowed) {
+        reply.header('Retry-After', String(userCheck.retryAfterSeconds));
+        throw rateLimitedError(
+          userCheck.retryAfterSeconds,
+          'Too many account link attempts. Please wait and try again.'
+        );
+      }
+    }
     const body = parseBody(redeemLinkCodeSchema, request.body);
 
     const result = await redeemAccountLinkCode(db, {
@@ -487,7 +616,8 @@ export function registerAuthRoutes(
     };
   });
 
-  fastify.post('/api/auth/unlink/telegram', async (request) => {
+  fastify.post('/api/auth/unlink/telegram', async (request, reply) => {
+    setNoStoreHeaders(reply);
     const auth = await authenticateCustomer(request);
     if (auth.platform !== 'web') {
       throw badRequest('WEB_SESSION_REQUIRED', 'Unlink your Telegram account from the Web store.');
@@ -533,10 +663,56 @@ export function registerAuthRoutes(
         const headers = fromNodeHeaders(request.headers);
 
         const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
-        const rawBody =
+        let rawBody =
           hasBody && typeof request.body === 'string' && request.body.length > 0
             ? request.body
             : undefined;
+
+        const isEmailSignIn =
+          request.method === 'POST' && url.pathname === '/api/auth/sign-in/email';
+        const isEmailSignUp =
+          request.method === 'POST' && url.pathname === '/api/auth/sign-up/email';
+        const isResetRequest =
+          request.method === 'POST' && url.pathname === '/api/auth/request-password-reset';
+        const isResetConfirm =
+          request.method === 'POST' && url.pathname === '/api/auth/reset-password';
+
+        let normalizedEmail: string | null = null;
+        if (isEmailSignIn || isEmailSignUp || isResetRequest || isResetConfirm) {
+          const clientIp = request.ip || 'unknown';
+          if (authRateLimitEnabled) {
+            const bucket = isEmailSignIn
+              ? 'sign-in'
+              : isEmailSignUp
+                ? 'sign-up'
+                : isResetRequest
+                  ? 'reset-request'
+                  : 'reset-confirm';
+            const rateCheck = authGuard.checkEndpointRateLimit(bucket, clientIp);
+            if (!rateCheck.allowed) {
+              reply.header('Retry-After', String(rateCheck.retryAfterSeconds));
+              throw rateLimitedError(
+                rateCheck.retryAfterSeconds,
+                'Too many authentication attempts. Please wait a few minutes and try again.'
+              );
+            }
+          }
+
+          const validated = validateAndSanitizeEmailAuthBody(url.pathname, rawBody);
+          rawBody = validated.sanitizedBody;
+          normalizedEmail = validated.normalizedEmail;
+
+          if (authRateLimitEnabled && isEmailSignIn && normalizedEmail) {
+            const lockout = authGuard.checkLoginLockout(normalizedEmail, clientIp);
+            if (lockout.locked) {
+              reply.header('Retry-After', String(lockout.retryAfterSeconds));
+              throw rateLimitedError(
+                lockout.retryAfterSeconds,
+                'Account temporarily locked due to repeated failed sign-in attempts. Please wait or reset your password.'
+              );
+            }
+          }
+        }
 
         const req = new Request(url.toString(), {
           method: request.method,
@@ -545,7 +721,19 @@ export function registerAuthRoutes(
         });
 
         const response = await betterAuth.handler(req);
+
+        if (authRateLimitEnabled && isEmailSignIn && normalizedEmail) {
+          const clientIp = request.ip || 'unknown';
+          if (response.status >= 200 && response.status < 300) {
+            authGuard.clearLoginFailures(normalizedEmail, clientIp);
+          } else if (response.status === 401 || response.status === 403) {
+            authGuard.recordLoginFailure(normalizedEmail, clientIp);
+          }
+        }
+
         reply.status(response.status);
+        reply.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+        reply.header('Pragma', 'no-cache');
 
         const setCookies =
           typeof response.headers.getSetCookie === 'function'

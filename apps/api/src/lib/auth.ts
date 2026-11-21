@@ -2,7 +2,11 @@ import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { admin } from 'better-auth/plugins/admin';
 import { eq } from 'drizzle-orm';
-import type { AuthMethodType } from '@coffee/shared';
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  type AuthMethodType
+} from '@coffee/shared';
 import type { AppEnv } from '../config/env.js';
 import type { AppDb } from '../db/client.js';
 import {
@@ -40,10 +44,12 @@ export function createBetterAuth(db: AppDb, env: AppEnv, emailSender: EmailSende
     trustedOrigins: Array.from(trustedOriginSet),
     emailAndPassword: {
       enabled: true,
-      minPasswordLength: 8,
-      maxPasswordLength: 128,
+      minPasswordLength: PASSWORD_MIN_LENGTH,
+      maxPasswordLength: PASSWORD_MAX_LENGTH,
       autoSignIn: true,
       requireEmailVerification: false,
+      resetPasswordTokenExpiresIn: 60 * 30,
+      revokeSessionsOnPasswordReset: true,
       sendResetPassword: async ({ user, url }) => {
         await emailSender.sendPasswordResetEmail({
           to: user.email,
@@ -94,6 +100,12 @@ export function createBetterAuth(db: AppDb, env: AppEnv, emailSender: EmailSende
         }
       }
     },
+    account: {
+      accountLinking: {
+        enabled: true,
+        trustedProviders: ['google']
+      }
+    },
     session: {
       expiresIn: 60 * 60 * 24 * 7,
       updateAge: 60 * 60 * 24,
@@ -103,7 +115,12 @@ export function createBetterAuth(db: AppDb, env: AppEnv, emailSender: EmailSende
       }
     },
     advanced: {
-      useSecureCookies: env.COOKIE_SECURE
+      useSecureCookies: env.COOKIE_SECURE,
+      defaultCookieAttributes: {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: env.COOKIE_SECURE
+      }
     },
     plugins: [
       admin({

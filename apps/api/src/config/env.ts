@@ -6,10 +6,13 @@ const envSchema = z.object({
   DATABASE_URL: z.string().trim().min(1, 'DATABASE_URL is required'),
   TEST_DATABASE_URL: z.string().trim().optional(),
   FRONTEND_ORIGIN: z.string().trim().min(1).default('http://localhost:5173'),
-  COOKIE_SECURE: z
-    .enum(['true', 'false'])
-    .default('false')
-    .transform((v) => v === 'true'),
+  COOKIE_SECURE: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((v) => (v === undefined ? undefined : v === 'true'))
+  ),
   STRIPE_SECRET_KEY: z
     .string()
     .trim()
@@ -74,17 +77,49 @@ const envSchema = z.object({
 });
 
 const DEV_ONLY_AUTH_SECRET = 'dev-only-better-auth-secret-change-in-production-32chars';
+const DISALLOWED_PRODUCTION_AUTH_SECRETS = new Set([
+  DEV_ONLY_AUTH_SECRET,
+  'replace_with_32_plus_char_random_secret'
+]);
 
-export type AppEnv = Omit<z.infer<typeof envSchema>, 'FRONTEND_ORIGIN' | 'BETTER_AUTH_SECRET'> & {
+export type AppEnv = Omit<
+  z.infer<typeof envSchema>,
+  'FRONTEND_ORIGIN' | 'BETTER_AUTH_SECRET' | 'COOKIE_SECURE'
+> & {
   FRONTEND_ORIGINS: string[];
   BETTER_AUTH_SECRET: string;
+  COOKIE_SECURE: boolean;
 };
 
 export function parseEnv(source: Record<string, string | undefined>): AppEnv {
   const parsed = envSchema.parse(source);
-  if (parsed.NODE_ENV === 'production' && !parsed.BETTER_AUTH_SECRET) {
-    throw new Error('BETTER_AUTH_SECRET (min 32 chars) is required in production.');
+  if (parsed.NODE_ENV === 'production') {
+    if (
+      !parsed.BETTER_AUTH_SECRET ||
+      DISALLOWED_PRODUCTION_AUTH_SECRETS.has(parsed.BETTER_AUTH_SECRET) ||
+      parsed.BETTER_AUTH_SECRET.startsWith('replace_with_')
+    ) {
+      throw new Error('BETTER_AUTH_SECRET (unique 32+ chars) is required in production.');
+    }
+    if (
+      !parsed.TELEGRAM_WEBHOOK_SECRET ||
+      parsed.TELEGRAM_WEBHOOK_SECRET.length < 16 ||
+      parsed.TELEGRAM_WEBHOOK_SECRET.startsWith('replace_with_')
+    ) {
+      throw new Error('TELEGRAM_WEBHOOK_SECRET (min 16 chars) is required in production.');
+    }
+    if (
+      parsed.STRIPE_SECRET_KEY.includes('replace_with_') ||
+      parsed.STRIPE_WEBHOOK_SECRET.includes('replace_with_') ||
+      parsed.TELEGRAM_BOT_TOKEN.startsWith('replace_with_')
+    ) {
+      throw new Error(
+        'Production placeholder credentials are not allowed for Stripe or Telegram configuration.'
+      );
+    }
   }
+
+  const resolvedCookieSecure = parsed.COOKIE_SECURE ?? parsed.NODE_ENV === 'production';
 
   const originSet = new Set(
     parsed.FRONTEND_ORIGIN.split(',')
@@ -110,7 +145,7 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
     DATABASE_URL: parsed.DATABASE_URL,
     TEST_DATABASE_URL: parsed.TEST_DATABASE_URL,
     FRONTEND_ORIGINS: origins,
-    COOKIE_SECURE: parsed.COOKIE_SECURE,
+    COOKIE_SECURE: resolvedCookieSecure,
     STRIPE_SECRET_KEY: parsed.STRIPE_SECRET_KEY,
     STRIPE_WEBHOOK_SECRET: parsed.STRIPE_WEBHOOK_SECRET,
     CUTLUY_API_KEY: parsed.CUTLUY_API_KEY,

@@ -5,6 +5,7 @@ import type {
   PickupLocationDto,
   ProductDetailDto,
   ProductSummaryDto,
+  PromoBannerDto,
   StoreSettingsDto,
   TemperatureMode
 } from '@coffee/shared';
@@ -17,6 +18,7 @@ import {
   pickupLocations,
   productOptionGroups,
   products,
+  promoBanners,
   storeSettings
 } from '../../db/schema.js';
 import type { PriceableOptionGroup, PriceableProduct } from '../../lib/pricing.js';
@@ -44,6 +46,27 @@ export async function loadPickupLocations(db: DbOrTx): Promise<PickupLocationDto
     .from(pickupLocations)
     .orderBy(asc(pickupLocations.sortOrder), asc(pickupLocations.name));
   return rows.map(mapPickupLocationDto);
+}
+
+export async function loadPromoBanners(db: DbOrTx): Promise<PromoBannerDto[]> {
+  const rows = await db
+    .select()
+    .from(promoBanners)
+    .where(eq(promoBanners.isActive, true))
+    .orderBy(asc(promoBanners.sortOrder), asc(promoBanners.slug));
+
+  return rows.map((row) => ({
+    id: row.id,
+    slug: row.slug,
+    imagePath: row.imagePath,
+    alt: row.alt,
+    ctaLabel: row.ctaLabel,
+    ctaAriaLabel: row.ctaAriaLabel,
+    theme: row.theme as PromoBannerDto['theme'],
+    actionType: row.actionType as PromoBannerDto['actionType'],
+    actionTarget: row.actionTarget,
+    sortOrder: row.sortOrder
+  }));
 }
 
 export async function loadPickupLocationById(

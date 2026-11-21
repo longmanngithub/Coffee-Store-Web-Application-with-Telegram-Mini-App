@@ -10,6 +10,7 @@ import {
 import { Link, NavLink, Navigate, Outlet, useLocation } from 'react-router';
 import { BrandMark } from '../design-system/BrandMark.js';
 import { Button } from '../design-system/Button.js';
+import { StaffShellSkeleton } from '../design-system/PageSkeletons.js';
 import { useStaffAuth } from '../features/staff/StaffAuthContext.js';
 import { useStaffOrderStream } from '../lib/useOrderEvents.js';
 
@@ -19,11 +20,7 @@ export function StaffShell() {
   useStaffOrderStream(Boolean(staff));
 
   if (isLoading) {
-    return (
-      <div className="flex min-h-dvh items-center justify-center p-6 text-[0.9375rem]">
-        Loading Staff Portal…
-      </div>
-    );
+    return <StaffShellSkeleton />;
   }
 
   if (!staff) {
@@ -158,7 +155,7 @@ export function StaffShell() {
           className="flex-1 p-4 sm:p-6 lg:p-8"
           style={{ paddingBottom: 'calc(1.5rem + var(--safe-bottom))' }}
         >
-          <div key={location.pathname} className="animate-page-enter">
+          <div key={location.pathname} className="mx-auto w-full max-w-6xl animate-page-enter">
             <Outlet />
           </div>
         </main>

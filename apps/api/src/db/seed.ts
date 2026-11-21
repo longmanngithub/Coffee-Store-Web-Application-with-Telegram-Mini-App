@@ -1,11 +1,19 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { and, eq, like, or } from 'drizzle-orm';
 import { parseEnv, type AppEnv } from '../config/env.js';
 import { createBetterAuth, hashBetterAuthPassword } from '../lib/auth.js';
 import { noopEmailSender } from '../lib/email.js';
+import { resolveBannerImagePath, resolveProductImagePath } from '../lib/storage.js';
 import { createDb, type AppDb } from './client.js';
+import { BANNER_SEEDS, CATEGORY_SEEDS, DRINK_SEEDS } from './drinksCatalog.js';
+import {
+  DEFAULT_BANNERS_SEED_ASSETS_DIR,
+  DEFAULT_DRINKS_SEED_ASSETS_DIR,
+  DEFAULT_FOODS_SEED_ASSETS_DIR,
+  findAndReadSeedAssetDataUrl
+} from './seedImages.js';
 import {
   authAccounts,
   authUsers,
@@ -15,6 +23,7 @@ import {
   pickupLocations,
   productOptionGroups,
   products,
+  promoBanners,
   storeSettings
 } from './schema.js';
 
@@ -766,30 +775,68 @@ export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
     }
   ];
 
-  for (const loc of locationSeeds) {
-    await db
-      .insert(pickupLocations)
-      .values(loc)
-      .onConflictDoNothing({ target: pickupLocations.slug });
-  }
+  await db
+    .insert(pickupLocations)
+    .values(locationSeeds)
+    .onConflictDoNothing({ target: pickupLocations.slug });
 
   // 2. Categories
-  const categorySeeds = [
-    { slug: 'espresso-classics', name: 'Espresso Classics', sortOrder: 1 },
-    { slug: 'milk-signature', name: 'Milk & Signature', sortOrder: 2 },
-    { slug: 'cold-craft', name: 'Cold Craft', sortOrder: 3 }
-  ];
+  await db
+    .insert(categories)
+    .values(CATEGORY_SEEDS)
+    .onConflictDoNothing({ target: categories.slug });
 
-  const categoryIdBySlug = new Map<string, string>();
-  for (const cat of categorySeeds) {
-    await db.insert(categories).values(cat).onConflictDoNothing({ target: categories.slug });
-    const [existing] = await db
-      .select({ id: categories.id })
-      .from(categories)
-      .where(eq(categories.slug, cat.slug))
-      .limit(1);
-    if (existing) {
-      categoryIdBySlug.set(cat.slug, existing.id);
+  const categoryRows = await db.select({ id: categories.id, slug: categories.slug }).from(categories);
+  const categoryIdBySlug = new Map(categoryRows.map((c) => [c.slug, c.id]));
+
+  // 2b. Promotional Banners (PostgreSQL / Supabase Storage)
+  const existingBanners = await db
+    .select({ id: promoBanners.id, slug: promoBanners.slug, imagePath: promoBanners.imagePath })
+    .from(promoBanners);
+  const existingBannerBySlug = new Map(existingBanners.map((b) => [b.slug, b]));
+
+  for (const banner of BANNER_SEEDS) {
+    const existing = existingBannerBySlug.get(banner.slug);
+    const needsSeedImage =
+      !existing || !existing.imagePath || existing.imagePath.startsWith('/assets/');
+    let resolvedImagePath: string | null = existing?.imagePath ?? null;
+
+    if (needsSeedImage) {
+      const dataUrl = await findAndReadSeedAssetDataUrl(
+        DEFAULT_BANNERS_SEED_ASSETS_DIR,
+        banner.slug,
+        true
+      );
+      if (dataUrl) {
+        resolvedImagePath = await resolveBannerImagePath(env, {
+          slug: banner.slug,
+          imagePath: dataUrl,
+          skipUpload: env.NODE_ENV === 'test'
+        });
+      }
+    }
+
+    if (!existing) {
+      await db
+        .insert(promoBanners)
+        .values({
+          slug: banner.slug,
+          imagePath: resolvedImagePath,
+          alt: banner.alt,
+          ctaLabel: banner.ctaLabel,
+          ctaAriaLabel: banner.ctaAriaLabel,
+          theme: banner.theme,
+          actionType: banner.actionType,
+          actionTarget: banner.actionTarget,
+          isActive: true,
+          sortOrder: banner.sortOrder
+        })
+        .onConflictDoNothing({ target: promoBanners.slug });
+    } else if (needsSeedImage && resolvedImagePath && resolvedImagePath !== existing.imagePath) {
+      await db
+        .update(promoBanners)
+        .set({ imagePath: resolvedImagePath, updatedAt: new Date() })
+        .where(eq(promoBanners.id, existing.id));
     }
   }
 
@@ -876,6 +923,35 @@ export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
         { code: 'caramel_syrup', label: 'Caramel Syrup', priceDeltaCents: 50, onlyWhenIced: false, sortOrder: 3 },
         { code: 'salted_cold_foam', label: 'Salted Cold Foam', priceDeltaCents: 75, onlyWhenIced: true, sortOrder: 4 }
       ]
+    },
+    {
+      code: 'warming',
+      name: 'Warming',
+      selectionType: 'single' as const,
+      isRequired: true,
+      onlyWhenIced: false,
+      sortOrder: 7,
+      values: [
+        { code: 'warmed', label: 'Oven Warmed', priceDeltaCents: 0, onlyWhenIced: false, sortOrder: 1 },
+        { code: 'toasted_crisp', label: 'Extra Toasted & Crisp', priceDeltaCents: 0, onlyWhenIced: false, sortOrder: 2 },
+        { code: 'as_is', label: 'Room Temp / Chilled (Not Warmed)', priceDeltaCents: 0, onlyWhenIced: false, sortOrder: 3 }
+      ]
+    },
+    {
+      code: 'food_addons',
+      name: 'Spreads & Condiments',
+      selectionType: 'multi' as const,
+      isRequired: false,
+      onlyWhenIced: false,
+      sortOrder: 8,
+      values: [
+        { code: 'cultured_butter', label: 'Cultured Sea Salt Butter', priceDeltaCents: 50, onlyWhenIced: false, sortOrder: 1 },
+        { code: 'whipped_cream_cheese', label: 'Whipped Herb Cream Cheese', priceDeltaCents: 75, onlyWhenIced: false, sortOrder: 2 },
+        { code: 'kampot_avocado_mash', label: 'Kampot Pepper Avocado Mash', priceDeltaCents: 125, onlyWhenIced: false, sortOrder: 3 },
+        { code: 'wildflower_honey', label: 'Wildflower Honey Drizzle', priceDeltaCents: 50, onlyWhenIced: false, sortOrder: 4 },
+        { code: 'kampot_chili_crisp', label: 'Kampot Chili Crisp & Sriracha', priceDeltaCents: 50, onlyWhenIced: false, sortOrder: 5 },
+        { code: 'berry_compote', label: 'House Berry Compote', priceDeltaCents: 50, onlyWhenIced: false, sortOrder: 6 }
+      ]
     }
   ];
 
@@ -930,212 +1006,90 @@ export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
     }
   }
 
-  // 4. Sample 9 prepared-coffee drinks
-  type DrinkSeed = {
-    categorySlug: string;
-    slug: string;
-    name: string;
-    description: string;
-    imagePath: string;
-    basePriceCents: number;
-    temperatureMode: 'hot_only' | 'iced_only' | 'hot_and_iced';
-    sortOrder: number;
-    groups: Array<{
-      groupCode: string;
-      isRequired: boolean;
-      defaultValueCode?: string;
-      sortOrder: number;
-    }>;
-  };
+  // 4. Prepared Coffee, Beverage & Food Catalog (160 items across 13 categories)
+  const existingProducts = await db
+    .select({ id: products.id, slug: products.slug, imagePath: products.imagePath })
+    .from(products);
+  const existingProductBySlug = new Map(existingProducts.map((p) => [p.slug, p]));
 
-  const drinkSeeds: DrinkSeed[] = [
-    {
-      categorySlug: 'espresso-classics',
-      slug: 'espresso',
-      name: 'Espresso',
-      description: 'Double shot pulled at 9 bars with dark cacao and roasted hazelnut notes.',
-      imagePath: '/assets/drinks/espresso.webp',
-      basePriceCents: 300,
-      temperatureMode: 'hot_only',
-      sortOrder: 1,
-      groups: [
-        { groupCode: 'sweetness', isRequired: true, defaultValueCode: '0', sortOrder: 1 },
-        { groupCode: 'addon', isRequired: false, sortOrder: 2 }
-      ]
-    },
-    {
-      categorySlug: 'espresso-classics',
-      slug: 'americano',
-      name: 'Americano',
-      description: 'Freshly pulled double espresso lengthened with filtered water.',
-      imagePath: '/assets/drinks/americano.webp',
-      basePriceCents: 350,
-      temperatureMode: 'hot_and_iced',
-      sortOrder: 2,
-      groups: [
-        { groupCode: 'temperature', isRequired: true, defaultValueCode: 'hot', sortOrder: 1 },
-        { groupCode: 'size', isRequired: true, defaultValueCode: 'regular', sortOrder: 2 },
-        { groupCode: 'milk', isRequired: true, defaultValueCode: 'no_milk', sortOrder: 3 },
-        { groupCode: 'sweetness', isRequired: true, defaultValueCode: '0', sortOrder: 4 },
-        { groupCode: 'ice_level', isRequired: true, defaultValueCode: 'regular', sortOrder: 5 },
-        { groupCode: 'addon', isRequired: false, sortOrder: 6 }
-      ]
-    },
-    {
-      categorySlug: 'espresso-classics',
-      slug: 'cappuccino',
-      name: 'Cappuccino',
-      description: 'Double espresso crowned with equal parts steamed milk and dense microfoam.',
-      imagePath: '/assets/drinks/cappuccino.webp',
-      basePriceCents: 450,
-      temperatureMode: 'hot_only',
-      sortOrder: 3,
-      groups: [
-        { groupCode: 'size', isRequired: true, defaultValueCode: 'regular', sortOrder: 1 },
-        { groupCode: 'milk', isRequired: true, defaultValueCode: 'whole', sortOrder: 2 },
-        { groupCode: 'sweetness', isRequired: true, defaultValueCode: '0', sortOrder: 3 },
-        { groupCode: 'addon', isRequired: false, sortOrder: 4 }
-      ]
-    },
-    {
-      categorySlug: 'milk-signature',
-      slug: 'flat-white',
-      name: 'Flat White',
-      description: 'Velvety microfoam folded through a rich double ristretto shot.',
-      imagePath: '/assets/drinks/flat-white.webp',
-      basePriceCents: 450,
-      temperatureMode: 'hot_only',
-      sortOrder: 4,
-      groups: [
-        { groupCode: 'size', isRequired: true, defaultValueCode: 'regular', sortOrder: 1 },
-        { groupCode: 'milk', isRequired: true, defaultValueCode: 'whole', sortOrder: 2 },
-        { groupCode: 'sweetness', isRequired: true, defaultValueCode: '0', sortOrder: 3 },
-        { groupCode: 'addon', isRequired: false, sortOrder: 4 }
-      ]
-    },
-    {
-      categorySlug: 'milk-signature',
-      slug: 'caffe-latte',
-      name: 'Caffe Latte',
-      description: 'Balanced double espresso paired with silky steamed milk or over cold ice.',
-      imagePath: '/assets/drinks/caffe-latte.webp',
-      basePriceCents: 475,
-      temperatureMode: 'hot_and_iced',
-      sortOrder: 5,
-      groups: [
-        { groupCode: 'temperature', isRequired: true, defaultValueCode: 'hot', sortOrder: 1 },
-        { groupCode: 'size', isRequired: true, defaultValueCode: 'regular', sortOrder: 2 },
-        { groupCode: 'milk', isRequired: true, defaultValueCode: 'whole', sortOrder: 3 },
-        { groupCode: 'sweetness', isRequired: true, defaultValueCode: '50', sortOrder: 4 },
-        { groupCode: 'ice_level', isRequired: true, defaultValueCode: 'regular', sortOrder: 5 },
-        { groupCode: 'addon', isRequired: false, sortOrder: 6 }
-      ]
-    },
-    {
-      categorySlug: 'milk-signature',
-      slug: 'caffe-mocha',
-      name: 'Caffe Mocha',
-      description: 'Single-origin dark chocolate melted into espresso and textured milk.',
-      imagePath: '/assets/drinks/caffe-mocha.webp',
-      basePriceCents: 525,
-      temperatureMode: 'hot_and_iced',
-      sortOrder: 6,
-      groups: [
-        { groupCode: 'temperature', isRequired: true, defaultValueCode: 'hot', sortOrder: 1 },
-        { groupCode: 'size', isRequired: true, defaultValueCode: 'regular', sortOrder: 2 },
-        { groupCode: 'milk', isRequired: true, defaultValueCode: 'whole', sortOrder: 3 },
-        { groupCode: 'sweetness', isRequired: true, defaultValueCode: '100', sortOrder: 4 },
-        { groupCode: 'ice_level', isRequired: true, defaultValueCode: 'regular', sortOrder: 5 },
-        { groupCode: 'addon', isRequired: false, sortOrder: 6 }
-      ]
-    },
-    {
-      categorySlug: 'milk-signature',
-      slug: 'spanish-latte',
-      name: 'Spanish Latte',
-      description: 'Sweetened condensed milk base layered with double espresso and milk.',
-      imagePath: '/assets/drinks/spanish-latte.webp',
-      basePriceCents: 525,
-      temperatureMode: 'hot_and_iced',
-      sortOrder: 7,
-      groups: [
-        { groupCode: 'temperature', isRequired: true, defaultValueCode: 'iced', sortOrder: 1 },
-        { groupCode: 'size', isRequired: true, defaultValueCode: 'regular', sortOrder: 2 },
-        { groupCode: 'milk', isRequired: true, defaultValueCode: 'whole', sortOrder: 3 },
-        { groupCode: 'sweetness', isRequired: true, defaultValueCode: '100', sortOrder: 4 },
-        { groupCode: 'ice_level', isRequired: true, defaultValueCode: 'regular', sortOrder: 5 },
-        { groupCode: 'addon', isRequired: false, sortOrder: 6 }
-      ]
-    },
-    {
-      categorySlug: 'cold-craft',
-      slug: 'cold-brew',
-      name: 'Cold Brew',
-      description: '18-hour cold-steeped washed coffee with clean cocoa sweetness.',
-      imagePath: '/assets/drinks/cold-brew.webp',
-      basePriceCents: 450,
-      temperatureMode: 'iced_only',
-      sortOrder: 8,
-      groups: [
-        { groupCode: 'size', isRequired: true, defaultValueCode: 'regular', sortOrder: 1 },
-        { groupCode: 'milk', isRequired: true, defaultValueCode: 'no_milk', sortOrder: 2 },
-        { groupCode: 'sweetness', isRequired: true, defaultValueCode: '0', sortOrder: 3 },
-        { groupCode: 'ice_level', isRequired: true, defaultValueCode: 'regular', sortOrder: 4 },
-        { groupCode: 'addon', isRequired: false, sortOrder: 5 }
-      ]
-    },
-    {
-      categorySlug: 'cold-craft',
-      slug: 'iced-brown-sugar-espresso',
-      name: 'Iced Brown Sugar Espresso',
-      description: 'Shaken double espresso over muscovado brown sugar syrup, ice, and oat milk.',
-      imagePath: '/assets/drinks/iced-brown-sugar-espresso.webp',
-      basePriceCents: 550,
-      temperatureMode: 'iced_only',
-      sortOrder: 9,
-      groups: [
-        { groupCode: 'size', isRequired: true, defaultValueCode: 'regular', sortOrder: 1 },
-        { groupCode: 'milk', isRequired: true, defaultValueCode: 'oat', sortOrder: 2 },
-        { groupCode: 'sweetness', isRequired: true, defaultValueCode: '75', sortOrder: 3 },
-        { groupCode: 'ice_level', isRequired: true, defaultValueCode: 'regular', sortOrder: 4 },
-        { groupCode: 'addon', isRequired: false, sortOrder: 5 }
-      ]
-    }
-  ];
+  const productsToInsert: Array<typeof products.$inferInsert> = [];
+  const legacyImageUpdates: Array<{ id: string; imagePath: string }> = [];
 
-  for (const drink of drinkSeeds) {
+  for (const drink of DRINK_SEEDS) {
     const categoryId = categoryIdBySlug.get(drink.categorySlug);
     if (!categoryId) {
       throw new Error(`Missing category ${drink.categorySlug}`);
     }
 
-    await db
-      .insert(products)
-      .values({
+    const existing = existingProductBySlug.get(drink.slug);
+    const needsSeedImage =
+      !existing || !existing.imagePath || existing.imagePath.startsWith('/assets/');
+    let resolvedImagePath: string | null = existing?.imagePath ?? null;
+
+    if (needsSeedImage) {
+      const dataUrl =
+        (await findAndReadSeedAssetDataUrl(
+          DEFAULT_DRINKS_SEED_ASSETS_DIR,
+          drink.slug,
+          true
+        )) ??
+        (await findAndReadSeedAssetDataUrl(
+          DEFAULT_FOODS_SEED_ASSETS_DIR,
+          drink.slug,
+          true
+        ));
+      if (dataUrl) {
+        resolvedImagePath = await resolveProductImagePath(env, {
+          slug: drink.slug,
+          imagePath: dataUrl,
+          skipUpload: env.NODE_ENV === 'test'
+        });
+      } else if (resolvedImagePath?.startsWith('/assets/')) {
+        resolvedImagePath = null;
+      }
+    }
+
+    if (!existing) {
+      productsToInsert.push({
         categoryId,
         slug: drink.slug,
         name: drink.name,
         description: drink.description,
-        imagePath: drink.imagePath,
+        imagePath: resolvedImagePath,
         basePriceCents: drink.basePriceCents,
         currency: 'USD',
         temperatureMode: drink.temperatureMode,
         isAvailable: true,
         isArchived: false,
         sortOrder: drink.sortOrder
-      })
-      .onConflictDoNothing({ target: products.slug });
+      });
+    } else if (needsSeedImage && resolvedImagePath && resolvedImagePath !== existing.imagePath) {
+      legacyImageUpdates.push({ id: existing.id, imagePath: resolvedImagePath });
+    }
+  }
 
-    const [productRow] = await db
-      .select({ id: products.id })
-      .from(products)
-      .where(eq(products.slug, drink.slug))
-      .limit(1);
+  if (productsToInsert.length > 0) {
+    await db.insert(products).values(productsToInsert).onConflictDoNothing({ target: products.slug });
+  }
 
-    if (!productRow) {
+  for (const upd of legacyImageUpdates) {
+    await db
+      .update(products)
+      .set({ imagePath: upd.imagePath, updatedAt: new Date() })
+      .where(eq(products.id, upd.id));
+  }
+
+  const allProductRows = await db
+    .select({ id: products.id, slug: products.slug })
+    .from(products);
+  const productIdBySlug = new Map(allProductRows.map((p) => [p.slug, p.id]));
+
+  const bindingsToInsert: Array<typeof productOptionGroups.$inferInsert> = [];
+  for (const drink of DRINK_SEEDS) {
+    const productId = productIdBySlug.get(drink.slug);
+    if (!productId) {
       throw new Error(`Failed to resolve product ${drink.slug}`);
     }
-
     for (const g of drink.groups) {
       const optionGroupId = groupIdByCode.get(g.groupCode);
       if (!optionGroupId) {
@@ -1145,19 +1099,23 @@ export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
         ? (valueIdByKey.get(`${g.groupCode}:${g.defaultValueCode}`) ?? null)
         : null;
 
-      await db
-        .insert(productOptionGroups)
-        .values({
-          productId: productRow.id,
-          optionGroupId,
-          isRequired: g.isRequired,
-          defaultOptionValueId,
-          sortOrder: g.sortOrder
-        })
-        .onConflictDoNothing({
-          target: [productOptionGroups.productId, productOptionGroups.optionGroupId]
-        });
+      bindingsToInsert.push({
+        productId,
+        optionGroupId,
+        isRequired: g.isRequired,
+        defaultOptionValueId,
+        sortOrder: g.sortOrder
+      });
     }
+  }
+
+  if (bindingsToInsert.length > 0) {
+    await db
+      .insert(productOptionGroups)
+      .values(bindingsToInsert)
+      .onConflictDoNothing({
+        target: [productOptionGroups.productId, productOptionGroups.optionGroupId]
+      });
   }
 
   // 5. Initial Admin & Barista Staff accounts (Better Auth auth_users + credential auth_accounts)

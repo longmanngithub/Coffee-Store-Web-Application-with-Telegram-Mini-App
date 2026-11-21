@@ -16,11 +16,14 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import type {
-  AccountLinkCodeDto,
-  AuthMethodType,
-  CustomerDto,
-  TelegramLoginRequestDto
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  validatePasswordStrength,
+  type AccountLinkCodeDto,
+  type AuthMethodType,
+  type CustomerDto,
+  type TelegramLoginRequestDto
 } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
@@ -29,6 +32,7 @@ import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { usePlatform } from '../../platform/context.js';
 import { useCustomerAuth } from './CustomerAuthContext.js';
+import { PasswordStrengthMeter } from './PasswordStrengthMeter.js';
 
 const PHONE_REGEX = /^[+\d][\d\s()-]{5,31}$/;
 
@@ -505,323 +509,334 @@ function AuthenticatedAccountView({
   }
 
   return (
-    <div className="mx-auto max-w-lg space-y-6 py-2">
-      {/* Quiet Identity Header (Apple Account style) */}
-      <header className="flex flex-col items-center text-center">
-        {customer.image ? (
-          <img
-            src={customer.image}
-            alt={customer.displayName}
-            className="h-[72px] w-[72px] rounded-full border object-cover"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          />
-        ) : (
-          <div
-            className="flex h-[72px] w-[72px] items-center justify-center rounded-full font-display text-[1.5rem] font-semibold"
-            style={{
-              backgroundColor: 'var(--bg-subtle)',
-              color: 'var(--text-primary)',
-              border: '1px solid var(--border-subtle)'
-            }}
-            aria-hidden="true"
-          >
-            {getInitials(customer.displayName)}
-          </div>
-        )}
-
-        <h1 className="mt-3.5 font-display text-[1.375rem] font-semibold tracking-tight">
-          {platform === 'telegram' ? 'Telegram Account' : customer.displayName}
-        </h1>
-
-        <p className="mt-0.5 text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
-          {platform === 'telegram'
-            ? customer.telegramUsername
-              ? `${customer.displayName} · @${customer.telegramUsername}`
-              : customer.displayName
-            : customer.email ??
-              (customer.telegramUsername ? `@${customer.telegramUsername}` : 'Kampot Coffee Account')}
-        </p>
-
-        {customer.email ? (
-          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
-            <span
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold"
-              style={{
-                backgroundColor: customer.emailVerified
-                  ? 'var(--signal-ready-bg)'
-                  : 'var(--signal-preparing-bg)',
-                color: customer.emailVerified
-                  ? 'var(--signal-ready)'
-                  : 'var(--signal-preparing)'
-              }}
-            >
-              {customer.emailVerified ? (
-                <>
-                  <MailCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Verified</span>
-                </>
-              ) : (
-                <>
-                  <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Unverified</span>
-                </>
-              )}
-            </span>
-
-            {isStaff ? (
-              <span
-                className="rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold"
-                style={{
-                  backgroundColor: 'var(--bg-subtle)',
-                  color: 'var(--text-secondary)'
-                }}
-              >
-                {customer.role === 'admin' ? 'Admin' : 'Staff'}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-      </header>
-
-      {/* Unverified Email Action Banner */}
-      {customer.email && !customer.emailVerified ? (
-        <div
-          className="surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4"
-        >
-          <p className="min-w-0 flex-1 text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-            Verify your email address to secure account recovery.
-          </p>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            loading={resendingVerify}
-            loadingLabel="Sending…"
-            onClick={async () => {
-              setResendingVerify(true);
-              try {
-                await onResendVerification();
-                setVerifySent(true);
-                showToast('Verification email sent');
-              } catch (err) {
-                showToast(
-                  err instanceof ApiClientError
-                    ? err.message
-                    : 'Unable to send verification email.',
-                  'error'
-                );
-              } finally {
-                setResendingVerify(false);
-              }
-            }}
-          >
-            {verifySent ? 'Verification Email Sent' : 'Resend Verification Email'}
-          </Button>
-        </div>
-      ) : null}
-
-      {/* Account Information Grouped List */}
-      <section aria-label="Account information" className="space-y-2">
-        <SectionLabel>Account</SectionLabel>
-        <div
-          className="surface-card overflow-hidden rounded-2xl divide-y"
-          style={{ borderColor: 'var(--border-subtle)' }}
-        >
-          <div style={{ borderColor: 'var(--border-subtle)' }}>
-            <InfoRow label="Name" value={customer.displayName} />
-          </div>
-          {customer.email ? (
-            <div style={{ borderColor: 'var(--border-subtle)' }}>
-              <InfoRow
-                label="Email"
-                value={<span className="break-all">{customer.email}</span>}
-              />
-            </div>
-          ) : null}
-          {customer.telegramUsername ? (
-            <div style={{ borderColor: 'var(--border-subtle)' }}>
-              <InfoRow label="Telegram" value={`@${customer.telegramUsername}`} />
-            </div>
-          ) : null}
-          <div style={{ borderColor: 'var(--border-subtle)' }}>
-            {editingPhone ? (
-              <form onSubmit={(e) => void handleSavePhone(e)} className="space-y-2.5 px-4 py-3">
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="account-phone-input"
-                    className="text-[0.875rem] font-medium"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    Phone for Barista Calls
-                  </label>
-                  {platform === 'telegram' ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      loading={requestingContact}
-                      loadingLabel="Sharing…"
-                      onClick={() => void handleShareTelegramPhone()}
-                    >
-                      <Phone className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Use Telegram Phone</span>
-                    </Button>
-                  ) : null}
-                </div>
-                <input
-                  id="account-phone-input"
-                  type="tel"
-                  inputMode="tel"
-                  autoComplete="tel"
-                  value={phoneInput}
-                  onChange={(e) => {
-                    setPhoneInput(e.target.value);
-                    if (phoneError) setPhoneError(null);
-                  }}
-                  placeholder="+855 12 345 678"
-                  className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
-                  style={{
-                    backgroundColor: 'var(--bg-canvas)',
-                    borderColor: phoneError ? 'var(--signal-danger)' : 'var(--border-subtle)',
-                    color: 'var(--text-primary)'
-                  }}
+    <div className="w-full py-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+        {/* Left Identity Column on Desktop */}
+        <div className="space-y-4 lg:col-span-4 lg:sticky lg:top-20">
+          <div className="surface-card rounded-3xl p-6">
+            {/* Quiet Identity Header (Apple Account style) */}
+            <header className="flex flex-col items-center text-center">
+              {customer.image ? (
+                <img
+                  src={customer.image}
+                  alt={customer.displayName}
+                  className="h-[72px] w-[72px] rounded-full border object-cover"
+                  style={{ borderColor: 'var(--border-subtle)' }}
                 />
-                {phoneError ? (
-                  <p className="text-[0.8125rem]" style={{ color: 'var(--signal-danger)' }}>
-                    {phoneError}
-                  </p>
-                ) : (
-                  <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                    Used only if a barista needs to call about your pickup order.
-                  </p>
-                )}
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      setEditingPhone(false);
-                      setPhoneInput(customer.phone ?? '');
-                      setPhoneError(null);
+              ) : (
+                <div
+                  className="flex h-[72px] w-[72px] items-center justify-center rounded-full font-display text-[1.5rem] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--text-primary)',
+                    border: '1px solid var(--border-subtle)'
+                  }}
+                  aria-hidden="true"
+                >
+                  {getInitials(customer.displayName)}
+                </div>
+              )}
+
+              <h1 className="mt-3.5 font-display text-[1.375rem] font-semibold tracking-tight">
+                {platform === 'telegram' ? 'Telegram Account' : customer.displayName}
+              </h1>
+
+              <p className="mt-0.5 text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
+                {platform === 'telegram'
+                  ? customer.telegramUsername
+                    ? `${customer.displayName} · @${customer.telegramUsername}`
+                    : customer.displayName
+                  : customer.email ??
+                    (customer.telegramUsername ? `@${customer.telegramUsername}` : 'Kampot Coffee Account')}
+              </p>
+
+              {customer.email ? (
+                <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold"
+                    style={{
+                      backgroundColor: customer.emailVerified
+                        ? 'var(--signal-ready-bg)'
+                        : 'var(--signal-preparing-bg)',
+                      color: customer.emailVerified
+                        ? 'var(--signal-ready)'
+                        : 'var(--signal-preparing)'
                     }}
                   >
-                    Cancel
-                  </Button>
-                  <Button
-                    type="submit"
-                    size="sm"
-                    loading={savingPhone}
-                    loadingLabel="Saving…"
-                  >
-                    Save Phone
-                  </Button>
-                </div>
-              </form>
-            ) : (
-              <div className="flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
-                <span className="shrink-0 text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
-                  Phone
-                </span>
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  <span
-                    className="text-[0.9375rem] font-medium"
-                    style={{ color: customer.phone ? 'var(--text-primary)' : 'var(--text-secondary)' }}
-                  >
-                    {customer.phone ?? 'Not added'}
+                    {customer.emailVerified ? (
+                      <>
+                        <MailCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Verified</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Unverified</span>
+                      </>
+                    )}
                   </span>
-                  {platform === 'telegram' && !customer.phone ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      loading={requestingContact}
-                      loadingLabel="Sharing…"
-                      onClick={() => void handleShareTelegramPhone()}
+
+                  {isStaff ? (
+                    <span
+                      className="rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        color: 'var(--text-secondary)'
+                      }}
                     >
-                      <Phone className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Use Telegram Phone</span>
-                    </Button>
+                      {customer.role === 'admin' ? 'Admin' : 'Staff'}
+                    </span>
                   ) : null}
-                  <button
-                    type="button"
-                    onClick={() => setEditingPhone(true)}
-                    className="inline-flex min-h-[44px] items-center gap-1 rounded-full px-3.5 text-[0.8125rem] font-semibold transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:min-h-[36px] sm:px-3"
-                    style={{ color: 'var(--accent-primary)' }}
-                  >
-                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{customer.phone ? 'Edit' : 'Add'}</span>
-                  </button>
                 </div>
-              </div>
-            )}
+              ) : null}
+            </header>
+
+            {/* Sign Out (Web) or Back to Menu (Telegram) */}
+            <div className="mt-5 border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
+              {platform === 'web' ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onLogout();
+                    showToast('Signed out');
+                    navigate('/');
+                  }}
+                  className="flex min-h-[44px] w-full items-center justify-center rounded-xl text-[0.9375rem] font-semibold transition-colors hover:bg-black/[0.03] active:scale-[0.99] dark:hover:bg-white/[0.04] cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--signal-danger-bg)',
+                    color: 'var(--signal-danger)'
+                  }}
+                >
+                  Sign Out
+                </button>
+              ) : (
+                <Button variant="secondary" className="w-full" onClick={() => navigate('/')}>
+                  Back to Menu
+                </Button>
+              )}
+            </div>
           </div>
-          {customer.authMethods.length > 0 ? (
-            <div style={{ borderColor: 'var(--border-subtle)' }}>
-              <InfoRow
-                label="Sign-In"
-                value={
-                  <span className="inline-flex flex-wrap justify-end gap-2">
-                    {customer.authMethods.map((method) => (
-                      <span
-                        key={method}
-                        className="inline-flex items-center gap-1.5 text-[0.875rem]"
+        </div>
+
+        {/* Right Details, Linking & Legal Column on Desktop */}
+        <div className="space-y-6 lg:col-span-8">
+          {/* Unverified Email Action Banner */}
+          {customer.email && !customer.emailVerified ? (
+            <div
+              className="surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4"
+            >
+              <p className="min-w-0 flex-1 text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
+                Verify your email address to secure account recovery.
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                loading={resendingVerify}
+                loadingLabel="Sending…"
+                onClick={async () => {
+                  setResendingVerify(true);
+                  try {
+                    await onResendVerification();
+                    setVerifySent(true);
+                    showToast('Verification email sent');
+                  } catch (err) {
+                    showToast(
+                      err instanceof ApiClientError
+                        ? err.message
+                        : 'Unable to send verification email.',
+                      'error'
+                    );
+                  } finally {
+                    setResendingVerify(false);
+                  }
+                }}
+              >
+                {verifySent ? 'Verification Email Sent' : 'Resend Verification Email'}
+              </Button>
+            </div>
+          ) : null}
+
+          {/* Account Information Grouped List */}
+          <section aria-label="Account information" className="space-y-2">
+            <SectionLabel>Account</SectionLabel>
+            <div
+              className="surface-card overflow-hidden rounded-2xl divide-y"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <div style={{ borderColor: 'var(--border-subtle)' }}>
+                <InfoRow label="Name" value={customer.displayName} />
+              </div>
+              {customer.email ? (
+                <div style={{ borderColor: 'var(--border-subtle)' }}>
+                  <InfoRow
+                    label="Email"
+                    value={<span className="break-all">{customer.email}</span>}
+                  />
+                </div>
+              ) : null}
+              {customer.telegramUsername ? (
+                <div style={{ borderColor: 'var(--border-subtle)' }}>
+                  <InfoRow label="Telegram" value={`@${customer.telegramUsername}`} />
+                </div>
+              ) : null}
+              <div style={{ borderColor: 'var(--border-subtle)' }}>
+                {editingPhone ? (
+                  <form onSubmit={(e) => void handleSavePhone(e)} className="space-y-2.5 px-4 py-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="account-phone-input"
+                        className="text-[0.875rem] font-medium"
+                        style={{ color: 'var(--text-secondary)' }}
                       >
-                        <AuthMethodIcon method={method} />
-                        <span>{AUTH_METHOD_LABELS[method]}</span>
+                        Phone for Barista Calls
+                      </label>
+                      {platform === 'telegram' ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          loading={requestingContact}
+                          loadingLabel="Sharing…"
+                          onClick={() => void handleShareTelegramPhone()}
+                        >
+                          <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Use Telegram Phone</span>
+                        </Button>
+                      ) : null}
+                    </div>
+                    <input
+                      id="account-phone-input"
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      value={phoneInput}
+                      onChange={(e) => {
+                        setPhoneInput(e.target.value);
+                        if (phoneError) setPhoneError(null);
+                      }}
+                      placeholder="+855 12 345 678"
+                      className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: phoneError ? 'var(--signal-danger)' : 'var(--border-subtle)',
+                        color: 'var(--text-primary)'
+                      }}
+                    />
+                    {phoneError ? (
+                      <p className="text-[0.8125rem]" style={{ color: 'var(--signal-danger)' }}>
+                        {phoneError}
+                      </p>
+                    ) : (
+                      <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                        Used only if a barista needs to call about your pickup order.
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setEditingPhone(false);
+                          setPhoneInput(customer.phone ?? '');
+                          setPhoneError(null);
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        loading={savingPhone}
+                        loadingLabel="Saving…"
+                      >
+                        Save Phone
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
+                    <span className="shrink-0 text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
+                      Phone
+                    </span>
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <span
+                        className="text-[0.9375rem] font-medium"
+                        style={{ color: customer.phone ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+                      >
+                        {customer.phone ?? 'Not added'}
                       </span>
-                    ))}
-                  </span>
-                }
-              />
+                      {platform === 'telegram' && !customer.phone ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          loading={requestingContact}
+                          loadingLabel="Sharing…"
+                          onClick={() => void handleShareTelegramPhone()}
+                        >
+                          <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Use Telegram Phone</span>
+                        </Button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => setEditingPhone(true)}
+                        className="inline-flex min-h-[44px] items-center gap-1 rounded-full px-3.5 text-[0.8125rem] font-semibold transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:min-h-[36px] sm:px-3"
+                        style={{ color: 'var(--accent-primary)' }}
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{customer.phone ? 'Edit' : 'Add'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+              {customer.authMethods.length > 0 ? (
+                <div style={{ borderColor: 'var(--border-subtle)' }}>
+                  <InfoRow
+                    label="Sign-In"
+                    value={
+                      <span className="inline-flex flex-wrap justify-end gap-2">
+                        {customer.authMethods.map((method) => (
+                          <span
+                            key={method}
+                            className="inline-flex items-center gap-1.5 text-[0.875rem]"
+                          >
+                            <AuthMethodIcon method={method} />
+                            <span>{AUTH_METHOD_LABELS[method]}</span>
+                          </span>
+                        ))}
+                      </span>
+                    }
+                  />
+                </div>
+              ) : null}
+              {platform === 'web' && hasEmailAuth ? (
+                <div style={{ borderColor: 'var(--border-subtle)' }}>
+                  <DisclosureRowLink to="/auth/forgot-password" label="Password" value="Reset" />
+                </div>
+              ) : null}
+              {isStaff ? (
+                <div style={{ borderColor: 'var(--border-subtle)' }}>
+                  <DisclosureRowLink to="/staff/dashboard" label="Staff Portal" />
+                </div>
+              ) : null}
             </div>
-          ) : null}
-          {platform === 'web' && hasEmailAuth ? (
-            <div style={{ borderColor: 'var(--border-subtle)' }}>
-              <DisclosureRowLink to="/auth/forgot-password" label="Password" value="Reset" />
-            </div>
-          ) : null}
-          {isStaff ? (
-            <div style={{ borderColor: 'var(--border-subtle)' }}>
-              <DisclosureRowLink to="/staff/dashboard" label="Staff Portal" />
-            </div>
-          ) : null}
-        </div>
-      </section>
+          </section>
 
-      {/* Cross-Platform Account Linking */}
-      <AccountLinkingSection
-        platform={platform}
-        customer={customer}
-        onLinked={onLinked}
-      />
+          {/* Cross-Platform Account Linking */}
+          <AccountLinkingSection
+            platform={platform}
+            customer={customer}
+            onLinked={onLinked}
+          />
 
-      {/* Legal & Compliance */}
-      <LegalSection />
-
-      {/* Sign Out (Web) or Back to Menu (Telegram) */}
-      {platform === 'web' ? (
-        <div className="pt-1">
-          <button
-            type="button"
-            onClick={async () => {
-              await onLogout();
-              showToast('Signed out');
-              navigate('/');
-            }}
-            className="surface-card flex min-h-[48px] w-full items-center justify-center rounded-2xl text-[0.9375rem] font-semibold transition-colors hover:bg-black/[0.025] active:scale-[0.99] dark:hover:bg-white/[0.03] cursor-pointer"
-            style={{ color: 'var(--signal-danger)' }}
-          >
-            Sign Out
-          </button>
+          {/* Legal & Compliance */}
+          <LegalSection />
         </div>
-      ) : (
-        <div className="pt-1">
-          <Button variant="secondary" className="w-full" onClick={() => navigate('/')}>
-            Back to Menu
-          </Button>
-        </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -856,6 +871,7 @@ export function AuthPage() {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [phone, setPhone] = useState('');
@@ -956,9 +972,16 @@ export function AuthPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (mode === 'register' && password.length < 8) {
-      setError('Choose a password with at least 8 characters.');
-      return;
+    if (mode === 'register') {
+      const strength = validatePasswordStrength(password, { email });
+      if (!strength.ok) {
+        setError(strength.message);
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
     }
     const trimmedPhone = phone.trim();
     if (mode === 'register' && trimmedPhone.length > 0 && !PHONE_REGEX.test(trimmedPhone)) {
@@ -1042,6 +1065,8 @@ export function AuthPage() {
             aria-selected={mode === 'login'}
             onClick={() => {
               setMode('login');
+              setPassword('');
+              setConfirmPassword('');
               setError(null);
             }}
             className="min-h-[38px] rounded-lg text-[0.875rem] font-semibold transition-colors cursor-pointer"
@@ -1058,6 +1083,8 @@ export function AuthPage() {
             aria-selected={mode === 'register'}
             onClick={() => {
               setMode('register');
+              setPassword('');
+              setConfirmPassword('');
               setError(null);
             }}
             className="min-h-[38px] rounded-lg text-[0.875rem] font-semibold transition-colors cursor-pointer"
@@ -1083,6 +1110,7 @@ export function AuthPage() {
                   id="auth-name"
                   type="text"
                   required
+                  maxLength={80}
                   autoComplete="name"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
@@ -1104,6 +1132,7 @@ export function AuthPage() {
                   id="auth-phone"
                   type="tel"
                   inputMode="tel"
+                  maxLength={32}
                   autoComplete="tel"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
@@ -1127,6 +1156,7 @@ export function AuthPage() {
               id="auth-email"
               type="email"
               required
+              maxLength={254}
               autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -1160,10 +1190,14 @@ export function AuthPage() {
                 id="auth-password"
                 type={showPassword ? 'text' : 'password'}
                 required
+                minLength={mode === 'register' ? PASSWORD_MIN_LENGTH : undefined}
+                maxLength={PASSWORD_MAX_LENGTH}
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === 'register' ? 'At least 8 characters' : 'Your password'}
+                placeholder={
+                  mode === 'register' ? `At least ${PASSWORD_MIN_LENGTH} characters` : 'Your password'
+                }
                 className="min-h-[44px] w-full rounded-xl border pl-3.5 pr-11 text-[0.9375rem]"
                 style={{
                   backgroundColor: 'var(--bg-canvas)',
@@ -1185,7 +1219,37 @@ export function AuthPage() {
                 )}
               </button>
             </div>
+            {mode === 'register' ? <PasswordStrengthMeter password={password} email={email} /> : null}
           </div>
+
+          {mode === 'register' ? (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="auth-confirm-password"
+                className="block text-[0.8125rem] font-medium"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Confirm Password
+              </label>
+              <input
+                id="auth-confirm-password"
+                type={showPassword ? 'text' : 'password'}
+                required
+                minLength={PASSWORD_MIN_LENGTH}
+                maxLength={PASSWORD_MAX_LENGTH}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter your password"
+                className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              />
+            </div>
+          ) : null}
 
           <Button
             type="submit"
@@ -1280,7 +1344,7 @@ export function AuthPage() {
           if (!open) setTgLoginSession(null);
         }}
         title="Sign In with Telegram"
-        description="Tap Start in Telegram to sign in, enable order alerts, and optionally share your phone number."
+        description="Tap Start and then Approve Sign-In in Telegram to verify your login and enable live order alerts."
         maxWidthClass="max-w-md"
       >
         {tgLoginSession ? (

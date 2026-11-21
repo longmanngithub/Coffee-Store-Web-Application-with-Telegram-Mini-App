@@ -1,36 +1,67 @@
 import { useQuery } from '@tanstack/react-query';
 import {
+  CakeSlice,
   ChevronDown,
   Clock,
   Coffee,
+  Croissant,
   CupSoda,
   Flame,
+  Leaf,
   MapPin,
   Plus,
+  Salad,
+  Sandwich,
   Search,
   Snowflake,
-  X
+  Sparkles,
+  UtensilsCrossed,
+  X,
+  Zap
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { formatUsdCents, type ProductSummaryDto } from '@coffee/shared';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
+import { MenuPageSkeleton } from '../../design-system/PageSkeletons.js';
 import { SoldOutBadge } from '../../design-system/StatusBadge.js';
+import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api } from '../../lib/apiClient.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
 import { PickupLocationPickerModal } from '../map/PickupLocationPickerModal.js';
 import { PromoBanner } from './PromoBanner.js';
 
+const FOOD_CATEGORY_SLUGS = new Set([
+  'hot-breakfast',
+  'bakery-pastries',
+  'lunch-sandwiches',
+  'sweet-treats',
+  'oatmeal-yogurt-bowls'
+]);
+
+function isFoodCategorySlug(slug: string): boolean {
+  return FOOD_CATEGORY_SLUGS.has(slug);
+}
+
 function getCategoryIcon(slug: string) {
-  if (slug.includes('espresso')) return Flame;
-  if (slug.includes('cold')) return Snowflake;
-  if (slug.includes('milk') || slug.includes('signature')) return CupSoda;
+  if (slug.includes('breakfast')) return UtensilsCrossed;
+  if (slug.includes('bakery') || slug.includes('pastries')) return Croissant;
+  if (slug.includes('lunch') || slug.includes('sandwiches')) return Sandwich;
+  if (slug.includes('sweet') || slug.includes('treats')) return CakeSlice;
+  if (slug.includes('oatmeal') || slug.includes('yogurt')) return Salad;
+  if (slug.includes('espresso') && !slug.includes('shaken')) return Flame;
+  if (slug.includes('shaken')) return Zap;
+  if (slug.includes('cold') || slug.includes('blended')) return Snowflake;
+  if (slug.includes('matcha') || slug.includes('tea')) return Leaf;
+  if (slug.includes('botanical')) return Sparkles;
+  if (slug.includes('milk') || slug.includes('signature') || slug.includes('mocha')) return CupSoda;
   return Coffee;
 }
 
 export function MenuPage() {
   const { locations, selectedLocation } = usePickupLocation();
+  const [menuKind, setMenuKind] = useState<'all' | 'drinks' | 'food'>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [locationPickerOpen, setLocationPickerOpen] = useState(false);
@@ -46,6 +77,12 @@ export function MenuPage() {
   const filteredProducts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return allProducts.filter((p) => {
+      if (menuKind === 'drinks' && isFoodCategorySlug(p.categorySlug)) {
+        return false;
+      }
+      if (menuKind === 'food' && !isFoodCategorySlug(p.categorySlug)) {
+        return false;
+      }
       if (selectedCategory !== 'all' && p.categorySlug !== selectedCategory) {
         return false;
       }
@@ -58,35 +95,55 @@ export function MenuPage() {
         p.categoryName.toLowerCase().includes(q)
       );
     });
-  }, [allProducts, selectedCategory, searchTerm]);
+  }, [allProducts, menuKind, selectedCategory, searchTerm]);
+
+  const { categoryCounts, drinkCount, foodCount } = useMemo(() => {
+    const counts = new Map<string, number>();
+    let drinks = 0;
+    let food = 0;
+    for (const p of allProducts) {
+      counts.set(p.categorySlug, (counts.get(p.categorySlug) ?? 0) + 1);
+      if (isFoodCategorySlug(p.categorySlug)) {
+        food += 1;
+      } else {
+        drinks += 1;
+      }
+    }
+    return { categoryCounts: counts, drinkCount: drinks, foodCount: food };
+  }, [allProducts]);
+
+  const { filteredDrinks, filteredFood } = useMemo(() => {
+    const drinks: ProductSummaryDto[] = [];
+    const food: ProductSummaryDto[] = [];
+    for (const p of filteredProducts) {
+      if (isFoodCategorySlug(p.categorySlug)) {
+        food.push(p);
+      } else {
+        drinks.push(p);
+      }
+    }
+    return { filteredDrinks: drinks, filteredFood: food };
+  }, [filteredProducts]);
+
+  const filterResetKey = `${menuKind}:${selectedCategory}:${searchTerm.trim().toLowerCase()}`;
+  const drinksScroll = useInfiniteScroll(filteredDrinks, {
+    initialCount: 20,
+    step: 20,
+    resetKey: filterResetKey
+  });
+  const foodScroll = useInfiniteScroll(filteredFood, {
+    initialCount: 15,
+    step: 15,
+    resetKey: filterResetKey
+  });
+  const singleGridScroll = useInfiniteScroll(filteredProducts, {
+    initialCount: 24,
+    step: 24,
+    resetKey: filterResetKey
+  });
 
   if (menuQuery.isLoading) {
-    return (
-      <div className="space-y-6">
-        <div
-          className="h-14 animate-pulse rounded-2xl"
-          style={{ backgroundColor: 'var(--bg-subtle)' }}
-        />
-        <div
-          className="h-52 animate-pulse rounded-3xl"
-          style={{ backgroundColor: 'var(--bg-subtle)' }}
-        />
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-          {Array.from({ length: 8 }).map((_, idx) => (
-            <div key={idx} className="space-y-2.5">
-              <div
-                className="aspect-square animate-pulse rounded-2xl"
-                style={{ backgroundColor: 'var(--bg-subtle)' }}
-              />
-              <div
-                className="h-4 w-3/4 animate-pulse rounded"
-                style={{ backgroundColor: 'var(--bg-subtle)' }}
-              />
-            </div>
-          ))}
-        </div>
-      </div>
-    );
+    return <MenuPageSkeleton />;
   }
 
   if (menuQuery.isError || !menuQuery.data) {
@@ -102,101 +159,140 @@ export function MenuPage() {
     );
   }
 
-  const { store, categories } = menuQuery.data;
-  const isDefaultView = selectedCategory === 'all' && searchTerm.trim().length === 0;
+  const { store, categories, banners } = menuQuery.data;
+  const visibleCategories =
+    menuKind === 'drinks'
+      ? categories.filter((c) => !isFoodCategorySlug(c.slug))
+      : menuKind === 'food'
+        ? categories.filter((c) => isFoodCategorySlug(c.slug))
+        : categories;
+  const segmentTotalCount =
+    menuKind === 'drinks' ? drinkCount : menuKind === 'food' ? foodCount : allProducts.length;
+  const isDefaultView =
+    menuKind === 'all' && selectedCategory === 'all' && searchTerm.trim().length === 0;
   const activeBranchName = selectedLocation?.name ?? store.pickupAddress;
   const activeHours = selectedLocation?.operatingHoursText ?? store.operatingHoursText;
   const activeDistrict = selectedLocation?.district;
 
+  function handleMenuKindChange(nextKind: 'all' | 'drinks' | 'food') {
+    setMenuKind(nextKind);
+    if (selectedCategory !== 'all') {
+      const stillValid =
+        nextKind === 'all' ||
+        (nextKind === 'drinks' && !isFoodCategorySlug(selectedCategory)) ||
+        (nextKind === 'food' && isFoodCategorySlug(selectedCategory));
+      if (!stillValid) {
+        setSelectedCategory('all');
+      }
+    }
+  }
+
   return (
-    <div className="space-y-6">
-      {/* Top Pickup Location Bar */}
+    <div className="w-full space-y-6">
+      {/* Top Pickup Location & Desktop Search Header */}
       <section aria-label="Store pickup information" className="space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => setLocationPickerOpen(true)}
-            className="group min-w-0 flex-1 rounded-2xl py-0.5 text-left transition-opacity hover:opacity-85 cursor-pointer"
-          >
-            <div
-              className="flex flex-wrap items-center gap-1.5 text-[0.75rem] font-medium"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <span>Pickup in Phnom Penh</span>
-              {activeDistrict ? (
-                <>
-                  <span>·</span>
-                  <span style={{ color: 'var(--accent-primary)' }}>{activeDistrict}</span>
-                </>
-              ) : null}
-              <span>·</span>
-              <span className="inline-flex items-center gap-1">
-                <Clock className="h-3 w-3" aria-hidden="true" />
-                {activeHours}
-              </span>
-              {locations.length > 1 ? (
-                <>
-                  <span>·</span>
-                  <span>{locations.length} branches</span>
-                </>
-              ) : null}
-            </div>
-            <div className="mt-0.5 flex items-center gap-1.5">
-              <h1 className="truncate text-[1.0625rem] font-bold tracking-tight sm:text-[1.25rem]">
-                {activeBranchName}
-              </h1>
-              <ChevronDown
-                className="h-4 w-4 shrink-0 transition-transform duration-200 group-hover:translate-y-0.5"
-                style={{ color: 'var(--accent-primary)' }}
-                aria-hidden="true"
-              />
-            </div>
-          </button>
-
-          <Link
-            to="/map"
-            aria-label="Open Phnom Penh pickup location map"
-            title="View Phnom Penh branches on map"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full shadow-sm transition-transform duration-150 hover:scale-105 active:scale-95"
-            style={{
-              backgroundColor: 'var(--accent-primary)',
-              color: 'var(--on-accent)'
-            }}
-          >
-            <MapPin className="h-4 w-4" aria-hidden="true" />
-          </Link>
-        </div>
-
-        {/* Minimal Pill Search Bar */}
-        <div className="relative">
-          <Search
-            className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2"
-            style={{ color: 'var(--text-secondary)' }}
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search Kampot Coffee drinks…"
-            aria-label="Search drinks"
-            className="min-h-[46px] w-full rounded-full pl-11 pr-10 text-[0.9375rem] transition-colors"
-            style={{
-              backgroundColor: 'var(--bg-subtle)',
-              color: 'var(--text-primary)'
-            }}
-          />
-          {searchTerm ? (
+        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between md:gap-5">
+          <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
             <button
               type="button"
-              onClick={() => setSearchTerm('')}
-              aria-label="Clear search"
-              className="absolute right-2.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
+              onClick={() => setLocationPickerOpen(true)}
+              className="group min-w-0 flex-1 rounded-2xl py-0.5 text-left transition-opacity hover:opacity-85 cursor-pointer"
             >
-              <X className="h-4 w-4" aria-hidden="true" />
+              <div
+                className="flex flex-wrap items-center gap-1.5 text-[0.75rem] font-medium"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <span>Pickup in Phnom Penh</span>
+                {activeDistrict ? (
+                  <>
+                    <span>·</span>
+                    <span style={{ color: 'var(--accent-primary)' }}>{activeDistrict}</span>
+                  </>
+                ) : null}
+                <span>·</span>
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="h-3 w-3" aria-hidden="true" />
+                  {activeHours}
+                </span>
+                {locations.length > 1 ? (
+                  <>
+                    <span>·</span>
+                    <span>{locations.length} branches</span>
+                  </>
+                ) : null}
+              </div>
+              <div className="mt-0.5 flex items-center gap-1.5">
+                <h1 className="truncate text-[1.0625rem] font-bold tracking-tight sm:text-[1.25rem]">
+                  {activeBranchName}
+                </h1>
+                <ChevronDown
+                  className="h-4 w-4 shrink-0 transition-transform duration-200 group-hover:translate-y-0.5"
+                  style={{ color: 'var(--accent-primary)' }}
+                  aria-hidden="true"
+                />
+              </div>
             </button>
-          ) : null}
+
+            <Link
+              to="/map"
+              aria-label="Open Phnom Penh pickup location map"
+              title="View Phnom Penh branches on map"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full shadow-sm transition-transform duration-150 hover:scale-105 active:scale-95 md:hidden"
+              style={{
+                backgroundColor: 'var(--accent-primary)',
+                color: 'var(--on-accent)'
+              }}
+            >
+              <MapPin className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          </div>
+
+          {/* Search Pill + Desktop Map Pill */}
+          <div className="flex items-center gap-2.5 md:w-[380px] lg:w-[420px] md:shrink-0">
+            <div className="relative flex-1">
+              <Search
+                className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2"
+                style={{ color: 'var(--text-secondary)' }}
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search Kampot Coffee drinks & food…"
+                aria-label="Search drinks"
+                className="min-h-[44px] w-full rounded-full pl-11 pr-10 text-[0.9375rem] transition-colors"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              />
+              {searchTerm ? (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full cursor-pointer"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+
+            <Link
+              to="/map"
+              aria-label="Open Phnom Penh pickup location map"
+              title="View Phnom Penh branches on map"
+              className="hidden md:flex h-11 w-11 shrink-0 items-center justify-center rounded-full shadow-sm transition-transform duration-150 hover:scale-105 active:scale-95"
+              style={{
+                backgroundColor: 'var(--accent-primary)',
+                color: 'var(--on-accent)'
+              }}
+            >
+              <MapPin className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          </div>
         </div>
 
         {!store.isOpen ? (
@@ -231,12 +327,16 @@ export function MenuPage() {
         ) : null}
       </section>
 
-      {/* Redesigned Full-Bleed Banner Carousel */}
+      {/* Database-Backed Banner Carousel */}
       {isDefaultView ? (
         <PromoBanner
+          banners={banners}
           categories={categories}
           products={allProducts}
           onSelectCategory={(slug) => {
+            setMenuKind(
+              slug === 'all' ? 'all' : isFoodCategorySlug(slug) ? 'food' : 'drinks'
+            );
             setSelectedCategory(slug);
             setSearchTerm('');
             menuSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -244,10 +344,48 @@ export function MenuPage() {
         />
       ) : null}
 
-      {/* Category Filter Strip */}
-      <section aria-label="Drink categories" className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-[1.0625rem] font-bold tracking-tight">Category</h2>
+      {/* Drinks vs Food Segmented Switcher & Category Filter Strip */}
+      <section aria-label="Menu categories" className="space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-[1.0625rem] font-bold tracking-tight">Menu</h2>
+            <div
+              role="tablist"
+              aria-label="Filter by Drinks or Food"
+              className="inline-flex items-center rounded-full p-1"
+              style={{ backgroundColor: 'var(--bg-subtle)' }}
+            >
+              {(
+                [
+                  { id: 'all', label: `All (${allProducts.length})`, icon: Sparkles },
+                  { id: 'drinks', label: `Drinks (${drinkCount})`, icon: Coffee },
+                  { id: 'food', label: `Food (${foodCount})`, icon: Croissant }
+                ] as const
+              ).map((seg) => {
+                const active = menuKind === seg.id;
+                const SegIcon = seg.icon;
+                return (
+                  <button
+                    key={seg.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleMenuKindChange(seg.id)}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3.5 py-1 text-[0.8125rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
+                    style={{
+                      backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                      color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                      boxShadow: active ? '0 1px 3px rgba(0, 0, 0, 0.08)' : 'none'
+                    }}
+                  >
+                    <SegIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{seg.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {selectedCategory !== 'all' ? (
             <button
               type="button"
@@ -255,24 +393,24 @@ export function MenuPage() {
               className="text-[0.8125rem] font-semibold cursor-pointer hover:underline"
               style={{ color: 'var(--accent-primary)' }}
             >
-              See All
+              See All ({segmentTotalCount})
             </button>
           ) : null}
         </div>
 
         <div
-          className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1"
+          className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1 md:flex-wrap"
           role="tablist"
-          aria-label="Drink categories"
+          aria-label="Menu categories"
         >
           <CategoryPill
             active={selectedCategory === 'all'}
             onClick={() => setSelectedCategory('all')}
-            icon={Coffee}
+            icon={menuKind === 'food' ? UtensilsCrossed : Coffee}
           >
-            All
+            All {menuKind === 'drinks' ? 'Drinks' : menuKind === 'food' ? 'Food' : ''} ({segmentTotalCount})
           </CategoryPill>
-          {categories.map((cat) => (
+          {visibleCategories.map((cat) => (
             <CategoryPill
               key={cat.id}
               active={selectedCategory === cat.slug}
@@ -280,36 +418,108 @@ export function MenuPage() {
               icon={getCategoryIcon(cat.slug)}
             >
               {cat.name}
+              {categoryCounts.get(cat.slug) ? ` (${categoryCounts.get(cat.slug)})` : ''}
             </CategoryPill>
           ))}
         </div>
       </section>
 
-      {/* Borderless Minimal Drink Grid */}
-      <section ref={menuSectionRef} id="coffee-menu" aria-label="Coffee menu" className="space-y-3.5 scroll-mt-20">
-        <div className="flex items-center justify-between">
-          <h2 className="text-[1.0625rem] font-bold tracking-tight">
-            {selectedCategory === 'all'
-              ? searchTerm.trim()
-                ? `Results for "${searchTerm.trim()}"`
-                : 'Menu'
-              : categories.find((c) => c.slug === selectedCategory)?.name ?? 'Menu'}
-          </h2>
-          <span className="text-[0.8125rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
-            {filteredProducts.length} {filteredProducts.length === 1 ? 'drink' : 'drinks'}
-          </span>
-        </div>
-
+      {/* Borderless Minimal Menu Grid (Separated Drinks & Food when viewing All) */}
+      <section ref={menuSectionRef} id="coffee-menu" aria-label="Kampot Coffee menu" className="space-y-6 scroll-mt-20">
         {filteredProducts.length === 0 ? (
           <EmptyState
-            title="No drinks match your filter"
-            message="Try another category or clear your search to see the full Kampot Coffee menu."
+            title="No items match your filter"
+            message="Try switching between Drinks and Food, picking another category, or clearing your search."
           />
+        ) : menuKind === 'all' && selectedCategory === 'all' ? (
+          <div
+            key={`split:${searchTerm.trim().toLowerCase()}`}
+            className="animate-tab-panel space-y-8"
+          >
+            {filteredDrinks.length > 0 ? (
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between border-b pb-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="flex items-center gap-2">
+                    <Coffee className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+                    <h2 className="text-[1.125rem] font-bold tracking-tight">Drinks</h2>
+                  </div>
+                  <span className="tabular-nums text-[0.8125rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    {filteredDrinks.length} {filteredDrinks.length === 1 ? 'drink' : 'drinks'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                  {drinksScroll.visibleItems.map((product, idx) => (
+                    <ProductGridItem key={product.id} product={product} index={idx} />
+                  ))}
+                </div>
+                <InfiniteScrollSentinel
+                  hasMore={drinksScroll.hasMore}
+                  remainingCount={drinksScroll.remainingCount}
+                  sentinelRef={drinksScroll.sentinelRef}
+                  onLoadMore={drinksScroll.loadMore}
+                  itemLabel="drinks"
+                />
+              </div>
+            ) : null}
+
+            {filteredFood.length > 0 ? (
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between border-b pb-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="flex items-center gap-2">
+                    <Croissant className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+                    <h2 className="text-[1.125rem] font-bold tracking-tight">Food &amp; Bakery</h2>
+                  </div>
+                  <span className="tabular-nums text-[0.8125rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    {filteredFood.length} {filteredFood.length === 1 ? 'item' : 'items'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                  {foodScroll.visibleItems.map((product, idx) => (
+                    <ProductGridItem key={product.id} product={product} index={idx} />
+                  ))}
+                </div>
+                <InfiniteScrollSentinel
+                  hasMore={foodScroll.hasMore}
+                  remainingCount={foodScroll.remainingCount}
+                  sentinelRef={foodScroll.sentinelRef}
+                  onLoadMore={foodScroll.loadMore}
+                  itemLabel="items"
+                />
+              </div>
+            ) : null}
+          </div>
         ) : (
-          <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
-            {filteredProducts.map((product, idx) => (
-              <ProductGridItem key={product.id} product={product} index={idx} />
-            ))}
+          <div className="space-y-3.5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-[1.0625rem] font-bold tracking-tight">
+                {selectedCategory === 'all'
+                  ? searchTerm.trim()
+                    ? `Results for "${searchTerm.trim()}"`
+                    : menuKind === 'food'
+                      ? 'Food & Bakery'
+                      : 'Drinks'
+                  : categories.find((c) => c.slug === selectedCategory)?.name ?? 'Menu'}
+              </h2>
+              <span className="tabular-nums text-[0.8125rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {filteredProducts.length} {filteredProducts.length === 1 ? 'item' : 'items'}
+              </span>
+            </div>
+
+            <div
+              key={`${menuKind}:${selectedCategory}:${searchTerm.trim().toLowerCase()}`}
+              className="animate-tab-panel grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+            >
+              {singleGridScroll.visibleItems.map((product, idx) => (
+                <ProductGridItem key={product.id} product={product} index={idx} />
+              ))}
+            </div>
+            <InfiniteScrollSentinel
+              hasMore={singleGridScroll.hasMore}
+              remainingCount={singleGridScroll.remainingCount}
+              sentinelRef={singleGridScroll.sentinelRef}
+              onLoadMore={singleGridScroll.loadMore}
+              itemLabel={menuKind === 'drinks' ? 'drinks' : 'items'}
+            />
           </div>
         )}
       </section>
@@ -322,7 +532,7 @@ export function MenuPage() {
   );
 }
 
-function ProductGridItem({
+const ProductGridItem = memo(function ProductGridItem({
   product,
   index
 }: {
@@ -332,8 +542,8 @@ function ProductGridItem({
   return (
     <Link
       to={`/drink/${product.slug}`}
-      className="animate-card-reveal group flex flex-col rounded-2xl transition-transform duration-200 ease-out hover:-translate-y-0.5 active:scale-[0.98] focus-visible:rounded-2xl"
-      style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}
+      className="animate-card-reveal card-interactive group flex flex-col rounded-2xl focus-visible:rounded-2xl"
+      style={{ animationDelay: `${Math.min(index, 14) * 24}ms` }}
     >
       <DrinkImage
         src={product.imagePath}
@@ -374,7 +584,7 @@ function ProductGridItem({
       </div>
     </Link>
   );
-}
+});
 
 function CategoryPill({
   active,

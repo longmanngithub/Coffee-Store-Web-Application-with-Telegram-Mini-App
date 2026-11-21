@@ -1,9 +1,13 @@
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { sql } from 'drizzle-orm';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
+
+const gzipAsync = promisify(gzip);
 import type { AppEnv } from './config/env.js';
 import type { AppDb } from './db/client.js';
 import { createBetterAuth } from './lib/auth.js';
@@ -40,6 +44,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const { env, db } = options;
 
   const fastify = Fastify({
+    trustProxy: true,
     bodyLimit: 4 * 1024 * 1024,
     logger:
       options.logger === false
@@ -61,7 +66,13 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   await fastify.register(helmet, {
-    contentSecurityPolicy: false
+    contentSecurityPolicy: {
+      directives: {
+        frameAncestors: ["'self'", 'https://web.telegram.org', 'https://*.telegram.org']
+      }
+    },
+    frameguard: false,
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' }
   });
 
   await fastify.register(cors, {
@@ -71,6 +82,44 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   await fastify.register(cookie);
+
+  if (!process.env.VERCEL && env.NODE_ENV !== 'test') {
+    fastify.addHook('onSend', async (request, reply, payload) => {
+      const acceptEncoding = request.headers['accept-encoding'];
+      if (
+        typeof acceptEncoding !== 'string' ||
+        !acceptEncoding.includes('gzip') ||
+        reply.statusCode !== 200 ||
+        reply.getHeader('content-encoding')
+      ) {
+        return payload;
+      }
+      if (typeof payload !== 'string' && !Buffer.isBuffer(payload)) {
+        return payload;
+      }
+      const byteLen = typeof payload === 'string' ? Buffer.byteLength(payload) : payload.length;
+      if (byteLen < 2048) {
+        return payload;
+      }
+      const compressed = await gzipAsync(payload);
+      reply.header('content-encoding', 'gzip');
+      const existingVary = reply.getHeader('vary');
+      const normalizedVary = Array.isArray(existingVary)
+        ? existingVary.join(', ')
+        : typeof existingVary === 'string'
+          ? existingVary
+          : '';
+      const varyValue =
+        normalizedVary.length > 0
+          ? normalizedVary.toLowerCase().includes('accept-encoding')
+            ? normalizedVary
+            : `${normalizedVary}, Accept-Encoding`
+          : 'Accept-Encoding';
+      reply.header('vary', varyValue);
+      reply.removeHeader('content-length');
+      return compressed;
+    });
+  }
 
   if (options.enableRateLimit !== false) {
     await fastify.register(rateLimit, {
@@ -165,7 +214,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     });
   const betterAuth = createBetterAuth(db, env, emailSender);
 
-  registerAuthRoutes(fastify, db, env, betterAuth);
+  registerAuthRoutes(fastify, db, env, betterAuth, {
+    enableRateLimit: options.enableRateLimit !== false
+  });
   registerStoreRoutes(fastify, db, env, betterAuth);
   registerCatalogRoutes(fastify, db, env, betterAuth);
   registerCartRoutes(fastify, db, env, betterAuth);

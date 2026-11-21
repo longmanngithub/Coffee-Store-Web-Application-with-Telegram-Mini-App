@@ -26,6 +26,7 @@ import { Button } from '../../design-system/Button.js';
 import { CupTicket } from '../../design-system/CupTicket.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { CheckoutPageSkeleton } from '../../design-system/PageSkeletons.js';
 import { SandboxNotice } from '../../design-system/SandboxNotice.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
@@ -506,13 +507,8 @@ export function CheckoutPage() {
     };
   }, [awaitingWebhook, activeOrder, navigate, qc]);
 
-  if (authLoading) {
-    return (
-      <div
-        className="h-64 animate-pulse rounded-2xl"
-        style={{ backgroundColor: 'var(--bg-subtle)' }}
-      />
-    );
+  if (authLoading || (existingOrderId && existingOrderQuery.isLoading && !activeOrder)) {
+    return <CheckoutPageSkeleton />;
   }
 
   if (!customer && !isTelegram) {
@@ -573,8 +569,39 @@ export function CheckoutPage() {
     );
   }
 
+  const summaryTicketNode = activeOrder ? (
+    <CupTicket
+      orderNumber={activeOrder.orderNumber}
+      subtitle={`Pickup for ${activeOrder.pickupName}`}
+      totalCents={activeOrder.totalCents}
+      lines={activeOrder.items.map((item) => ({
+        id: item.id,
+        name: item.productName,
+        quantity: item.quantity,
+        unitTotalCents: item.unitTotalCents,
+        lineTotalCents: item.lineTotalCents,
+        modifiers: item.options.map((o) => o.optionLabel),
+        specialInstructions: item.specialInstructions
+      }))}
+    />
+  ) : cart ? (
+    <CupTicket
+      subtitle="Order Summary"
+      totalCents={cart.subtotalCents}
+      lines={cart.items.map((item) => ({
+        id: item.id,
+        name: item.productName,
+        quantity: item.quantity,
+        unitTotalCents: item.unitTotalCents,
+        lineTotalCents: item.lineTotalCents,
+        modifiers: item.options.map((o) => (o.groupCode === 'addon' ? `+${o.label}` : o.label)),
+        specialInstructions: item.specialInstructions
+      }))}
+    />
+  ) : null;
+
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
+    <div className="w-full space-y-6">
       {!isTelegram ? (
         <Link
           to="/cart"
@@ -620,549 +647,535 @@ export function CheckoutPage() {
 
       {checkoutError ? <ErrorBanner message={checkoutError} /> : null}
 
-      {/* Pickup Counter Summary */}
-      {store || selectedLocation ? (
-        <section className="surface-card rounded-2xl p-4 space-y-2">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <MapPin
-                className="mt-0.5 h-4 w-4 shrink-0"
-                style={{ color: 'var(--accent-primary)' }}
-                aria-hidden="true"
-              />
-              <div>
-                <div className="font-semibold">
-                  {activeOrder
-                    ? (activeOrder.pickupLocationName ?? store?.storeName ?? 'Kampot Coffee')
-                    : (selectedLocation?.name ?? store?.pickupAddress)}
-                </div>
-                <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-                  {activeOrder
-                    ? (activeOrder.pickupLocationAddress ?? store?.pickupAddress)
-                    : (selectedLocation?.address ?? store?.pickupInstructions)}
-                </p>
-                {!activeOrder && selectedLocation ? (
-                  <p className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                    {selectedLocation.pickupInstructions}
-                  </p>
-                ) : null}
-                {!activeOrder && cart ? (
-                  <p
-                    className="tabular-nums mt-1 text-[0.75rem] font-semibold"
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+        {/* Order Detail Card renders first (top on mobile/Telegram, right sticky column on desktop) when paying an active order */}
+        {activeOrder ? (
+          <div className="space-y-4 lg:order-2 lg:col-span-5 lg:sticky lg:top-20">
+            {summaryTicketNode}
+          </div>
+        ) : null}
+
+        {/* Left Column: Pickup Counter, Customer Details & Payment Controls */}
+        <div className="space-y-5 lg:order-1 lg:col-span-7">
+          {/* Pickup Counter Summary */}
+          {store || selectedLocation ? (
+            <section className="surface-card rounded-2xl p-4 space-y-2">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <MapPin
+                    className="mt-0.5 h-4 w-4 shrink-0"
                     style={{ color: 'var(--accent-primary)' }}
-                  >
-                    Est. pickup time: ~{formatEtaMinutesRange(estimateOrderPrepMinutes(cart.totalItemsCount))}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {!activeOrder ? (
-                <button
-                  type="button"
-                  onClick={() => setLocationPickerOpen(true)}
-                  className="rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90 cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--bg-subtle)',
-                    color: 'var(--text-primary)'
-                  }}
-                >
-                  Change
-                </button>
-              ) : null}
-              <Link
-                to="/map"
-                className="rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90"
-                style={{
-                  backgroundColor: 'var(--accent-tint)',
-                  color: 'var(--accent-primary)'
-                }}
-              >
-                View Map
-              </Link>
-            </div>
-          </div>
-        </section>
-      ) : null}
-
-      {/* Step 1: Review Cart & Confirm Pickup Name + Contact Phone */}
-      {!activeOrder && cart ? (
-        <div className="space-y-5">
-          <div className="surface-card rounded-2xl p-4 space-y-4">
-            <div className="space-y-1.5">
-              <label htmlFor="pickup-name" className="block text-[0.9375rem] font-semibold">
-                Name for Pickup Counter
-              </label>
-              <input
-                id="pickup-name"
-                type="text"
-                maxLength={80}
-                required
-                autoComplete="name"
-                value={pickupName}
-                onChange={(e) => setPickupName(e.target.value)}
-                placeholder="Your name"
-                className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
-                style={{
-                  backgroundColor: 'var(--bg-canvas)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
-              />
-            </div>
-
-            <div className="space-y-1.5 border-t pt-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="contact-phone" className="block text-[0.9375rem] font-semibold">
-                  Contact Phone Number
-                </label>
-                {isTelegram ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    loading={importingPhone}
-                    loadingLabel="Sharing…"
-                    onClick={() => void handleShareTelegramPhone()}
-                  >
-                    <Phone className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Use Telegram Phone</span>
-                  </Button>
-                ) : null}
-              </div>
-              <input
-                id="contact-phone"
-                type="tel"
-                inputMode="tel"
-                autoComplete="tel"
-                required
-                maxLength={32}
-                value={contactPhone}
-                onChange={(e) => setContactPhone(e.target.value)}
-                placeholder="+855 12 345 678"
-                aria-invalid={showPhoneHintError || undefined}
-                className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
-                style={{
-                  backgroundColor: 'var(--bg-canvas)',
-                  borderColor: showPhoneHintError ? 'var(--signal-danger)' : 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
-              />
-              <p
-                className="text-[0.8125rem]"
-                style={{ color: showPhoneHintError ? 'var(--signal-danger)' : 'var(--text-secondary)' }}
-              >
-                {showPhoneHintError
-                  ? 'Enter at least 6 digits (e.g. +855 12 345 678).'
-                  : 'Required so your barista can call you if an item is unavailable.'}
-              </p>
-            </div>
-          </div>
-
-          <CupTicket
-            subtitle="Order Summary"
-            totalCents={cart.subtotalCents}
-            lines={cart.items.map((item) => ({
-              id: item.id,
-              name: item.productName,
-              quantity: item.quantity,
-              unitTotalCents: item.unitTotalCents,
-              lineTotalCents: item.lineTotalCents,
-              modifiers: item.options.map((o) =>
-                o.groupCode === 'addon' ? `+${o.label}` : o.label
-              ),
-              specialInstructions: item.specialInstructions
-            }))}
-          />
-
-          <Button
-            className="w-full"
-            disabled={
-              !pickupName.trim() ||
-              !isPhoneValid ||
-              !store?.isOpen ||
-              (selectedLocation ? !selectedLocation.isOpen : false)
-            }
-            loading={createOrderMutation.isPending}
-            loadingLabel="Preparing Checkout…"
-            onClick={() => createOrderMutation.mutate()}
-          >
-            Continue to Payment · {formatUsdCents(cart.subtotalCents)}
-          </Button>
-
-          <p
-            className="text-center text-[0.75rem] leading-relaxed"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            By placing an order, you agree to our{' '}
-            <Link to="/legal/terms" className="font-semibold underline underline-offset-4">
-              Terms &amp; Conditions
-            </Link>
-            ,{' '}
-            <Link to="/legal/privacy" className="font-semibold underline underline-offset-4">
-              Privacy Policy
-            </Link>
-            , and{' '}
-            <Link to="/legal/compliance" className="font-semibold underline underline-offset-4">
-              Allergen Notice
-            </Link>
-            .
-          </p>
-        </div>
-      ) : null}
-
-      {/* Step 2: Payment Method Selector + CutLuy KHQR or Stripe Sandbox */}
-      {activeOrder ? (
-        <div className="space-y-5">
-          <CupTicket
-            orderNumber={activeOrder.orderNumber}
-            subtitle={`Pickup for ${activeOrder.pickupName}`}
-            totalCents={activeOrder.totalCents}
-            lines={activeOrder.items.map((item) => ({
-              id: item.id,
-              name: item.productName,
-              quantity: item.quantity,
-              unitTotalCents: item.unitTotalCents,
-              lineTotalCents: item.lineTotalCents,
-              modifiers: item.options.map((o) => o.optionLabel),
-              specialInstructions: item.specialInstructions
-            }))}
-          />
-
-          {/* Payment Method Switcher */}
-          <div className="space-y-2">
-            <div className="text-[0.8125rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              Choose Payment Method
-            </div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2" role="radiogroup" aria-label="Payment method">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={resolvedMethod === 'cutluy'}
-                onClick={() => {
-                  setSelectedMethod('cutluy');
-                  setCheckoutError(null);
-                }}
-                className="flex items-start gap-3 rounded-2xl border p-3.5 text-left transition-all cursor-pointer"
-                style={{
-                  backgroundColor:
-                    resolvedMethod === 'cutluy' ? 'var(--accent-tint)' : 'var(--bg-surface)',
-                  borderColor:
-                    resolvedMethod === 'cutluy' ? 'var(--accent-primary)' : 'var(--border-subtle)'
-                }}
-              >
-                <QrCode
-                  className="mt-0.5 h-5 w-5 shrink-0"
-                  style={{
-                    color:
-                      resolvedMethod === 'cutluy'
-                        ? 'var(--accent-primary)'
-                        : 'var(--text-secondary)'
-                  }}
-                  aria-hidden="true"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[0.9375rem] font-bold">CutLuy KHQR</span>
-                    <span
-                      className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        color: 'var(--accent-primary)'
-                      }}
-                    >
-                      Real USD
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                    Scan KHQR with ABA, ACLEDA, Wing, or Bakong.
-                  </p>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                role="radio"
-                aria-checked={resolvedMethod === 'stripe'}
-                onClick={() => {
-                  setSelectedMethod('stripe');
-                  setCheckoutError(null);
-                }}
-                className="flex items-start gap-3 rounded-2xl border p-3.5 text-left transition-all cursor-pointer"
-                style={{
-                  backgroundColor:
-                    resolvedMethod === 'stripe' ? 'var(--accent-tint)' : 'var(--bg-surface)',
-                  borderColor:
-                    resolvedMethod === 'stripe' ? 'var(--accent-primary)' : 'var(--border-subtle)'
-                }}
-              >
-                <CreditCard
-                  className="mt-0.5 h-5 w-5 shrink-0"
-                  style={{
-                    color:
-                      resolvedMethod === 'stripe'
-                        ? 'var(--accent-primary)'
-                        : 'var(--text-secondary)'
-                  }}
-                  aria-hidden="true"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[0.9375rem] font-bold">Stripe Sandbox</span>
-                    <span
-                      className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        color: 'var(--signal-preparing)'
-                      }}
-                    >
-                      Test Mode
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                    Simulated test cards only — no real charge.
-                  </p>
-                </div>
-              </button>
-            </div>
-          </div>
-
-          {resolvedMethod === 'cutluy' ? (
-            cutluyError ? (
-              <div
-                className="surface-card space-y-3 rounded-2xl border p-5"
-                style={{
-                  borderColor:
-                    cutluyError.code === 'CUTLUY_QUOTA_EXCEEDED'
-                      ? 'var(--signal-preparing)'
-                      : 'var(--border-subtle)'
-                }}
-              >
-                <div className="flex items-start gap-3">
-                  <ShieldAlert
-                    className="mt-0.5 h-5 w-5 shrink-0"
-                    style={{ color: 'var(--signal-preparing)' }}
                     aria-hidden="true"
                   />
-                  <div className="space-y-1">
-                    <h2 className="text-[1rem] font-bold">
-                      {cutluyError.code === 'CUTLUY_QUOTA_EXCEEDED'
-                        ? 'CutLuy Free-Tier Quota Reached'
-                        : cutluyError.code === 'CUTLUY_RATE_LIMITED'
-                          ? 'CutLuy Temporarily Busy'
-                          : 'CutLuy KHQR Unavailable'}
-                    </h2>
+                  <div>
+                    <div className="font-semibold">
+                      {activeOrder
+                        ? (activeOrder.pickupLocationName ?? store?.storeName ?? 'Kampot Coffee')
+                        : (selectedLocation?.name ?? store?.pickupAddress)}
+                    </div>
                     <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-                      {cutluyError.code === 'CUTLUY_QUOTA_EXCEEDED'
-                        ? 'Our CutLuy Free tier (50 transactions per 30 days) has reached its monthly limit. You can continue testing or paying with Stripe Sandbox below.'
-                        : cutluyError.message}
+                      {activeOrder
+                        ? (activeOrder.pickupLocationAddress ?? store?.pickupAddress)
+                        : (selectedLocation?.address ?? store?.pickupInstructions)}
                     </p>
+                    {!activeOrder && selectedLocation ? (
+                      <p className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                        {selectedLocation.pickupInstructions}
+                      </p>
+                    ) : null}
+                    {!activeOrder && cart ? (
+                      <p
+                        className="tabular-nums mt-1 text-[0.75rem] font-semibold"
+                        style={{ color: 'var(--accent-primary)' }}
+                      >
+                        Est. pickup time: ~{formatEtaMinutesRange(estimateOrderPrepMinutes(cart.totalItemsCount))}
+                      </p>
+                    ) : null}
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-2.5 pt-1">
-                  <Button
+                <div className="flex shrink-0 items-center gap-2">
+                  {!activeOrder ? (
+                    <button
+                      type="button"
+                      onClick={() => setLocationPickerOpen(true)}
+                      className="rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90 cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        color: 'var(--text-primary)'
+                      }}
+                    >
+                      Change
+                    </button>
+                  ) : null}
+                  <Link
+                    to="/map"
+                    className="rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90"
+                    style={{
+                      backgroundColor: 'var(--accent-tint)',
+                      color: 'var(--accent-primary)'
+                    }}
+                  >
+                    View Map
+                  </Link>
+                </div>
+              </div>
+            </section>
+          ) : null}
+
+          {/* Step 1: Pickup Name + Contact Phone */}
+          {!activeOrder && cart ? (
+            <div className="surface-card rounded-2xl p-4 sm:p-5 space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="pickup-name" className="block text-[0.9375rem] font-semibold">
+                  Name for Pickup Counter
+                </label>
+                <input
+                  id="pickup-name"
+                  type="text"
+                  maxLength={80}
+                  required
+                  autoComplete="name"
+                  value={pickupName}
+                  onChange={(e) => setPickupName(e.target.value)}
+                  placeholder="Your name"
+                  className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                />
+              </div>
+
+              <div className="space-y-1.5 border-t pt-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="contact-phone" className="block text-[0.9375rem] font-semibold">
+                    Contact Phone Number
+                  </label>
+                  {isTelegram ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      loading={importingPhone}
+                      loadingLabel="Sharing…"
+                      onClick={() => void handleShareTelegramPhone()}
+                    >
+                      <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Use Telegram Phone</span>
+                    </Button>
+                  ) : null}
+                </div>
+                <input
+                  id="contact-phone"
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  required
+                  maxLength={32}
+                  value={contactPhone}
+                  onChange={(e) => setContactPhone(e.target.value)}
+                  placeholder="+855 12 345 678"
+                  aria-invalid={showPhoneHintError || undefined}
+                  className="min-h-[44px] w-full rounded-xl border px-3.5 text-[0.9375rem]"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: showPhoneHintError ? 'var(--signal-danger)' : 'var(--border-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                />
+                <p
+                  className="text-[0.8125rem]"
+                  style={{ color: showPhoneHintError ? 'var(--signal-danger)' : 'var(--text-secondary)' }}
+                >
+                  {showPhoneHintError
+                    ? 'Enter at least 6 digits (e.g. +855 12 345 678).'
+                    : 'Required so your barista can call you if an item is unavailable.'}
+                </p>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Step 2: Payment Method Selector + CutLuy KHQR or Stripe Sandbox */}
+          {activeOrder ? (
+            <div className="space-y-5">
+              {/* Payment Method Switcher */}
+              <div className="space-y-2">
+                <div className="text-[0.8125rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  Choose Payment Method
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2" role="radiogroup" aria-label="Payment method">
+                  <button
                     type="button"
+                    role="radio"
+                    aria-checked={resolvedMethod === 'cutluy'}
+                    onClick={() => {
+                      setSelectedMethod('cutluy');
+                      setCheckoutError(null);
+                    }}
+                    className="flex items-start gap-3 rounded-2xl border p-3.5 text-left transition-all cursor-pointer"
+                    style={{
+                      backgroundColor:
+                        resolvedMethod === 'cutluy' ? 'var(--accent-tint)' : 'var(--bg-surface)',
+                      borderColor:
+                        resolvedMethod === 'cutluy' ? 'var(--accent-primary)' : 'var(--border-subtle)'
+                    }}
+                  >
+                    <QrCode
+                      className="mt-0.5 h-5 w-5 shrink-0"
+                      style={{
+                        color:
+                          resolvedMethod === 'cutluy'
+                            ? 'var(--accent-primary)'
+                            : 'var(--text-secondary)'
+                      }}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[0.9375rem] font-bold">CutLuy KHQR</span>
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            color: 'var(--accent-primary)'
+                          }}
+                        >
+                          Real USD
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                        Scan KHQR with ABA, ACLEDA, Wing, or Bakong.
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={resolvedMethod === 'stripe'}
                     onClick={() => {
                       setSelectedMethod('stripe');
                       setCheckoutError(null);
                     }}
+                    className="flex items-start gap-3 rounded-2xl border p-3.5 text-left transition-all cursor-pointer"
+                    style={{
+                      backgroundColor:
+                        resolvedMethod === 'stripe' ? 'var(--accent-tint)' : 'var(--bg-surface)',
+                      borderColor:
+                        resolvedMethod === 'stripe' ? 'var(--accent-primary)' : 'var(--border-subtle)'
+                    }}
                   >
-                    Switch to Stripe Sandbox
-                  </Button>
-                  {cutluyError.code === 'CUTLUY_RATE_LIMITED' ? (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => {
-                        setCutluyError(null);
-                        createCutluyPaymentMutation.mutate(activeOrder.id);
+                    <CreditCard
+                      className="mt-0.5 h-5 w-5 shrink-0"
+                      style={{
+                        color:
+                          resolvedMethod === 'stripe'
+                            ? 'var(--accent-primary)'
+                            : 'var(--text-secondary)'
                       }}
-                    >
-                      Retry KHQR
-                    </Button>
-                  ) : null}
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => setConfirmCancelOpen(true)}
-                  >
-                    Cancel Unpaid Order
-                  </Button>
-                </div>
-              </div>
-            ) : cutluySession ? (
-              (() => {
-                const liveStatus =
-                  activeOrder.latestPayment?.provider === 'cutluy'
-                    ? activeOrder.latestPayment.status
-                    : cutluySession.status;
-                const isScanned = liveStatus === 'scanned';
-                const isExpiredOrFailed = liveStatus === 'expired' || liveStatus === 'failed';
-
-                return (
-                  <div className="surface-card space-y-5 rounded-3xl p-5 sm:p-6">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h2 className="text-[1.0625rem] font-bold">Scan KHQR to Pay</h2>
-                        <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                          Order {activeOrder.orderNumber} · Total{' '}
-                          <strong style={{ color: 'var(--text-primary)' }}>
-                            {formatUsdCents(activeOrder.totalCents)} USD
-                          </strong>
-                        </p>
-                      </div>
-                      <span
-                        className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[0.75rem] font-semibold"
-                        style={{
-                          backgroundColor: isScanned
-                            ? 'var(--signal-ready-bg)'
-                            : isExpiredOrFailed
-                              ? 'var(--signal-danger-bg)'
-                              : 'var(--bg-subtle)',
-                          color: isScanned
-                            ? 'var(--signal-ready)'
-                            : isExpiredOrFailed
-                              ? 'var(--signal-danger)'
-                              : 'var(--text-secondary)'
-                        }}
-                      >
-                        {isScanned ? (
-                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : !isExpiredOrFailed ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                        ) : null}
-                        <span>
-                          {isScanned
-                            ? 'QR Scanned — Confirm in Bank App'
-                            : liveStatus === 'expired'
-                              ? 'QR Expired'
-                              : liveStatus === 'failed'
-                                ? 'Payment Failed'
-                                : 'Waiting for Scan…'}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[0.9375rem] font-bold">Stripe Sandbox</span>
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            color: 'var(--signal-preparing)'
+                          }}
+                        >
+                          Test Mode
                         </span>
-                      </span>
-                    </div>
-
-                    {isScanned ? (
-                      <div
-                        className="rounded-2xl border px-4 py-3 text-[0.8125rem]"
-                        style={{
-                          backgroundColor: 'var(--signal-preparing-bg)',
-                          borderColor: 'var(--signal-preparing)',
-                          color: 'var(--text-primary)'
-                        }}
-                      >
-                        <strong>QR code scanned!</strong> Please complete the transfer inside your banking app. Your order will confirm automatically as soon as payment settles.
                       </div>
-                    ) : null}
-
-                    {isExpiredOrFailed ? (
-                      <div
-                        className="rounded-2xl border px-4 py-3 text-[0.8125rem]"
-                        style={{
-                          backgroundColor: 'var(--signal-danger-bg)',
-                          borderColor: 'var(--signal-danger)',
-                          color: 'var(--signal-danger)'
-                        }}
-                      >
-                        {liveStatus === 'expired'
-                          ? 'This KHQR code expired before payment completed.'
-                          : 'This KHQR payment failed.'}{' '}
-                        Generate a fresh QR code to try again.
-                      </div>
-                    ) : null}
-
-                    <div className="flex flex-col items-center justify-center gap-3 py-1">
-                      <KhqrCodeGraphic qrString={cutluySession.qrString} />
-                      <p className="text-center text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                        Open ABA Mobile, ACLEDA, Wing, or Bakong and scan this QR code.
+                      <p className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                        Simulated test cards only — no real charge.
                       </p>
                     </div>
+                  </button>
+                </div>
+              </div>
 
-                    <div className="flex flex-col gap-2.5 sm:flex-row">
-                      {isExpiredOrFailed ? (
+              {resolvedMethod === 'cutluy' ? (
+                cutluyError ? (
+                  <div
+                    className="surface-card space-y-3 rounded-2xl border p-5"
+                    style={{
+                      borderColor:
+                        cutluyError.code === 'CUTLUY_QUOTA_EXCEEDED'
+                          ? 'var(--signal-preparing)'
+                          : 'var(--border-subtle)'
+                    }}
+                  >
+                    <div className="flex items-start gap-3">
+                      <ShieldAlert
+                        className="mt-0.5 h-5 w-5 shrink-0"
+                        style={{ color: 'var(--signal-preparing)' }}
+                        aria-hidden="true"
+                      />
+                      <div className="space-y-1">
+                        <h2 className="text-[1rem] font-bold">
+                          {cutluyError.code === 'CUTLUY_QUOTA_EXCEEDED'
+                            ? 'CutLuy Free-Tier Quota Reached'
+                            : cutluyError.code === 'CUTLUY_RATE_LIMITED'
+                              ? 'CutLuy Temporarily Busy'
+                              : 'CutLuy KHQR Unavailable'}
+                        </h2>
+                        <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
+                          {cutluyError.code === 'CUTLUY_QUOTA_EXCEEDED'
+                            ? 'Our CutLuy Free tier (50 transactions per 30 days) has reached its monthly limit. You can continue testing or paying with Stripe Sandbox below.'
+                            : cutluyError.message}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2.5 pt-1">
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          setSelectedMethod('stripe');
+                          setCheckoutError(null);
+                        }}
+                      >
+                        Switch to Stripe Sandbox
+                      </Button>
+                      {cutluyError.code === 'CUTLUY_RATE_LIMITED' ? (
                         <Button
                           type="button"
-                          className="flex-1 rounded-full"
-                          loading={createCutluyPaymentMutation.isPending}
-                          loadingLabel="Generating Fresh KHQR…"
+                          variant="secondary"
                           onClick={() => {
-                            setCutluySession(null);
+                            setCutluyError(null);
                             createCutluyPaymentMutation.mutate(activeOrder.id);
                           }}
                         >
-                          <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                          <span>Generate New KHQR Code</span>
-                        </Button>
-                      ) : cutluySession.checkoutUrl ? (
-                        <Button
-                          type="button"
-                          className="flex-1 rounded-full"
-                          onClick={() => adapter.openExternalLink(cutluySession.checkoutUrl)}
-                        >
-                          <span>Open CutLuy Checkout Page</span>
-                          <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                          Retry KHQR
                         </Button>
                       ) : null}
                       <Button
                         type="button"
                         variant="secondary"
-                        className="rounded-full"
                         onClick={() => setConfirmCancelOpen(true)}
                       >
                         Cancel Unpaid Order
                       </Button>
                     </div>
                   </div>
-                );
-              })()
-            ) : (
-              <div className="surface-card flex items-center gap-3 rounded-2xl p-4 text-[0.9375rem]">
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                <span>Generating CutLuy Bakong KHQR code…</span>
-              </div>
-            )
-          ) : stripeKeyStatus.status === 'blocked_live_key' ? (
-            <ErrorBanner
-              title="Live Stripe Key Blocked"
-              message="VITE_STRIPE_PUBLISHABLE_KEY starts with pk_live_. Only Stripe Sandbox pk_test_ keys are permitted."
-            />
-          ) : stripeKeyStatus.status === 'placeholder' ? (
-            <ErrorBanner
-              title="Stripe Sandbox Key Required"
-              message="Set a real Stripe Sandbox publishable key (pk_test_...), secret key (sk_test_...), and webhook secret (whsec_...) in .env to render the interactive Stripe Payment Element."
-              action={
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setConfirmCancelOpen(true)}
+                ) : cutluySession ? (
+                  (() => {
+                    const liveStatus =
+                      activeOrder.latestPayment?.provider === 'cutluy'
+                        ? activeOrder.latestPayment.status
+                        : cutluySession.status;
+                    const isScanned = liveStatus === 'scanned';
+                    const isExpiredOrFailed = liveStatus === 'expired' || liveStatus === 'failed';
+
+                    return (
+                      <div className="surface-card space-y-5 rounded-3xl p-5 sm:p-6">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h2 className="text-[1.0625rem] font-bold">Scan KHQR to Pay</h2>
+                            <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                              Order {activeOrder.orderNumber} · Total{' '}
+                              <strong style={{ color: 'var(--text-primary)' }}>
+                                {formatUsdCents(activeOrder.totalCents)} USD
+                              </strong>
+                            </p>
+                          </div>
+                          <span
+                            className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[0.75rem] font-semibold"
+                            style={{
+                              backgroundColor: isScanned
+                                ? 'var(--signal-ready-bg)'
+                                : isExpiredOrFailed
+                                  ? 'var(--signal-danger-bg)'
+                                  : 'var(--bg-subtle)',
+                              color: isScanned
+                                ? 'var(--signal-ready)'
+                                : isExpiredOrFailed
+                                  ? 'var(--signal-danger)'
+                                  : 'var(--text-secondary)'
+                            }}
+                          >
+                            {isScanned ? (
+                              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : !isExpiredOrFailed ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : null}
+                            <span>
+                              {isScanned
+                                ? 'QR Scanned — Confirm in Bank App'
+                                : liveStatus === 'expired'
+                                  ? 'QR Expired'
+                                  : liveStatus === 'failed'
+                                    ? 'Payment Failed'
+                                    : 'Waiting for Scan…'}
+                            </span>
+                          </span>
+                        </div>
+
+                        {isScanned ? (
+                          <div
+                            className="rounded-2xl border px-4 py-3 text-[0.8125rem]"
+                            style={{
+                              backgroundColor: 'var(--signal-preparing-bg)',
+                              borderColor: 'var(--signal-preparing)',
+                              color: 'var(--text-primary)'
+                            }}
+                          >
+                            <strong>QR code scanned!</strong> Please complete the transfer inside your banking app. Your order will confirm automatically as soon as payment settles.
+                          </div>
+                        ) : null}
+
+                        {isExpiredOrFailed ? (
+                          <div
+                            className="rounded-2xl border px-4 py-3 text-[0.8125rem]"
+                            style={{
+                              backgroundColor: 'var(--signal-danger-bg)',
+                              borderColor: 'var(--signal-danger)',
+                              color: 'var(--signal-danger)'
+                            }}
+                          >
+                            {liveStatus === 'expired'
+                              ? 'This KHQR code expired before payment completed.'
+                              : 'This KHQR payment failed.'}{' '}
+                            Generate a fresh QR code to try again.
+                          </div>
+                        ) : null}
+
+                        <div className="flex flex-col items-center justify-center gap-3 py-1">
+                          <KhqrCodeGraphic qrString={cutluySession.qrString} />
+                          <p className="text-center text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                            Open ABA Mobile, ACLEDA, Wing, or Bakong and scan this QR code.
+                          </p>
+                        </div>
+
+                        <div className="flex flex-col gap-2.5 sm:flex-row">
+                          {isExpiredOrFailed ? (
+                            <Button
+                              type="button"
+                              className="flex-1 rounded-full"
+                              loading={createCutluyPaymentMutation.isPending}
+                              loadingLabel="Generating Fresh KHQR…"
+                              onClick={() => {
+                                setCutluySession(null);
+                                createCutluyPaymentMutation.mutate(activeOrder.id);
+                              }}
+                            >
+                              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                              <span>Generate New KHQR Code</span>
+                            </Button>
+                          ) : cutluySession.checkoutUrl ? (
+                            <Button
+                              type="button"
+                              className="flex-1 rounded-full"
+                              onClick={() => adapter.openExternalLink(cutluySession.checkoutUrl)}
+                            >
+                              <span>Open CutLuy Checkout Page</span>
+                              <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                            </Button>
+                          ) : null}
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            className="rounded-full"
+                            onClick={() => setConfirmCancelOpen(true)}
+                          >
+                            Cancel Unpaid Order
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <div className="surface-card flex items-center gap-3 rounded-2xl p-4 text-[0.9375rem]">
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    <span>Generating CutLuy Bakong KHQR code…</span>
+                  </div>
+                )
+              ) : stripeKeyStatus.status === 'blocked_live_key' ? (
+                <ErrorBanner
+                  title="Live Stripe Key Blocked"
+                  message="VITE_STRIPE_PUBLISHABLE_KEY starts with pk_live_. Only Stripe Sandbox pk_test_ keys are permitted."
+                />
+              ) : stripeKeyStatus.status === 'placeholder' ? (
+                <ErrorBanner
+                  title="Stripe Sandbox Key Required"
+                  message="Set a real Stripe Sandbox publishable key (pk_test_...), secret key (sk_test_...), and webhook secret (whsec_...) in .env to render the interactive Stripe Payment Element."
+                  action={
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setConfirmCancelOpen(true)}
+                    >
+                      Cancel Unpaid Order
+                    </Button>
+                  }
+                />
+              ) : paymentSession && stripePromise && elementsOptions ? (
+                <Elements
+                  key={paymentSession.clientSecret}
+                  stripe={stripePromise}
+                  options={elementsOptions}
                 >
-                  Cancel Unpaid Order
-                </Button>
-              }
-            />
-          ) : paymentSession && stripePromise && elementsOptions ? (
-            <Elements
-              key={paymentSession.clientSecret}
-              stripe={stripePromise}
-              options={elementsOptions}
-            >
-              <StripePaymentForm
-                order={activeOrder}
-                onSuccessSubmitted={() => setAwaitingWebhook(true)}
-                onCancelUnpaid={() => setConfirmCancelOpen(true)}
-                onRequestFreshIntent={() => createPaymentIntentMutation.mutate(activeOrder.id)}
-                retryingIntent={createPaymentIntentMutation.isPending}
-              />
-            </Elements>
-          ) : (
-            <div className="surface-card flex items-center gap-3 rounded-2xl p-4 text-[0.9375rem]">
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              <span>Initializing Stripe Sandbox Payment Element…</span>
+                  <StripePaymentForm
+                    order={activeOrder}
+                    onSuccessSubmitted={() => setAwaitingWebhook(true)}
+                    onCancelUnpaid={() => setConfirmCancelOpen(true)}
+                    onRequestFreshIntent={() => createPaymentIntentMutation.mutate(activeOrder.id)}
+                    retryingIntent={createPaymentIntentMutation.isPending}
+                  />
+                </Elements>
+              ) : (
+                <div className="surface-card flex items-center gap-3 rounded-2xl p-4 text-[0.9375rem]">
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  <span>Initializing Stripe Sandbox Payment Element…</span>
+                </div>
+              )}
             </div>
-          )}
+          ) : null}
         </div>
-      ) : null}
+
+        {/* Right Column: Sticky Order Summary & Action CTA during Step 1 */}
+        {!activeOrder && cart ? (
+          <div className="space-y-4 lg:order-2 lg:col-span-5 lg:sticky lg:top-20">
+            {summaryTicketNode}
+
+            <Button
+              className="w-full"
+              disabled={
+                !pickupName.trim() ||
+                !isPhoneValid ||
+                !store?.isOpen ||
+                (selectedLocation ? !selectedLocation.isOpen : false)
+              }
+              loading={createOrderMutation.isPending}
+              loadingLabel="Preparing Checkout…"
+              onClick={() => createOrderMutation.mutate()}
+            >
+              Continue to Payment · {formatUsdCents(cart.subtotalCents)}
+            </Button>
+
+            <p
+              className="text-center text-[0.75rem] leading-relaxed"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              By placing an order, you agree to our{' '}
+              <Link to="/legal/terms" className="font-semibold underline underline-offset-4">
+                Terms &amp; Conditions
+              </Link>
+              ,{' '}
+              <Link to="/legal/privacy" className="font-semibold underline underline-offset-4">
+                Privacy Policy
+              </Link>
+              , and{' '}
+              <Link to="/legal/compliance" className="font-semibold underline underline-offset-4">
+                Allergen Notice
+              </Link>
+              .
+            </p>
+          </div>
+        ) : null}
+      </div>
 
       {/* Confirm Cancel Unpaid Order Modal */}
       <ModalDialog

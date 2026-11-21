@@ -22,16 +22,18 @@ export function registerStoreRoutes(
 ): void {
   const { requireAdmin } = createAuthMiddleware(db, env, betterAuth);
 
-  fastify.get('/api/store', async () => {
+  fastify.get('/api/store', async (_request, reply) => {
     const [store, locations] = await Promise.all([
       loadStoreSettings(db),
       loadPickupLocations(db)
     ]);
+    reply.header('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
     return { store, locations };
   });
 
-  fastify.get('/api/locations', async () => {
+  fastify.get('/api/locations', async (_request, reply) => {
     const locations = await loadPickupLocations(db);
+    reply.header('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
     return { locations };
   });
 

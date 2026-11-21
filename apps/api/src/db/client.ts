@@ -44,6 +44,7 @@ export function createDb(databaseUrl: string): { db: AppDb; pool: pg.Pool } {
     max: isServerless ? 3 : 15,
     idleTimeoutMillis: isServerless ? 10_000 : 30_000,
     connectionTimeoutMillis: 10_000,
+    allowExitOnIdle: isServerless,
     ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {})
   });
   const db = drizzle(pool, { schema });

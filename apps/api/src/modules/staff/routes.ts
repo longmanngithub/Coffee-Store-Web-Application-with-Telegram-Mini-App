@@ -399,7 +399,7 @@ export function registerStaffRoutes(
         return updatedUser;
       });
 
-      if (body.isActive === false) {
+      if (body.isActive === false || body.password !== undefined || body.role !== undefined) {
         await deleteBetterAuthSessionsForUser(db, userId);
       }
 

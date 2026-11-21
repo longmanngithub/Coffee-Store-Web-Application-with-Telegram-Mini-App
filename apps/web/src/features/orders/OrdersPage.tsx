@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { ChevronRight, Clock, Coffee, ReceiptText } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { formatUsdCents, type OrderDto, type OrderStatus } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
+import { OrdersPageSkeleton } from '../../design-system/PageSkeletons.js';
 import { OrderStatusBadge } from '../../design-system/StatusBadge.js';
+import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api } from '../../lib/apiClient.js';
 import { usePlatform } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
@@ -38,13 +40,23 @@ export function OrdersPage() {
     enabled: Boolean(customer)
   });
 
+  const orders = ordersQuery.data ?? [];
+  const active = useMemo(
+    () => orders.filter((o) => ACTIVE_STATUSES.has(o.status)),
+    [orders]
+  );
+  const past = useMemo(
+    () => orders.filter((o) => !ACTIVE_STATUSES.has(o.status)),
+    [orders]
+  );
+  const pastScroll = useInfiniteScroll(past, {
+    initialCount: 12,
+    step: 12,
+    resetKey: tab
+  });
+
   if (authLoading) {
-    return (
-      <div
-        className="h-48 animate-pulse rounded-3xl"
-        style={{ backgroundColor: 'var(--bg-subtle)' }}
-      />
-    );
+    return <OrdersPageSkeleton />;
   }
 
   if (!customer && !isTelegram) {
@@ -58,18 +70,7 @@ export function OrdersPage() {
   }
 
   if (ordersQuery.isLoading) {
-    return (
-      <div className="space-y-4">
-        <div
-          className="h-36 animate-pulse rounded-3xl"
-          style={{ backgroundColor: 'var(--bg-subtle)' }}
-        />
-        <div
-          className="h-36 animate-pulse rounded-3xl"
-          style={{ backgroundColor: 'var(--bg-subtle)' }}
-        />
-      </div>
-    );
+    return <OrdersPageSkeleton />;
   }
 
   if (ordersQuery.isError || !ordersQuery.data) {
@@ -81,7 +82,6 @@ export function OrdersPage() {
     );
   }
 
-  const orders = ordersQuery.data;
   if (orders.length === 0) {
     return (
       <EmptyState
@@ -92,14 +92,11 @@ export function OrdersPage() {
     );
   }
 
-  const active = orders.filter((o) => ACTIVE_STATUSES.has(o.status));
-  const past = orders.filter((o) => !ACTIVE_STATUSES.has(o.status));
-
   const showActive = tab === 'all' || tab === 'active';
   const showPast = tab === 'all' || tab === 'past';
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
+    <div className="w-full space-y-6">
       {/* Header + Segmented Pill Filter */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -145,11 +142,11 @@ export function OrdersPage() {
 
       {/* Active Orders Section */}
       {showActive && active.length > 0 ? (
-        <section className="space-y-3.5" aria-label="Active orders">
+        <section className="animate-tab-panel space-y-3.5" aria-label="Active orders">
           <h2 className="text-[0.8125rem] font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
             In Progress
           </h2>
-          <div className="space-y-3.5">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {active.map((order, idx) => (
               <ActiveOrderCard key={order.id} order={order} index={idx} />
             ))}
@@ -173,10 +170,17 @@ export function OrdersPage() {
             className="surface-card divide-y overflow-hidden rounded-3xl"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            {past.map((order) => (
+            {pastScroll.visibleItems.map((order) => (
               <PastOrderRow key={order.id} order={order} />
             ))}
           </div>
+          <InfiniteScrollSentinel
+            hasMore={pastScroll.hasMore}
+            remainingCount={pastScroll.remainingCount}
+            sentinelRef={pastScroll.sentinelRef}
+            onLoadMore={pastScroll.loadMore}
+            itemLabel="orders"
+          />
         </section>
       ) : showPast && tab === 'past' ? (
         <EmptyState

@@ -35,6 +35,12 @@ export function registerTelegramRoutes(
   const { requireAdmin } = createAuthMiddleware(db, env, betterAuth);
 
   fastify.post('/api/webhooks/telegram', async (request) => {
+    if (env.NODE_ENV === 'production' && !env.TELEGRAM_WEBHOOK_SECRET) {
+      throw unauthorized(
+        'TELEGRAM_WEBHOOK_SECRET_REQUIRED',
+        'Telegram webhook secret is not configured.'
+      );
+    }
     if (env.TELEGRAM_WEBHOOK_SECRET) {
       const token = request.headers['x-telegram-bot-api-secret-token'];
       if (!verifyTelegramWebhookSecret(token, env.TELEGRAM_WEBHOOK_SECRET)) {

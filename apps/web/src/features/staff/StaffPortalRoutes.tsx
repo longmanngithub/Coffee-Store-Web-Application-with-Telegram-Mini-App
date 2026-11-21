@@ -1,27 +1,69 @@
+import { lazy, Suspense, type ReactNode } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
+import {
+  AuthPageSkeleton,
+  StaffAvailabilitySkeleton,
+  StaffDashboardSkeleton,
+  StaffMenuSkeleton,
+  StaffOrdersSkeleton,
+  StaffSettingsSkeleton,
+  StaffUsersSkeleton
+} from '../../design-system/PageSkeletons.js';
 import { StaffShell } from '../../layouts/StaffShell.js';
 import { StaffAuthProvider } from './StaffAuthContext.js';
-import { StaffAvailabilityPage } from './StaffAvailabilityPage.js';
-import { StaffDashboardPage } from './StaffDashboardPage.js';
-import { StaffLoginPage } from './StaffLoginPage.js';
-import { StaffMenuPage } from './StaffMenuPage.js';
-import { StaffOrdersPage } from './StaffOrdersPage.js';
-import { StaffSettingsPage } from './StaffSettingsPage.js';
-import { StaffUsersPage } from './StaffUsersPage.js';
+
+const LazyStaffLoginPage = lazy(async () => {
+  const mod = await import('./StaffLoginPage.js');
+  return { default: mod.StaffLoginPage };
+});
+
+const LazyStaffDashboardPage = lazy(async () => {
+  const mod = await import('./StaffDashboardPage.js');
+  return { default: mod.StaffDashboardPage };
+});
+
+const LazyStaffOrdersPage = lazy(async () => {
+  const mod = await import('./StaffOrdersPage.js');
+  return { default: mod.StaffOrdersPage };
+});
+
+const LazyStaffAvailabilityPage = lazy(async () => {
+  const mod = await import('./StaffAvailabilityPage.js');
+  return { default: mod.StaffAvailabilityPage };
+});
+
+const LazyStaffMenuPage = lazy(async () => {
+  const mod = await import('./StaffMenuPage.js');
+  return { default: mod.StaffMenuPage };
+});
+
+const LazyStaffUsersPage = lazy(async () => {
+  const mod = await import('./StaffUsersPage.js');
+  return { default: mod.StaffUsersPage };
+});
+
+const LazyStaffSettingsPage = lazy(async () => {
+  const mod = await import('./StaffSettingsPage.js');
+  return { default: mod.StaffSettingsPage };
+});
+
+function withStaffLazy(node: ReactNode, fallback: ReactNode) {
+  return <Suspense fallback={fallback}>{node}</Suspense>;
+}
 
 export function StaffPortalRoutes() {
   return (
     <StaffAuthProvider>
       <Routes>
-        <Route path="login" element={<StaffLoginPage />} />
+        <Route path="login" element={withStaffLazy(<LazyStaffLoginPage />, <AuthPageSkeleton />)} />
         <Route element={<StaffShell />}>
           <Route index element={<Navigate to="dashboard" replace />} />
-          <Route path="dashboard" element={<StaffDashboardPage />} />
-          <Route path="orders" element={<StaffOrdersPage />} />
-          <Route path="availability" element={<StaffAvailabilityPage />} />
-          <Route path="menu" element={<StaffMenuPage />} />
-          <Route path="users" element={<StaffUsersPage />} />
-          <Route path="settings" element={<StaffSettingsPage />} />
+          <Route path="dashboard" element={withStaffLazy(<LazyStaffDashboardPage />, <StaffDashboardSkeleton />)} />
+          <Route path="orders" element={withStaffLazy(<LazyStaffOrdersPage />, <StaffOrdersSkeleton />)} />
+          <Route path="availability" element={withStaffLazy(<LazyStaffAvailabilityPage />, <StaffAvailabilitySkeleton />)} />
+          <Route path="menu" element={withStaffLazy(<LazyStaffMenuPage />, <StaffMenuSkeleton />)} />
+          <Route path="users" element={withStaffLazy(<LazyStaffUsersPage />, <StaffUsersSkeleton />)} />
+          <Route path="settings" element={withStaffLazy(<LazyStaffSettingsPage />, <StaffSettingsSkeleton />)} />
         </Route>
       </Routes>
     </StaffAuthProvider>

@@ -1,20 +1,67 @@
-import { lazy, Suspense } from 'react';
-import { Navigate, Route, Routes } from 'react-router';
-import { AuthPage } from './features/auth/AuthPage.js';
-import { ForgotPasswordPage } from './features/auth/ForgotPasswordPage.js';
-import { ResetPasswordPage } from './features/auth/ResetPasswordPage.js';
-import { CartPage } from './features/cart/CartPage.js';
-import { LegalPage } from './features/legal/LegalPage.js';
-import { StoreMapPage } from './features/map/StoreMapPage.js';
-import { DrinkDetailPage } from './features/menu/DrinkDetailPage.js';
+import { lazy, Suspense, useLayoutEffect, type ReactNode } from 'react';
+import { Navigate, Route, Routes, useLocation } from 'react-router';
+import {
+  AuthPageSkeleton,
+  CartPageSkeleton,
+  CheckoutPageSkeleton,
+  DrinkDetailSkeleton,
+  LegalPageSkeleton,
+  OrderDetailSkeleton,
+  OrdersPageSkeleton,
+  StaffShellSkeleton,
+  StoreMapSkeleton
+} from './design-system/PageSkeletons.js';
 import { MenuPage } from './features/menu/MenuPage.js';
-import { OrderDetailPage } from './features/orders/OrderDetailPage.js';
-import { OrdersPage } from './features/orders/OrdersPage.js';
 import { CustomerShell } from './layouts/CustomerShell.js';
+
+const LazyDrinkDetailPage = lazy(async () => {
+  const mod = await import('./features/menu/DrinkDetailPage.js');
+  return { default: mod.DrinkDetailPage };
+});
+
+const LazyCartPage = lazy(async () => {
+  const mod = await import('./features/cart/CartPage.js');
+  return { default: mod.CartPage };
+});
 
 const LazyCheckoutPage = lazy(async () => {
   const mod = await import('./features/checkout/CheckoutPage.js');
   return { default: mod.CheckoutPage };
+});
+
+const LazyOrdersPage = lazy(async () => {
+  const mod = await import('./features/orders/OrdersPage.js');
+  return { default: mod.OrdersPage };
+});
+
+const LazyOrderDetailPage = lazy(async () => {
+  const mod = await import('./features/orders/OrderDetailPage.js');
+  return { default: mod.OrderDetailPage };
+});
+
+const LazyStoreMapPage = lazy(async () => {
+  const mod = await import('./features/map/StoreMapPage.js');
+  return { default: mod.StoreMapPage };
+});
+
+const LazyAuthPage = lazy(async () => {
+  const mod = await import('./features/auth/AuthPage.js');
+  return { default: mod.AuthPage };
+});
+
+const LazyForgotPasswordPage = lazy(async () => {
+  const mod = await import('./features/auth/ForgotPasswordPage.js');
+  return { default: mod.ForgotPasswordPage };
+});
+
+const LazyResetPasswordPage = lazy(async () => {
+  const mod = await import('./features/auth/ResetPasswordPage.js');
+  return { default: mod.ResetPasswordPage };
+});
+
+const LazyLegalPage = lazy(async () => {
+  const mod = await import('./features/legal/LegalPage.js');
+  return { default: mod.LegalPage };
 });
 
 const LazyStaffPortal = lazy(async () => {
@@ -22,56 +69,55 @@ const LazyStaffPortal = lazy(async () => {
   return { default: mod.StaffPortalRoutes };
 });
 
+function ScrollToTop() {
+  const { pathname } = useLocation();
+
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  }, [pathname]);
+
+  return null;
+}
+
+function withLazy(node: ReactNode, fallback: ReactNode) {
+  return <Suspense fallback={fallback}>{node}</Suspense>;
+}
+
 export function AppRoutes() {
   return (
-    <Routes>
+    <>
+      <ScrollToTop />
+      <Routes>
       <Route element={<CustomerShell />}>
         <Route index element={<MenuPage />} />
-        <Route path="drink/:slug" element={<DrinkDetailPage />} />
-        <Route path="cart" element={<CartPage />} />
-        <Route
-          path="checkout"
-          element={
-            <Suspense
-              fallback={
-                <div
-                  className="mx-auto h-64 max-w-2xl animate-pulse rounded-2xl"
-                  style={{ backgroundColor: 'var(--bg-subtle)' }}
-                />
-              }
-            >
-              <LazyCheckoutPage />
-            </Suspense>
-          }
-        />
-        <Route path="orders" element={<OrdersPage />} />
-        <Route path="orders/:orderId" element={<OrderDetailPage />} />
-        <Route path="map" element={<StoreMapPage />} />
-        <Route path="auth" element={<AuthPage />} />
-        <Route path="auth/forgot-password" element={<ForgotPasswordPage />} />
-        <Route path="auth/reset-password" element={<ResetPasswordPage />} />
+        <Route path="drink/:slug" element={withLazy(<LazyDrinkDetailPage />, <DrinkDetailSkeleton />)} />
+        <Route path="cart" element={withLazy(<LazyCartPage />, <CartPageSkeleton />)} />
+        <Route path="checkout" element={withLazy(<LazyCheckoutPage />, <CheckoutPageSkeleton />)} />
+        <Route path="orders" element={withLazy(<LazyOrdersPage />, <OrdersPageSkeleton />)} />
+        <Route path="orders/:orderId" element={withLazy(<LazyOrderDetailPage />, <OrderDetailSkeleton />)} />
+        <Route path="map" element={withLazy(<LazyStoreMapPage />, <StoreMapSkeleton />)} />
+        <Route path="auth" element={withLazy(<LazyAuthPage />, <AuthPageSkeleton />)} />
+        <Route path="auth/forgot-password" element={withLazy(<LazyForgotPasswordPage />, <AuthPageSkeleton />)} />
+        <Route path="auth/reset-password" element={withLazy(<LazyResetPasswordPage />, <AuthPageSkeleton />)} />
         <Route path="legal" element={<Navigate to="/legal/terms" replace />} />
-        <Route path="legal/terms" element={<LegalPage kind="terms" />} />
-        <Route path="legal/privacy" element={<LegalPage kind="privacy" />} />
-        <Route path="legal/compliance" element={<LegalPage kind="compliance" />} />
+        <Route path="legal/terms" element={withLazy(<LazyLegalPage kind="terms" />, <LegalPageSkeleton />)} />
+        <Route path="legal/privacy" element={withLazy(<LazyLegalPage kind="privacy" />, <LegalPageSkeleton />)} />
+        <Route path="legal/compliance" element={withLazy(<LazyLegalPage kind="compliance" />, <LegalPageSkeleton />)} />
       </Route>
 
       <Route
         path="/staff/*"
         element={
-          <Suspense
-            fallback={
-              <div className="flex min-h-dvh items-center justify-center p-6 text-[0.9375rem]">
-                Loading Staff Portal…
-              </div>
-            }
-          >
+          <Suspense fallback={<StaffShellSkeleton />}>
             <LazyStaffPortal />
           </Suspense>
         }
       />
 
       <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+      </Routes>
+    </>
   );
 }
