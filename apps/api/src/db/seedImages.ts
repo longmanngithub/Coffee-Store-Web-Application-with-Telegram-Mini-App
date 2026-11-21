@@ -118,10 +118,12 @@ export async function seedImagesFromDirectory(
     product: (typeof allProducts)[number];
     filePath: string;
     mimeType: string;
+    folder: 'drinks' | 'foods';
   }> = [];
   const unmatchedFiles: string[] = [];
 
   for (const dir of assetDirs) {
+    const folder: 'drinks' | 'foods' = dir === foodsDir && drinksDir !== foodsDir ? 'foods' : 'drinks';
     let files: string[] = [];
     try {
       const entries = await fs.readdir(dir, { withFileTypes: true });
@@ -150,7 +152,8 @@ export async function seedImagesFromDirectory(
       matchedTasks.push({
         product: matched,
         filePath: path.join(dir, filename),
-        mimeType
+        mimeType,
+        folder
       });
     }
   }
@@ -167,6 +170,7 @@ export async function seedImagesFromDirectory(
         const resolved = await resolveProductImagePath(env, {
           slug: task.product.slug,
           imagePath: dataUrl,
+          folder: task.folder,
           skipUpload: env.NODE_ENV === 'test'
         });
 

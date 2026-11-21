@@ -48,7 +48,7 @@ export function bufferToImageDataUrl(buffer: Buffer, mimeType: string): string {
   return `data:${normalized};base64,${buffer.toString('base64')}`;
 }
 
-export type StorageFolder = 'drinks' | 'banners';
+export type StorageFolder = 'drinks' | 'foods' | 'banners';
 
 /**
  * Uploads base64 Data URLs to Supabase Storage when SUPABASE_URL and
@@ -131,7 +131,7 @@ export async function resolveStorageImagePath(
     throw new AppError(
       502,
       'STORAGE_UPLOAD_FAILED',
-      `Unable to upload ${folder === 'banners' ? 'banner' : 'drink'} photo to Supabase Storage.`,
+      `Unable to upload ${folder === 'banners' ? 'banner' : folder === 'foods' ? 'food' : 'drink'} photo to Supabase Storage.`,
       {
         status: response.status,
         detail: detail.slice(0, 300)
@@ -144,10 +144,15 @@ export async function resolveStorageImagePath(
 
 export async function resolveProductImagePath(
   env: Pick<AppEnv, 'SUPABASE_URL' | 'SUPABASE_SERVICE_ROLE_KEY' | 'SUPABASE_STORAGE_BUCKET'>,
-  input: { slug: string; imagePath: string | null | undefined; skipUpload?: boolean },
+  input: {
+    slug: string;
+    imagePath: string | null | undefined;
+    folder?: 'drinks' | 'foods';
+    skipUpload?: boolean;
+  },
   fetchImpl: typeof fetch = fetch
 ): Promise<string | null> {
-  return resolveStorageImagePath(env, { ...input, folder: 'drinks' }, fetchImpl);
+  return resolveStorageImagePath(env, { ...input, folder: input.folder ?? 'drinks' }, fetchImpl);
 }
 
 export async function resolveBannerImagePath(
