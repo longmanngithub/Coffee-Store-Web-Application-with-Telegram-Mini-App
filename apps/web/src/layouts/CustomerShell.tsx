@@ -225,14 +225,14 @@ export function CustomerShell() {
                 className="font-medium underline-offset-4 hover:underline"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Terms
+                Terms of Service
               </Link>
               <Link
                 to="/legal/privacy"
                 className="font-medium underline-offset-4 hover:underline"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Privacy
+                Privacy Policy
               </Link>
               <Link
                 to="/legal/compliance"

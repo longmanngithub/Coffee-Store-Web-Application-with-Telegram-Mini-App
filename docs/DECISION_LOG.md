@@ -1,6 +1,6 @@
-# Project Decision Log — Coffee Store
+# Project Decision Log — Kampot Coffee
 
-> Last updated: 2026-11-19 (Phases 4–9 Complete — Ready for User Assets, Sandbox Credentials & Deployment Approval)
+> Last updated: 2026-11-21 (All Features, Security Hardening, Legal Hub & Production CI/CD Implemented)
 > Rule: Never reinterpret a **Proposed** item as **Confirmed** without explicit user approval.
 
 ---
@@ -9,45 +9,40 @@
 
 | Area | Decision |
 |---|---|
-| **Store & Product Scope** | Store name **`Coffee`**. Sells prepared coffee beverages only. |
-| **Operational Model** | Real coffee orders prepared and fulfilled by store staff (not demonstration-only orders). |
-| **Fulfillment** | Single physical store location; **ASAP customer pickup only**. |
-| **Staff & Admin Portal** | Built-in web Staff/Admin portal (`/staff`) with **two roles** enforced by server-side RBAC: **Staff (Barista)** (live order queue, order status updates, availability toggles) and **Admin (Owner)** (all Staff permissions + menu/pricing CRUD, store settings, staff account management). |
-| **Platform Architecture** | Single shared React + Vite frontend codebase supporting both a **Telegram Bot Mini App** and a **fully functional standalone website** (platform-independent, zero Telegram dependencies on Web), backed by a shared Node.js API and PostgreSQL database. |
-| **Customer Authentication** | Standalone Web uses **Email + Password accounts** (browsing menu is open; sign-in required to check out and view order history). Telegram Mini App auto-authenticates via backend-verified `initData` (HMAC-SHA256 + freshness window). **Separate platform identities** (no cross-platform account linking). |
-| **Telegram Bot Experience** | Launch via Main Mini App, Bot Menu Button, and Direct Link, plus **best-effort Telegram DM notifications** (`sendMessage`) for key order-status transitions (`paid`, `ready_for_pickup`, `canceled`), handling `allows_write_to_pm` / `requestWriteAccess()`. |
-| **Currency & Menu Catalog** | **USD** stored as integer cents. Approved 9-drink sample menu across 3 categories: **Espresso Classics** (Espresso \$3.00, Americano \$3.50, Cappuccino \$4.50), **Milk & Signature** (Flat White \$4.50, Caffe Latte \$4.75, Caffe Mocha \$5.25, Spanish Latte \$5.25), **Cold Craft** (Cold Brew \$4.50, Iced Brown Sugar Espresso \$5.50). |
-| **Drink Customizations** | All 7 customization dimensions: **Temperature** (Hot/Iced), **Cup Size** (Regular 12 oz +\$0.00 / Large 16 oz +\$0.75), **Milk** (Whole/Skim +\$0.00, Soy +\$0.50, Oat/Almond +\$0.75, or `No Milk` default for black coffees), **Sweetness** (0%–100% +\$0.00), **Ice Level** (Less/Regular/Extra +\$0.00, shown & valid only when Iced), **Paid Add-Ons** (Extra Espresso Shot +\$1.00, Vanilla/Caramel Syrup +\$0.50, Salted Cold Foam +\$0.75 iced-only), and **Special Instructions** (free text up to 200 chars). Backend recalculates authoritative prices. |
-| **Customer Ordering Flow** | Browse Menu → Customize Drink → Server-persisted Cart → Checkout & Simulated Payment → Order Confirmation & Live Pickup Tracking / History. |
-| **Branding & Theme** | **Natural, artisan design style**. **Brand-first Light + Dark theme (Option A)**: follows system `prefers-color-scheme` on Web and Telegram `colorScheme` inside TMA (syncing header/background and safe areas), not overridden by arbitrary Telegram chat color themes. User will supply logo and drink photos later into `apps/web/public/assets/`. |
-| **Phase 2 Tech Stack** | **Monorepo**: `pnpm` workspaces (`apps/web`, `apps/api`, `packages/shared`) with TypeScript.<br>**Backend**: Node.js (v22+) + **Fastify 5**, **Drizzle ORM + `drizzle-kit` + `pg`**, Zod validation, Node `crypto.scrypt` password hashing, PostgreSQL opaque hashed sessions (`HttpOnly` cookies on Web/Staff, in-memory Bearer token in TMA).<br>**Frontend**: React + Vite, React Router v7 (library mode), TanStack Query + native `fetch`, React Context for local UI state, Tailwind CSS v4 + CSS custom properties + selective `@radix-ui` primitives, isolated `src/platform/` adapter.<br>**Payments**: **Stripe Sandbox ONLY** (`sk_test_` / `pk_test_` enforced fail-fast at startup), **Stripe Payment Element (`PaymentIntents` API, `confirmPayment({ redirect: 'if_required' })`)**, raw-body webhook signature verification, idempotent `stripe_webhook_events` table.<br>**Testing**: Vitest + Testing Library + Fastify `inject()` against test Postgres + targeted Playwright E2E.<br>**Sample Pickup Info**: Seeded in `store_settings` (`Coffee — Counter Pickup, 42 Artisan Lane, Suite 101`, `Mon–Sun, 07:00 – 19:00`, editable in Admin). |
-| **Design Skill** | `dickwu/apple-design-skill` installed in workspace at `.agents/skills/apple-design/` and applied to design planning and audits. |
-| **Phase 3 Design System** | Approved natural, artisan design tokens (Light Unbleached Stoneware `#F7F5F0` + Dark Kiln Charcoal `#141210` + Cedar Botanical accent `#2C4A3E` / `#7EB89E`), Fraunces + System Sans typography, **Live Barista Cup Ticket** signature component, responsive navigation & wireframes, asset drop-in paths, and 7-point Apple Design Skill audit resolutions in [`docs/DESIGN_SYSTEM.md`](./DESIGN_SYSTEM.md). |
-| **PostgreSQL Runtime (Local)** | Switched local development & test database from Homebrew PostgreSQL to Docker Compose `postgres:16-alpine` (`docker-compose.yml`). |
-| **Implemented Application & QA Docs** | Completed Phase 4 Backend (`apps/api`), Phase 5 Frontend (`apps/web`), Phase 6–8 Apple Design Skill Audit ([`docs/APPLE_DESIGN_AUDIT.md`](./APPLE_DESIGN_AUDIT.md)) + Testing Checklist ([`docs/TESTING_CHECKLIST.md`](./TESTING_CHECKLIST.md)), and Phase 9 Deployment Preparation ([`docs/DEPLOYMENT.md`](./DEPLOYMENT.md)). |
+| **Brand & Identity** | Rebranded from generic `Coffee` to **Kampot Coffee** (Phnom Penh, Kingdom of Cambodia), with order numbers `KC-1001`+ (`order_number_seq`). |
+| **Operational Model & Fulfillment** | Real specialty coffee and artisan bistro pickup orders prepared by store staff across **55 Phnom Penh pickup locations** (`pickup_locations`), **ASAP counter pickup only** (no delivery couriers or scheduled slots). |
+| **Catalog Expansion (160 Items)** | Expanded from the 9-drink starter menu to **160 prepared beverages and artisan bistro food items across 13 categories**: 8 drink categories (*Espresso Classics, Milk & Signature, Shaken Espresso, Cold Craft, Mocha & Cacao, Matcha & Tea, Glacier Frappes, Botanical Coolers*) and 5 food categories (*Hot Breakfast, Bakery & Pastries, Sandwiches & Bistro, Sweet Treats & Cakes, Oatmeal & Parfaits*). |
+| **Modular Customizations** | 8 shared option groups (`temperature`, `size`, `milk`, `sweetness`, `ice_level`, `addon`, `warming`, `food_addons`) dynamically bound per product (`product_option_groups`), with iced-only guards (`ice_level`, `salted_cold_foam`), recipe presets, inline option CRUD in `/staff/menu`, and free-text barista notes up to 200 chars. |
+| **Platform Architecture** | Single shared React 19 + Vite 6 SPA adapting between **Telegram Mini App** and **Standalone Web** via isolated `apps/web/src/platform/`, backed by a Fastify 5 modular monolith and PostgreSQL 16 (Drizzle ORM). |
+| **Authentication & Account Linking** | Migrated Web/Staff auth to **Better Auth** (Email/Password with 10+ char complexity policy, strength meter, 5-attempt lockout, Gmail SMTP verification & password reset, optional Google & Facebook OAuth). Added **Sign in with Telegram** on Web (`t.me/<bot>?start=login_<token>` deep-link approval), silent TMA `initData` HMAC-SHA256 verification, and **Cross-Platform Account Linking** (`account_link_tokens` one-time codes & deep links). |
+| **Verified Phone & Barista Alerts** | Checkout requires `contactPhone`, backed by 1-tap `Use Telegram Phone` (`WebApp.requestContact`) in TMA and `/phone` (`request_contact: true`) in Bot chat. Staff Queue exposes `tel:` links, `@username` chips, and **Alert Customer…** (`POST /api/staff/orders/:orderId/alert`) with rush-hour presets delivered via Telegram DM, email, and SSE. |
+| **Dual Payment Architecture** | Retained **Stripe Sandbox ONLY** (`sk_test_` / `pk_test_` / `whsec_` fail-fast guards) for card checkout, and added optional **CutLuy Bakong KHQR** (`POST /api/orders/:orderId/cutluy-payment`) for real Cambodian USD KHQR payments with inline ISO 18004 SVG QR rendering, raw-body `X-CutLuy-Signature` HMAC webhooks (`payment.scanned` non-fulfilling vs `payment.completed`), and automatic fallback to Stripe Sandbox on quota/config limits. |
+| **Maps & Pickup Location UX** | Replaced raster Leaflet with **MapLibre GL JS + OpenFreeMap** (`tiles.openfreemap.org`) vector maps + Nominatim Phnom Penh geocoding, browser-only GPS nearest-open-branch Haversine sorting, dynamic prep/travel ETA (`packages/shared/src/eta.ts`), and Foodpanda-style pull-down map sheet + **Slide to Confirm Pickup** (`POST /api/orders/:orderId/confirm-pickup`) + animated **Thermal Receipt Printer** on Order Detail. |
+| **Realtime, Bot & Emails** | Added in-process **SSE** (`OrderRealtimeHub` with origin checks and max 5 streams/principal), **single-message editable Telegram receipts** (`telegram_chat_id` + `telegram_message_id` edited via `editMessageText` through `paid` → `preparing` → `ready_for_pickup` → `completed` / `canceled`), 8 Telegram bot commands (`/start`, `/menu`, `/orders`, `/status`, `/phone`, `/locations`, `/hours`, `/help`), and Nodemailer Gmail SMTP order emails. |
+| **Media & Storage Architecture** | Upgraded from static `public/assets/drinks/` paths to PostgreSQL/CDN-backed media: direct image upload (`ImageUploadField`) and bulk seeder (`pnpm db:seed-images`) store files in **Supabase Storage** (`drink-images` bucket separated into `drinks/`, `foods/`, and `banners/` folders) when configured, falling back cleanly to optimized PostgreSQL Data URLs locally. |
+| **Staff & Admin Portal (`/staff/*`)** | Expanded from 4 to 6 routes protected by Better Auth RBAC: `/staff/dashboard` (KPIs & CutLuy quota), `/staff/orders` (live SSE queue + barista alerts), `/staff/availability` (quick sold-out toggles), `/staff/menu` (Admin modular catalog & image CRUD), `/staff/users` (Admin customer directory + platform filter), and `/staff/settings` (store status, 55-branch editor, Telegram bot sync, staff accounts). |
+| **Design System & Motion** | Evolved to Kampot emerald-cedar (`#007A3D` Light / `#1FA362` Dark) over clean botanical stone (`#F9FAF8` Light / `#0D120F` Dark) with `Plus Jakarta Sans` + `Fraunces` typography, concentric floating bottom dock with center pop-out Map FAB, animated category dropdown, layout-matched `PageSkeletons`, and Apple Design Skill audits (`docs/APPLE_DESIGN_AUDIT.md`). |
+| **Database Security (RLS)** | Enabled PostgreSQL Row-Level Security (`.enableRLS()`) on all 28 Drizzle tables (`0001`–`0005`) to block unauthorized PostgREST/anon access on Supabase. |
+| **Hosting & CI/CD** | Deployed on **Vercel** (`vercel.json` + serverless `api/index.mjs`, bundling `@coffee/shared`) + **Supabase PostgreSQL & Storage**, with automatic Vercel Git pushes disabled in favor of **GitHub Actions CI/CD** (`.github/workflows/ci.yml`) gating production deploys behind typecheck, build, and real PostgreSQL integration tests. |
+| **Legal, License & Compliance Docs** | Added repository **MIT License** (`LICENSE`), **Terms of Service** (`docs/TERMS_OF_SERVICE.md`), **Privacy Policy** (`docs/PRIVACY_POLICY.md`), and **Compliance, Cookies & Allergens** (`docs/COMPLIANCE.md`); renamed in-app `/legal/terms` from *"Terms & Conditions"* to **"Terms of Service"** across `LegalPage.tsx`, `AuthPage.tsx`, `CheckoutPage.tsx`, `CustomerShell.tsx`, and tests. |
 
 ---
 
 ## 2. Proposed (Awaiting User Approval)
 
-| Area | Proposal | Target Phase |
-|---|---|---|
-| **Future Hosting Topology** | Managed PaaS option (Cloudflare Pages/Vercel for `apps/web` + Render/Railway for `apps/api` and managed PostgreSQL) vs. Single VPS (Docker Compose + Caddy). **No cloud or paid services will be provisioned without explicit approval.** | Phase 9 |
+*None currently pending.*
 
 ---
 
 ## 3. Unresolved
 
-1. **User-supplied brand logo & product photography** (`logo-light.svg`, `logo-dark.svg`, and 9 drink `.webp` images to be placed in `apps/web/public/assets/`).
-2. **Real Stripe Sandbox & Telegram Bot credentials** (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `VITE_STRIPE_PUBLISHABLE_KEY`, `TELEGRAM_BOT_TOKEN` in `.env`) to execute live manual checks in [`docs/TESTING_CHECKLIST.md`](./TESTING_CHECKLIST.md).
-3. **Final production domain & hosting selection** (see [`docs/DEPLOYMENT.md`](./DEPLOYMENT.md); requires explicit user approval before provisioning).
+1. **Production Custom Domain & Live OAuth/SMTP Credentials:** Configure custom domain DNS, production Google/Facebook OAuth redirect URIs, and production Gmail SMTP App Password if not already populated in Vercel project environment variables.
+2. **Manual Real-Device Telegram Client Verification:** Final physical iOS/Android Telegram Mini App verification of `safeAreaInset`, `requestContact`, and live CutLuy KHQR / Stripe Sandbox payment confirmation in production environment.
 
 ---
 
 ## 4. Excluded
 
-- **Payments:** Live Stripe keys, real money processing, real card collection, payouts, settlements, or Telegram Stars.
-- **Catalog:** Packaged coffee beans, brewing equipment, merchandise, food/pastries.
-- **Fulfillment:** Delivery addresses, delivery fees, service-area geofencing, driver/courier tracking, multi-store operations, scheduled pickup time slots.
-- **Auth & Telegram:** Guest web checkout, automatic or linked cross-platform accounts, conversational ordering inside Telegram chat.
-- **Scope & Infra:** Loyalty points, promo codes/coupons, subscriptions, advanced inventory forecasting, Redis, message queues, microservices.
+- **Payments:** Live Stripe keys (`sk_live_`, `pk_live_`, `rk_live_`), Telegram Stars.
+- **Fulfillment:** Courier/driver delivery, delivery fees, scheduled future pickup time slots.
+- **Scope & Infra:** Loyalty points, promo codes/coupons, subscriptions, Redis, external message queues, microservices.

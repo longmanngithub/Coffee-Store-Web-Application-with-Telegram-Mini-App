@@ -206,7 +206,7 @@ describe('AuthPage', () => {
     });
 
     expect(screen.getByText('Telegram Account Linked')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Terms & Conditions/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Terms of Service/i })).toHaveAttribute(
       'href',
       '/legal/terms'
     );

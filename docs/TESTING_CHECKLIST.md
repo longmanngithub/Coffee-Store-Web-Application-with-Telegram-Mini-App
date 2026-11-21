@@ -1,63 +1,61 @@
-# Testing & Verification Checklist — Coffee Store
+# Testing & Verification Checklist — Kampot Coffee
 
-> Last verified: 2026-11-19
-> This document explicitly distinguishes between automated unit/integration tests, live headless-browser E2E checks, and manual checks requiring external Stripe Sandbox & Telegram Bot credentials.
+> Last verified: 2026-11-21
+> This document explicitly distinguishes between automated unit/PostgreSQL integration tests, live headless-browser E2E checks, and manual checks requiring live external credentials.
 
 ---
 
 ## 1. Automated Unit & Real PostgreSQL Integration Tests (`pnpm test`)
 
-### Backend (`apps/api` — Vitest + Fastify `inject()` + Docker PostgreSQL 16 `coffee_test`)
-- [x] **Sandbox Env Guard** (`apps/api/test/env.test.ts` — 4 tests): rejects `sk_live_`, `rk_live_`, and invalid webhook secrets; parses multiple allowed `FRONTEND_ORIGIN` values.
-- [x] **Telegram `initData` HMAC Verification** (`apps/api/test/telegram.test.ts` — 4 tests): accepts valid HMAC-SHA256 `initData`, rejects tampered payloads, rejects expired `auth_date`, rejects missing user fields.
-- [x] **Authoritative Drink Pricing Engine** (`apps/api/test/pricing.test.ts` — 5 tests): exact USD cent calculations, rejects `Ice Level` and `Salted Cold Foam` on `Hot` drinks, rejects unavailable drinks/options, rejects invalid option IDs and duplicate single-select options.
-- [x] **Full Backend Integration Suite** (`apps/api/test/api.integration.test.ts` — 4 tests against real PostgreSQL `coffee_test` + real Stripe webhook HMAC signature verification; Stripe PaymentIntent network calls & Telegram outbound `sendMessage` were stubbed/spied):
-  - `/api/health`, `/api/store`, `/api/menu`, `/api/menu/caffe-latte`
-  - Standalone Web register/login/logout (`HttpOnly` cookie + `Origin` protection)
-  - Separate Telegram identity creation, `allowsWriteToPm` opt-in, Bearer auth
-  - Cart CRUD (`POST`, `PATCH`, `DELETE`), order creation (`CF-1001`+), immutable order price snapshots after Admin price edit
-  - Stripe Sandbox failure (`payment_intent.payment_failed`), safe retry, invalid webhook signature rejection (`400`), `payment_intent.succeeded` cart clearing + duplicate webhook idempotency
-  - Staff vs. Admin RBAC (`401`/`403`), valid/invalid order state transitions, cancel reason requirement, Telegram DMs (`paid`, `ready_for_pickup`, `canceled`), store open/closed enforcement (`409 STORE_CLOSED`), and Admin staff user management
+### Backend (`apps/api` — Vitest + Fastify `inject()` + PostgreSQL 16 `coffee_test` — 48 tests across 8 files)
 
-### Frontend (`apps/web` — Vitest + Testing Library + jsdom)
-- [x] **Platform Detection Isolation** (`apps/web/test/platform.test.ts` — 3 tests): classifies empty `initData` as `web`, classifies non-empty `initData` as `telegram`.
-- [x] **Publishable Key Guard** (`apps/web/test/stripe-guard.test.ts` — 3 tests): blocks `pk_live_`, identifies placeholders, accepts `pk_test_...`.
-- [x] **Drink Configurator Behavior** (`apps/web/test/drink-configurator.test.tsx` — 1 test, mocked API): dynamic `Hot`/`Iced` toggling of `Ice Level` & `Salted Cold Foam`, live USD total & quantity updates, clean reset of iced-only selections on switch back to `Hot`.
-- [x] **Staff Queue & Cancel Modal** (`apps/web/test/staff-orders.test.tsx` — 1 test, mocked API): `Start Preparing` state transition and cancel modal requiring non-empty reason.
+- [x] **Sandbox & Production Env Guard** (`apps/api/test/env.test.ts` — 7 tests): enforces `sk_test_`, rejects `sk_live_` / `rk_live_` / invalid `whsec_`, auto-appends `VERCEL_URL` & `VERCEL_PROJECT_PRODUCTION_URL` to `FRONTEND_ORIGINS`, enforces production `BETTER_AUTH_SECRET` & `TELEGRAM_WEBHOOK_SECRET`, and parses CutLuy configuration.
+- [x] **Telegram `initData` & Login Widget Verification** (`apps/api/test/telegram.test.ts` — 12 tests): validates HMAC-SHA256 `initData` and widget hashes, rejects tampered payloads, rejects expired timestamps, and checks malformed user payloads.
+- [x] **Authoritative Pricing Engine** (`apps/api/test/pricing.test.ts` — 5 tests): computes exact USD cents, blocks iced-only options (`Ice Level`, `Salted Cold Foam`) on hot items, rejects unavailable items/options, and rejects duplicate single-select options.
+- [x] **Auth Security Guard** (`apps/api/test/auth-security.test.ts` — 5 tests): enforces 10+ char password complexity & blocks weak/email passwords, strips privileged signup fields, enforces 5-attempt email+IP lockout, enforces per-IP burst rate limits, and prevents Telegram widget hash replay.
+- [x] **Supabase Storage & Image Resolver** (`apps/api/test/storage.test.ts` — 5 tests): passes through null/Data URLs locally, rejects insecure `http://` and untrusted external origins, and routes uploads to `drinks/`, `foods/`, and `banners/` prefixes in Supabase Storage.
+- [x] **CutLuy Bakong KHQR Gateway** (`apps/api/test/cutluy.test.ts` — 4 tests): creates KHQR payments, parses usage quota DTOs, and verifies timing-safe HMAC-SHA256 `X-CutLuy-Signature` webhook signatures.
+- [x] **SSE Realtime Hub** (`apps/api/test/realtime.test.ts` — 1 test): isolates customer order streams while broadcasting to staff subscribers.
+- [x] **Full Backend PostgreSQL Integration Suite** (`apps/api/test/api.integration.test.ts` — 9 tests against real PostgreSQL `coffee_test`):
+  - `/api/health`, `/api/store`, `/api/locations` (55 Phnom Penh branches), `/api/menu` (160 items, 13 categories, 3 promo banners)
+  - Better Auth web sign-up, verification email, password reset, sign-out, and CSRF Origin protection
+  - Telegram Mini App auth, cart CRUD, immutable order snapshots (`KC-1001`+), Stripe Sandbox retry/webhook HMAC idempotency, and Staff vs. Admin RBAC (`401`/`403`)
+  - Unpaid order cancellation, staff cancellation Telegram DM, and Admin staff account management
+  - Cross-platform account linking (code & bot deep-link) and Admin `/api/staff/customers` directory
+  - Web **Sign in with Telegram** deep-link polling, bot `/phone` contact sharing, SMTP order status emails, and Barista Issue Alerts (`POST /api/staff/orders/:orderId/alert`)
+  - Modular category, option group, option value CRUD, custom image Data URLs, and cart pricing
+  - CutLuy KHQR real payments, raw-body HMAC webhook verification (`payment.scanned` non-fulfilling vs `payment.completed`), idempotency, quota usage, and Stripe Sandbox fallback
+  - SSE origin rejection before hijack, per-principal stream cap (`MAX_SSE_STREAMS_PER_PRINCIPAL = 5`), and Better Auth `cookieCache` bypass on mutations
+
+### Frontend (`apps/web` — Vitest + Testing Library + `jsdom` — 35 tests across 10 files)
+
+- [x] **Platform Detection & Fullscreen Handling** (`apps/web/test/platform.test.ts` — 4 tests): `web` vs `telegram` classification, `ready()`, `expand()`, `disableVerticalSwipes()`, safe-area CSS inset sums, and `fullscreenChanged` subscription.
+- [x] **Publishable Key Sandbox Guard** (`apps/web/test/stripe-guard.test.ts` — 3 tests): blocks `pk_live_`, flags placeholders, accepts `pk_test_`.
+- [x] **Drink Configurator & Admin Modular Menu** (`apps/web/test/drink-configurator.test.tsx` — 6 tests): dynamic `Hot`/`Iced` toggling of `Ice Level` & `Salted Cold Foam`, live USD total, binding edits, custom image upload, and inline option group/choice editing.
+- [x] **Auth & Account Page** (`apps/web/test/auth-page.test.tsx` — 5 tests): Google/Facebook buttons, Forgot Password link, Telegram link code generation & verification resend, TMA Web-linking view, Telegram unlink + **Terms of Service** / **Privacy Policy** / **Compliance** links, and **Continue with Telegram** deep-link modal.
+- [x] **Legal Hub & OpenFreeMap Helpers** (`apps/web/test/legal-and-map.test.tsx` — 5 tests): **Terms of Service**, **Privacy Policy**, **Compliance, Cookies & Allergens** pages, OpenFreeMap vector tile style URL & XSS-escaped marker/popup HTML, and Haversine nearest-open-branch detection.
+- [x] **Slide-to-Confirm Pickup & Branch Editor** (`apps/web/test/pickup-and-branch-edit.test.tsx` — 3 tests): keyboard/pointer `SlideToConfirmPickup`, Admin branch edit via `api.locations.update`, and store pause confirmation modal.
+- [x] **KHQR Matrix Encoder & CutLuy Checkout UI** (`apps/web/test/qrcode-and-checkout.test.tsx` — 3 tests): ISO 18004 QR matrix encoding, CutLuy inline KHQR SVG + scanned indicator, and graceful 402 quota fallback to Stripe Sandbox.
+- [x] **Scroll Reset & Thermal Receipt Printer** (`apps/web/test/scroll-and-print.test.tsx` — 2 tests): route navigation scroll-to-top reset and thermal receipt print/render.
+- [x] **Staff Pickup Queue & Barista Alerts** (`apps/web/test/staff-orders.test.tsx` — 2 tests): status progression, cancel modal reason requirement, `tel:` / `@username` contact chips, and barista issue alert dispatch.
+- [x] **Admin Users & Customers Directory** (`apps/web/test/staff-users.test.tsx` — 2 tests): non-admin RBAC guard, customer KPI cards, platform filter, and detail modal.
 
 ---
 
-## 2. Live Full-Stack Headless Chrome E2E Verification (`pnpm --filter @coffee/web test:e2e`)
+## 2. Live Full-Stack Headless Chrome E2E (`pnpm --filter @coffee/web test:e2e`)
 
-Ran against live **Vite (`:5173`) + Fastify (`:3001`) + Docker PostgreSQL 16 (`coffee_dev`)** using `/Applications/Google Chrome.app` (`apps/web/e2e/store.spec.ts` — **3/3 tests passing**):
-
-- [x] **Desktop Storefront, Configurator, Web Registration, Cart & Sandbox Checkout (`1280×800`):**
-  - Menu renders 9 drinks, 3 categories, `Open for Pickup`, `42 Artisan Lane`, zero mobile bottom bar, zero uncaught `pageerror`.
-  - Category tabs (`Cold Craft`) and search (`Latte`) filter accurately.
-  - Drink configurator shows/hides `Ice Level` & `Salted Cold Foam`, computes `$8.00` live.
-  - Unauthenticated `Add to Cart` redirects to `/auth?redirect=...` → Web account creation → returns to drink → cart updates quantity to 2 (`$16.00`) → checkout creates order (`CF-1001`+), expands Stripe test cards, surfaces honest `Stripe Sandbox Key Required` guard (when `.env` uses placeholder keys), cancels unpaid order, and verifies `Canceled` record in `/orders`.
-- [x] **Staff & Admin Portal (`1280×800`):**
-  - Admin login at `/staff/login` → verifies sidebar links & `Admin` role → toggles `Espresso` to `Sold Out` and restores `Restock` → verifies 9 drinks in `/staff/menu` and 2 staff accounts in `/staff/settings`.
-- [x] **Compact Mobile Light & Dark Modes (`390×844`):**
-  - Verifies bottom tab bar (`Menu`, `Cart`, `Orders`, `Sign In`), `scrollWidth <= innerWidth` (zero horizontal overflow), `Add to Cart` hit target `>= 44px` with zero overlap above bottom tab bar, and Dark Mode `#141210` / `#F2EDE4` tokens.
+`apps/web/e2e/store.spec.ts` covers end-to-end Desktop (`1280×800`) storefront & staff flows and Compact Mobile (`390×844`) Light/Dark layout overflow/overlap checks against live Vite + Fastify + PostgreSQL. _(Note: `store.spec.ts` contains early-sprint assertions such as 9 starter drinks and old bottom-nav text labels; update selectors if re-running against the 160-item catalog and concentric floating dock.)_
 
 ---
 
-## 3. Manual Live Sandbox & Genuine Telegram Client Verification *(Pending Real Credentials)*
+## 3. Manual Live Sandbox & Genuine Telegram Client Verification
 
-Once real Stripe Sandbox keys and a `@BotFather` bot token are placed in `.env`, run these manual end-to-end checks:
+### A. Live Payment Gateways (Stripe Sandbox & CutLuy KHQR)
 
-### A. Live Stripe Sandbox Checkout & Webhook Forwarding
-- [ ] Set real `STRIPE_SECRET_KEY=sk_test_...`, `VITE_STRIPE_PUBLISHABLE_KEY=pk_test_...`, and `STRIPE_WEBHOOK_SECRET=whsec_...` (from `stripe listen`) in `.env`.
-- [ ] Run `stripe listen --forward-to localhost:3001/api/webhooks/stripe` and `pnpm dev`.
-- [ ] Complete checkout with Stripe test card `4000 0000 0000 0002` → verify inline error and clean retry without creating duplicate orders.
-- [ ] Complete checkout with Stripe test card `4242 4242 4242 4242` → verify webhook marks order `paid`, clears cart, transitions UI to `/orders/:id`, and shows ticket in `/staff/orders`.
-- [ ] Complete checkout with a 3DS test card (e.g., Stripe's `4000 0025 0000 3155`) in both desktop browser and Telegram mobile WebView.
+- [ ] Run `stripe listen --forward-to localhost:3001/api/webhooks/stripe` and test decline card `4000 0000 0000 0002`, success card `4242 4242 4242 4242`, and 3DS card `4000 0025 0000 3155`.
+- [ ] With `CUTLUY_API_KEY` & `CUTLUY_WEBHOOK_SECRET` configured, scan a generated KHQR code in a Cambodian banking app, confirm `payment.scanned` leaves order `pending_payment`, and confirm `payment.completed` advances order to `paid` and opens the thermal receipt popup.
 
-### B. Genuine Telegram Mini App Client Verification (iOS / Android / Desktop)
-- [ ] Expose local frontend via HTTPS (`cloudflared tunnel --url http://localhost:5173`) and update `FRONTEND_ORIGIN` + `TELEGRAM_BOT_TOKEN` in `.env` (restart `pnpm dev:api`).
-- [ ] Point `@BotFather` Main Mini App, Bot Menu Button, and Direct Link to the HTTPS tunnel URL.
-- [ ] Launch via Main Mini App, Menu Button, and Direct Link:
-  - Confirm automatic silent sign-in (no `/auth` login screen), native `BackButton` behavior without duplicate web back links, Light/Dark theme chrome sync, and `safeAreaInset` clearance around notches/Dynamic Island.
-  - Complete a simulated Stripe Sandbox payment inline inside the Telegram WebView without breaking out into Safari or losing session state.
-  - Tap **Enable Pickup Alerts** on `/orders/:id` (`requestWriteAccess`), advance the ticket in `/staff/orders` (`Preparing` → `Ready for Pickup`), and confirm Telegram bot DMs arrive in the bot chat.
+### B. Genuine Telegram Mini App & Bot Client (iOS / Android / Desktop)
+
+- [ ] Run `pnpm telegram:setup` against the HTTPS deployment URL and verify all 8 bot commands (`/start`, `/menu`, `/orders`, `/status`, `/phone`, `/locations`, `/hours`, `/help`).
+- [ ] Verify automatic `initData` sign-in, `safeAreaInset` clearance, Light/Dark chrome color sync, `WebApp.requestContact()` 1-tap phone sync, **Enable Pickup Alerts** (`requestWriteAccess`), and single-message receipt edits (`editMessageText`) through customer **Slide to Confirm Pickup** (`completed`).

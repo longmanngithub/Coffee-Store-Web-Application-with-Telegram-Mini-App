@@ -27,10 +27,11 @@ function renderLegal(initialEntry: string) {
 }
 
 describe('Legal & Compliance pages', () => {
-  it('renders Terms & Conditions with sandbox payment and pickup clauses', () => {
+  it('renders Terms of Service with payment and pickup clauses', () => {
     renderLegal('/legal/terms');
-    expect(screen.getByRole('heading', { name: 'Terms & Conditions' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Terms of Service' })).toBeInTheDocument();
     expect(screen.getAllByText(/Stripe Sandbox \(test mode\)/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/CutLuy Bakong KHQR/i).length).toBeGreaterThanOrEqual(1);
   });
 
   it('renders Privacy Policy with OpenFreeMap and geolocation disclosures', () => {

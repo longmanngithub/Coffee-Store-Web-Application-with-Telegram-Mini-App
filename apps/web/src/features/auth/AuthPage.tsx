@@ -184,7 +184,7 @@ function LegalSection() {
         style={{ borderColor: 'var(--border-subtle)' }}
       >
         <div style={{ borderColor: 'var(--border-subtle)' }}>
-          <DisclosureRowLink to="/legal/terms" label="Terms & Conditions" />
+          <DisclosureRowLink to="/legal/terms" label="Terms of Service" />
         </div>
         <div style={{ borderColor: 'var(--border-subtle)' }}>
           <DisclosureRowLink to="/legal/privacy" label="Privacy Policy" />
@@ -1325,7 +1325,7 @@ export function AuthPage() {
       >
         By continuing, you agree to Kampot Coffee&rsquo;s{' '}
         <Link to="/legal/terms" className="underline underline-offset-4">
-          Terms &amp; Conditions
+          Terms of Service
         </Link>
         ,{' '}
         <Link to="/legal/privacy" className="underline underline-offset-4">

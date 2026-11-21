@@ -1161,7 +1161,7 @@ export function CheckoutPage() {
             >
               By placing an order, you agree to our{' '}
               <Link to="/legal/terms" className="font-semibold underline underline-offset-4">
-                Terms &amp; Conditions
+                Terms of Service
               </Link>
               ,{' '}
               <Link to="/legal/privacy" className="font-semibold underline underline-offset-4">
