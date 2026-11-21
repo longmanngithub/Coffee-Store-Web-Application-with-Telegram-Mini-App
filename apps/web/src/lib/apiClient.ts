@@ -8,6 +8,8 @@ import type {
   CartDto,
   CategoryDto,
   CustomerDto,
+  CutluyPaymentResponseDto,
+  CutluyUsageDto,
   MenuResponseDto,
   OptionGroupDto,
   OptionSelectionType,
@@ -15,6 +17,7 @@ import type {
   OrderDto,
   OrderStatus,
   PaymentIntentResponseDto,
+  PaymentProvidersConfigDto,
   PickupLocationDto,
   ProductDetailDto,
   ProductSummaryDto,
@@ -236,6 +239,10 @@ export const api = {
       request<PaymentIntentResponseDto>(`/api/orders/${orderId}/payment-intent`, {
         method: 'POST'
       }),
+    createCutluyPayment: (orderId: string) =>
+      request<CutluyPaymentResponseDto>(`/api/orders/${orderId}/cutluy-payment`, {
+        method: 'POST'
+      }),
     cancelUnpaid: (orderId: string) =>
       request<{ ok: boolean }>(`/api/orders/${orderId}/cancel-unpaid`, {
         method: 'POST'
@@ -244,6 +251,11 @@ export const api = {
       request<{ order: OrderDto }>(`/api/orders/${orderId}/confirm-pickup`, {
         method: 'POST'
       })
+  },
+
+  payments: {
+    providers: () => request<PaymentProvidersConfigDto>('/api/payments/providers'),
+    cutluyUsage: () => request<CutluyUsageDto>('/api/staff/payments/cutluy-usage')
   },
 
   staffAuth: {

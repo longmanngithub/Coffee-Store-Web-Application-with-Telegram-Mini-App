@@ -23,6 +23,9 @@ const envSchema = z.object({
     .refine((v) => v.startsWith('whsec_'), {
       message: 'STRIPE_WEBHOOK_SECRET must start with whsec_.'
     }),
+  CUTLUY_API_KEY: z.string().trim().min(1).optional(),
+  CUTLUY_WEBHOOK_SECRET: z.string().trim().min(1).optional(),
+  CUTLUY_BASE_URL: z.string().trim().url().default('https://cutluy.com'),
   TELEGRAM_BOT_TOKEN: z.string().trim().min(1, 'TELEGRAM_BOT_TOKEN is required'),
   TELEGRAM_WEBHOOK_SECRET: z.string().trim().min(1).optional(),
   TELEGRAM_WEBHOOK_URL: z.string().trim().url().optional(),
@@ -110,6 +113,9 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
     COOKIE_SECURE: parsed.COOKIE_SECURE,
     STRIPE_SECRET_KEY: parsed.STRIPE_SECRET_KEY,
     STRIPE_WEBHOOK_SECRET: parsed.STRIPE_WEBHOOK_SECRET,
+    CUTLUY_API_KEY: parsed.CUTLUY_API_KEY,
+    CUTLUY_WEBHOOK_SECRET: parsed.CUTLUY_WEBHOOK_SECRET,
+    CUTLUY_BASE_URL: parsed.CUTLUY_BASE_URL,
     TELEGRAM_BOT_TOKEN: parsed.TELEGRAM_BOT_TOKEN,
     TELEGRAM_WEBHOOK_SECRET: parsed.TELEGRAM_WEBHOOK_SECRET,
     TELEGRAM_WEBHOOK_URL: parsed.TELEGRAM_WEBHOOK_URL,

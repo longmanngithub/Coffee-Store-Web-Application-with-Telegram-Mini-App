@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, MapPin, Pencil, UserPlus } from 'lucide-react';
+import { Bot, MapPin, Pencil, QrCode, UserPlus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { PickupLocationDto, StaffRole } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
@@ -25,6 +25,13 @@ export function StaffSettingsPage() {
     queryKey: ['staff-users'],
     queryFn: async () => (await api.staffUsers.list()).users,
     enabled: staff?.role === 'admin'
+  });
+
+  const cutluyUsageQuery = useQuery({
+    queryKey: ['cutluy-usage'],
+    queryFn: () => api.payments.cutluyUsage(),
+    enabled: staff?.role === 'admin',
+    staleTime: 30_000
   });
 
   const [storeName, setStoreName] = useState('');
@@ -371,6 +378,100 @@ export function StaffSettingsPage() {
         >
           Sync Bot Commands
         </Button>
+      </section>
+
+      {/* CutLuy KHQR 30-Day Quota */}
+      <section className="animate-section-reveal surface-card space-y-3 rounded-2xl p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <QrCode className="mt-0.5 h-5 w-5 shrink-0" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+            <div>
+              <h2 className="text-[1rem] font-semibold">CutLuy KHQR Payment Quota</h2>
+              <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                Real Bakong KHQR (USD) transactions alongside Stripe Sandbox.
+              </p>
+            </div>
+          </div>
+          {cutluyUsageQuery.data?.configured ? (
+            <span
+              className="rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold uppercase"
+              style={{
+                backgroundColor: 'var(--accent-tint)',
+                color: 'var(--accent-primary)'
+              }}
+            >
+              {cutluyUsageQuery.data.plan ?? 'free'} plan
+            </span>
+          ) : (
+            <span
+              className="rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                color: 'var(--text-secondary)'
+              }}
+            >
+              Not configured
+            </span>
+          )}
+        </div>
+
+        {cutluyUsageQuery.isLoading ? (
+          <div className="h-12 animate-pulse rounded-xl" style={{ backgroundColor: 'var(--bg-subtle)' }} />
+        ) : cutluyUsageQuery.isError ? (
+          <p className="text-[0.8125rem]" style={{ color: 'var(--signal-danger)' }}>
+            Unable to read CutLuy /v1/usage quota right now.
+          </p>
+        ) : cutluyUsageQuery.data?.configured ? (
+          (() => {
+            const limit = Math.max(1, cutluyUsageQuery.data.limit ?? 50);
+            const used = Math.max(0, cutluyUsageQuery.data.used ?? 0);
+            const remaining = Math.max(0, cutluyUsageQuery.data.remaining ?? limit - used);
+            const pct = Math.min(100, Math.round((used / limit) * 100));
+            const startLabel = cutluyUsageQuery.data.periodStart
+              ? new Date(cutluyUsageQuery.data.periodStart).toLocaleDateString()
+              : null;
+            const endLabel = cutluyUsageQuery.data.periodEnd
+              ? new Date(cutluyUsageQuery.data.periodEnd).toLocaleDateString()
+              : null;
+
+            return (
+              <div className="space-y-2 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[0.8125rem]">
+                  <span className="tabular-nums font-semibold">
+                    {used} / {limit} used ({remaining} remaining)
+                  </span>
+                  {startLabel && endLabel ? (
+                    <span className="tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                      30-day cycle: {startLabel} – {endLabel}
+                    </span>
+                  ) : null}
+                </div>
+                <div
+                  className="h-2 w-full overflow-hidden rounded-full"
+                  style={{ backgroundColor: 'var(--bg-subtle)' }}
+                >
+                  <div
+                    className="h-full rounded-full transition-all duration-500"
+                    style={{
+                      width: `${pct}%`,
+                      backgroundColor:
+                        remaining <= 5 ? 'var(--signal-danger)' : 'var(--accent-primary)'
+                    }}
+                  />
+                </div>
+                {remaining === 0 ? (
+                  <p className="text-[0.8125rem]" style={{ color: 'var(--signal-preparing)' }}>
+                    Free-tier quota reached — customers are guided to Stripe Sandbox automatically at checkout.
+                  </p>
+                ) : null}
+              </div>
+            );
+          })()
+        ) : (
+          <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+            Set <code>CUTLUY_API_KEY</code> and <code>CUTLUY_WEBHOOK_SECRET</code> in environment variables to enable live CutLuy KHQR payments.
+          </p>
+        )}
       </section>
 
       {/* Staff Accounts */}

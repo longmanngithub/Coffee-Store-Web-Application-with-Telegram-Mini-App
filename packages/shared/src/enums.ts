@@ -14,12 +14,17 @@ export const ORDER_STATUSES = [
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
+export const PAYMENT_PROVIDERS = ['stripe', 'cutluy'] as const;
+export type PaymentProvider = (typeof PAYMENT_PROVIDERS)[number];
+
 export const PAYMENT_STATUSES = [
   'created',
   'requires_action',
   'processing',
+  'scanned',
   'succeeded',
   'failed',
+  'expired',
   'canceled'
 ] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
@@ -42,7 +47,13 @@ export type Platform = (typeof PLATFORMS)[number];
 export const AUTH_PROVIDERS = ['email_password', 'telegram'] as const;
 export type AuthProvider = (typeof AUTH_PROVIDERS)[number];
 
-export const ORDER_ACTOR_TYPES = ['customer', 'staff', 'stripe_webhook', 'system'] as const;
+export const ORDER_ACTOR_TYPES = [
+  'customer',
+  'staff',
+  'stripe_webhook',
+  'cutluy_webhook',
+  'system'
+] as const;
 export type OrderActorType = (typeof ORDER_ACTOR_TYPES)[number];
 
 export const ALLOWED_STAFF_ORDER_TRANSITIONS: Readonly<

@@ -8,9 +8,12 @@ import type {
   AdminCustomersListResponseDto,
   CartDto,
   CustomerDto,
+  CutluyPaymentResponseDto,
+  CutluyUsageDto,
   MenuResponseDto,
   OrderDto,
   PaymentIntentResponseDto,
+  PaymentProvidersConfigDto,
   PickupLocationDto,
   ProductDetailDto
 } from '@coffee/shared';
@@ -19,11 +22,22 @@ import { parseEnv, type AppEnv } from '../src/config/env.js';
 import { createDb, type AppDb } from '../src/db/client.js';
 import { runMigrations } from '../src/db/migrate.js';
 import { seedDatabase } from '../src/db/seed.js';
+import { AppError } from '../src/lib/errors.js';
 import type {
   EmailSender,
   OrderIssueAlertEmailPayload,
   OrderStatusEmailPayload
 } from '../src/lib/email.js';
+import {
+  parseCutluyWebhookPayload,
+  verifyCutluyWebhookSignature,
+  type CreateCutluyPaymentInput,
+  type CutluyGateway,
+  type CutluyPaymentData,
+  type CutluyUsageData,
+  type CutluyWebhookEvent,
+  type CutluyWebhookEventType
+} from '../src/modules/payments/cutluyGateway.js';
 import type {
   CreatePaymentIntentInput,
   StripeGateway,
@@ -119,6 +133,123 @@ class TestStripeGateway implements StripeGateway {
       secret
     });
     return { payload, header };
+  }
+}
+
+class TestCutluyGateway implements CutluyGateway {
+  private counter = 0;
+  readonly payments = new Map<string, CutluyPaymentData>();
+  createCalls = 0;
+  retrieveCalls = 0;
+  nextCreateError: AppError | null = null;
+  usage: CutluyUsageData = {
+    plan: 'free',
+    limit: 50,
+    used: 12,
+    remaining: 38,
+    periodStart: '2026-11-01T00:00:00.000Z',
+    periodEnd: '2026-12-01T00:00:00.000Z'
+  };
+
+  constructor(private readonly webhookSecret: string) {}
+
+  isConfigured(): boolean {
+    return true;
+  }
+
+  async createPayment(input: CreateCutluyPaymentInput): Promise<CutluyPaymentData> {
+    this.createCalls += 1;
+    if (this.nextCreateError) {
+      const err = this.nextCreateError;
+      this.nextCreateError = null;
+      throw err;
+    }
+    this.counter += 1;
+    const id = `cutluy_pay_${this.counter}`;
+    const amount = (input.amountCents / 100).toFixed(2);
+    const data: CutluyPaymentData = {
+      id,
+      status: 'pending',
+      amount,
+      currency: 'USD',
+      checkoutUrl: `https://cutluy.com/pay/${id}`,
+      qrString: `00020101021229370016abaakhppxxx@abaa01090012345675204581253038405404${amount}5802KH5913Kampot Coffee6010Phnom Penh6304AB12`,
+      referenceId: input.orderNumber,
+      metadata: {
+        orderId: input.orderId,
+        orderNumber: input.orderNumber,
+        customerId: input.customerId
+      }
+    };
+    this.payments.set(id, data);
+    return data;
+  }
+
+  async retrievePayment(paymentId: string): Promise<CutluyPaymentData> {
+    this.retrieveCalls += 1;
+    const existing = this.payments.get(paymentId);
+    if (!existing) {
+      throw new Error(`CutLuy payment ${paymentId} not found`);
+    }
+    return existing;
+  }
+
+  async listPayments(): Promise<CutluyPaymentData[]> {
+    return Array.from(this.payments.values());
+  }
+
+  async getUsage(): Promise<CutluyUsageData> {
+    return this.usage;
+  }
+
+  verifyAndParseWebhook(params: {
+    rawBody: Buffer;
+    signatureHeader: string;
+    eventHeader?: string;
+    webhookSecret?: string;
+    nowUnixSeconds?: number;
+  }): CutluyWebhookEvent {
+    verifyCutluyWebhookSignature({
+      rawBody: params.rawBody,
+      signatureHeader: params.signatureHeader,
+      webhookSecret: params.webhookSecret ?? this.webhookSecret,
+      nowUnixSeconds: params.nowUnixSeconds
+    });
+    return parseCutluyWebhookPayload(params.rawBody, params.eventHeader);
+  }
+
+  buildSignedWebhook(params: {
+    eventId: string;
+    type: CutluyWebhookEventType;
+    payment: { id: string; status: string; amount: string; currency?: string; reference_id?: string };
+    timestamp?: number;
+    secret?: string;
+  }) {
+    const timestamp = params.timestamp ?? Math.floor(Date.now() / 1000);
+    const payload = JSON.stringify({
+      id: params.eventId,
+      type: params.type,
+      created: new Date(timestamp * 1000).toISOString(),
+      data: {
+        payment: {
+          currency: 'USD',
+          ...params.payment
+        }
+      }
+    });
+    const signed = Buffer.concat([
+      Buffer.from(`${timestamp}.`, 'utf8'),
+      Buffer.from(payload, 'utf8')
+    ]);
+    const v1 = crypto
+      .createHmac('sha256', params.secret ?? this.webhookSecret)
+      .update(signed)
+      .digest('hex');
+    return {
+      payload,
+      signatureHeader: `t=${timestamp},v1=${v1}`,
+      eventHeader: params.type
+    };
   }
 }
 
@@ -244,6 +375,9 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     TELEGRAM_BOT_USERNAME: 'KampotCoffeeTestBot',
     STRIPE_SECRET_KEY: 'sk_test_integration_suite',
     STRIPE_WEBHOOK_SECRET: 'whsec_integration_suite_secret',
+    CUTLUY_API_KEY: 'ck_live_integration_suite',
+    CUTLUY_WEBHOOK_SECRET: 'cutluy_whsec_integration_suite',
+    CUTLUY_BASE_URL: 'https://cutluy.com',
     TELEGRAM_BOT_TOKEN: '123456:integration_test_bot_token',
     TELEGRAM_WEBHOOK_SECRET: 'tg_secret_test_token',
     TELEGRAM_INIT_DATA_MAX_AGE_SECONDS: '900',
@@ -258,6 +392,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
   let app: FastifyInstance;
   let emailSender: SpyEmailSender;
   let stripeGateway: TestStripeGateway;
+  let cutluyGateway: TestCutluyGateway;
   let telegramNotifier: SpyTelegramNotifier;
   let telegramBotClient: SpyTelegramBotClient;
 
@@ -273,6 +408,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       TRUNCATE TABLE
         account_link_tokens,
         order_status_events,
+        cutluy_webhook_events,
         stripe_webhook_events,
         payments,
         order_item_options,
@@ -303,6 +439,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
 
     emailSender = new SpyEmailSender();
     stripeGateway = new TestStripeGateway(env.STRIPE_SECRET_KEY);
+    cutluyGateway = new TestCutluyGateway(env.CUTLUY_WEBHOOK_SECRET!);
     telegramNotifier = new SpyTelegramNotifier();
     telegramBotClient = new SpyTelegramBotClient();
     app = await buildApp({
@@ -310,6 +447,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       db,
       emailSender,
       stripeGateway,
+      cutluyGateway,
       telegramNotifier,
       telegramBotClient,
       enableRateLimit: false,
@@ -1904,5 +2042,265 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     expect(cartPayload.cart.items[0]?.unitTotalCents).toBe(720);
     expect(cartPayload.cart.items[0]?.lineTotalCents).toBe(1440);
     expect(cartPayload.cart.subtotalCents).toBe(1440);
+  });
+
+  it('supports CutLuy KHQR real payments, raw-body HMAC webhook verification, idempotency, scanned vs completed lifecycle, quota usage, and Stripe Sandbox fallback', async () => {
+    // 1. Payment providers & staff quota endpoint
+    const providersRes = await app.inject({ method: 'GET', url: '/api/payments/providers' });
+    expect(providersRes.statusCode).toBe(200);
+    expect(providersRes.json() as PaymentProvidersConfigDto).toEqual({
+      stripeSandbox: true,
+      cutluy: true
+    });
+
+    const { cookie: staffCookie } = await signInWithBetterAuth(
+      app,
+      env.SEED_STAFF_EMAIL,
+      env.SEED_STAFF_PASSWORD
+    );
+    const usageRes = await app.inject({
+      method: 'GET',
+      url: '/api/staff/payments/cutluy-usage',
+      headers: { cookie: staffCookie }
+    });
+    expect(usageRes.statusCode).toBe(200);
+    expect(usageRes.json() as CutluyUsageDto).toMatchObject({
+      configured: true,
+      plan: 'free',
+      limit: 50,
+      used: 12,
+      remaining: 38
+    });
+
+    // 2. Customer registers, adds drink to cart, creates order
+    const reg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-up/email',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: {
+        email: 'khqr@example.com',
+        password: 'Password123!',
+        name: 'Sokha KHQR'
+      }
+    });
+    const custCookie = extractCookieHeader(reg.headers['set-cookie']);
+
+    const espresso = (
+      await app.inject({ method: 'GET', url: '/api/menu/espresso' })
+    ).json().product as ProductDetailDto;
+    const espSweet0 = espresso.optionGroups
+      .find((g) => g.code === 'sweetness')!
+      .values.find((v) => v.code === '0')!.id;
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/cart/items',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+      payload: { productId: espresso.id, quantity: 1, optionValueIds: [espSweet0] }
+    });
+
+    const orderRes = await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+      payload: { pickupName: 'Sokha', contactPhone: '+855 12 900 111' }
+    });
+    expect(orderRes.statusCode).toBe(201);
+    const order = orderRes.json().order as OrderDto;
+
+    // 3. Create CutLuy payment & verify reuse without polling GET /v1/payments/:id
+    const cutluyRes1 = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${order.id}/cutluy-payment`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie }
+    });
+    expect(cutluyRes1.statusCode).toBe(200);
+    const cutluyPay = cutluyRes1.json() as CutluyPaymentResponseDto;
+    expect(cutluyPay.cutluyPaymentId).toBe('cutluy_pay_1');
+    expect(cutluyPay.qrString).toContain('000201');
+    expect(cutluyPay.checkoutUrl).toContain('https://cutluy.com/pay/');
+    expect(cutluyGateway.createCalls).toBe(1);
+
+    const cutluyResReuse = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${order.id}/cutluy-payment`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie }
+    });
+    expect(cutluyResReuse.statusCode).toBe(200);
+    expect(cutluyResReuse.json().cutluyPaymentId).toBe('cutluy_pay_1');
+    expect(cutluyGateway.createCalls).toBe(1);
+    expect(cutluyGateway.retrieveCalls).toBe(0);
+
+    // 4. Reject stale webhook (> 5 minutes) and modified JSON whitespace
+    const staleEvt = cutluyGateway.buildSignedWebhook({
+      eventId: 'evt_stale',
+      type: 'payment.completed',
+      payment: {
+        id: cutluyPay.cutluyPaymentId,
+        status: 'paid',
+        amount: (order.totalCents / 100).toFixed(2)
+      },
+      timestamp: Math.floor(Date.now() / 1000) - 360
+    });
+    const staleRes = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/cutluy',
+      headers: {
+        'content-type': 'application/json',
+        'x-cutluy-event': staleEvt.eventHeader,
+        'x-cutluy-signature': staleEvt.signatureHeader
+      },
+      payload: staleEvt.payload
+    });
+    expect(staleRes.statusCode).toBe(400);
+
+    const freshSigned = cutluyGateway.buildSignedWebhook({
+      eventId: 'evt_scanned_1',
+      type: 'payment.scanned',
+      payment: {
+        id: cutluyPay.cutluyPaymentId,
+        status: 'scanned',
+        amount: (order.totalCents / 100).toFixed(2)
+      }
+    });
+    const mutatedWhitespacePayload = JSON.stringify(JSON.parse(freshSigned.payload), null, 2);
+    const badWhitespaceRes = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/cutluy',
+      headers: {
+        'content-type': 'application/json',
+        'x-cutluy-event': freshSigned.eventHeader,
+        'x-cutluy-signature': freshSigned.signatureHeader
+      },
+      payload: mutatedWhitespacePayload
+    });
+    expect(badWhitespaceRes.statusCode).toBe(400);
+
+    // 5. Valid payment.scanned updates payment to 'scanned' but NEVER fulfils the order
+    const scannedRes = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/cutluy',
+      headers: {
+        'content-type': 'application/json',
+        'x-cutluy-event': freshSigned.eventHeader,
+        'x-cutluy-signature': freshSigned.signatureHeader
+      },
+      payload: freshSigned.payload
+    });
+    expect(scannedRes.statusCode).toBe(200);
+    expect(scannedRes.json()).toEqual({ received: true });
+
+    const afterScanOrder = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/orders/${order.id}`,
+        headers: { host: 'localhost:5173', cookie: custCookie }
+      })
+    ).json().order as OrderDto;
+    expect(afterScanOrder.status).toBe('pending_payment');
+    expect(afterScanOrder.latestPayment?.status).toBe('scanned');
+    expect(afterScanOrder.latestPayment?.provider).toBe('cutluy');
+
+    // 6. Valid payment.completed fulfils order, clears cart, and is idempotent on duplicate delivery
+    const completedEvt = cutluyGateway.buildSignedWebhook({
+      eventId: 'evt_completed_1',
+      type: 'payment.completed',
+      payment: {
+        id: cutluyPay.cutluyPaymentId,
+        status: 'paid',
+        amount: (order.totalCents / 100).toFixed(2)
+      }
+    });
+    const completedRes = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/cutluy',
+      headers: {
+        'content-type': 'application/json',
+        'x-cutluy-event': completedEvt.eventHeader,
+        'x-cutluy-signature': completedEvt.signatureHeader
+      },
+      payload: completedEvt.payload
+    });
+    expect(completedRes.statusCode).toBe(200);
+    expect(completedRes.json()).toEqual({ received: true });
+
+    const dupCompletedRes = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/cutluy',
+      headers: {
+        'content-type': 'application/json',
+        'x-cutluy-event': completedEvt.eventHeader,
+        'x-cutluy-signature': completedEvt.signatureHeader
+      },
+      payload: completedEvt.payload
+    });
+    expect(dupCompletedRes.statusCode).toBe(200);
+    expect(dupCompletedRes.json()).toEqual({ received: true, duplicate: true });
+
+    const paidOrder = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/orders/${order.id}`,
+        headers: { host: 'localhost:5173', cookie: custCookie }
+      })
+    ).json().order as OrderDto;
+    expect(paidOrder.status).toBe('paid');
+    expect(paidOrder.latestPayment?.status).toBe('succeeded');
+    expect(paidOrder.statusEvents?.some((ev) => ev.actorType === 'cutluy_webhook')).toBe(true);
+
+    const cartAfterCutluy = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/cart',
+        headers: { host: 'localhost:5173', cookie: custCookie }
+      })
+    ).json().cart as CartDto;
+    expect(cartAfterCutluy.items).toHaveLength(0);
+
+    // Wait briefly for setImmediate asynchronous receipt email dispatch
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(
+      emailSender.orderStatusEmails.filter(
+        (e) => e.to === 'khqr@example.com' && e.orderNumber === order.orderNumber
+      )
+    ).toHaveLength(1);
+
+    // 7. 402 quota_exceeded returns 402 CUTLUY_QUOTA_EXCEEDED and order can fall back to Stripe Sandbox
+    await app.inject({
+      method: 'POST',
+      url: '/api/cart/items',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+      payload: { productId: espresso.id, quantity: 1, optionValueIds: [espSweet0] }
+    });
+    const order2 = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/orders',
+        headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+        payload: { pickupName: 'Sokha', contactPhone: '+855 12 900 111' }
+      })
+    ).json().order as OrderDto;
+
+    cutluyGateway.nextCreateError = new AppError(
+      402,
+      'CUTLUY_QUOTA_EXCEEDED',
+      'Free tier limit reached',
+      { fallbackProvider: 'stripe' }
+    );
+    const quotaFailRes = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${order2.id}/cutluy-payment`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie }
+    });
+    expect(quotaFailRes.statusCode).toBe(402);
+    expect(quotaFailRes.json().error.code).toBe('CUTLUY_QUOTA_EXCEEDED');
+
+    const fallbackStripeRes = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${order2.id}/payment-intent`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie }
+    });
+    expect(fallbackStripeRes.statusCode).toBe(200);
+    expect((fallbackStripeRes.json() as PaymentIntentResponseDto).sandbox).toBe(true);
   });
 });

@@ -29,6 +29,13 @@
       "when": 1795250000000,
       "tag": "0003_telegram_login_and_order_phone",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795300000000,
+      "tag": "0004_cutluy_qr_payments",
+      "breakpoints": true
     }
   ]
 }

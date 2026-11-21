@@ -154,7 +154,9 @@ export function ReceiptPrinter({
                       ? 'Pending'
                       : order.status === 'canceled'
                         ? 'Canceled'
-                        : 'Stripe Sandbox · Paid'}
+                        : order.latestPayment?.provider === 'cutluy'
+                          ? 'CutLuy KHQR · Paid'
+                          : 'Stripe Sandbox · Paid'}
                   </span>
                 </div>
               </div>

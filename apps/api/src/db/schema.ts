@@ -510,7 +510,11 @@ export const payments = pgTable(
     orderId: uuid('order_id')
       .notNull()
       .references(() => orders.id, { onDelete: 'restrict' }),
-    stripePaymentIntentId: text('stripe_payment_intent_id').notNull(),
+    provider: text('provider').notNull().default('stripe'),
+    stripePaymentIntentId: text('stripe_payment_intent_id'),
+    cutluyPaymentId: text('cutluy_payment_id'),
+    checkoutUrl: text('checkout_url'),
+    qrString: text('qr_string'),
     idempotencyKey: text('idempotency_key').notNull(),
     amountCents: integer('amount_cents').notNull(),
     currency: char('currency', { length: 3 }).notNull().default('USD'),
@@ -522,12 +526,14 @@ export const payments = pgTable(
   },
   (t) => [
     uniqueIndex('payments_stripe_pi_uq').on(t.stripePaymentIntentId),
+    uniqueIndex('payments_cutluy_id_uq').on(t.cutluyPaymentId),
     uniqueIndex('payments_idempotency_key_uq').on(t.idempotencyKey),
     index('payments_order_created_idx').on(t.orderId, t.createdAt),
     check('payments_amount_pos_check', sql`${t.amountCents} > 0`),
+    check('payments_provider_check', sql`${t.provider} IN ('stripe', 'cutluy')`),
     check(
       'payments_status_check',
-      sql`${t.status} IN ('created', 'requires_action', 'processing', 'succeeded', 'failed', 'canceled')`
+      sql`${t.status} IN ('created', 'requires_action', 'processing', 'scanned', 'succeeded', 'failed', 'expired', 'canceled')`
     )
   ]
 ).enableRLS();
@@ -537,6 +543,20 @@ export const stripeWebhookEvents = pgTable('stripe_webhook_events', {
   eventType: text('event_type').notNull(),
   processedAt: timestamp('processed_at', { withTimezone: true }).notNull().defaultNow()
 }).enableRLS();
+
+export const cutluyWebhookEvents = pgTable(
+  'cutluy_webhook_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    cutluyPaymentId: text('cutluy_payment_id').notNull(),
+    eventType: text('event_type').notNull(),
+    eventId: text('event_id'),
+    processedAt: timestamp('processed_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('cutluy_webhook_events_payment_event_uq').on(t.cutluyPaymentId, t.eventType)
+  ]
+).enableRLS();
 
 export const orderStatusEvents = pgTable(
   'order_status_events',
@@ -556,7 +576,7 @@ export const orderStatusEvents = pgTable(
     index('order_status_events_order_created_idx').on(t.orderId, t.createdAt),
     check(
       'order_status_events_actor_type_check',
-      sql`${t.actorType} IN ('customer', 'staff', 'stripe_webhook', 'system')`
+      sql`${t.actorType} IN ('customer', 'staff', 'stripe_webhook', 'cutluy_webhook', 'system')`
     )
   ]
 ).enableRLS();

@@ -13,6 +13,7 @@ import { registerAuthRoutes } from './modules/auth/routes.js';
 import { registerCartRoutes } from './modules/cart/routes.js';
 import { registerCatalogRoutes } from './modules/catalog/routes.js';
 import { registerOrderRoutes } from './modules/orders/routes.js';
+import { RealCutluyGateway, type CutluyGateway } from './modules/payments/cutluyGateway.js';
 import { RealStripeGateway, type StripeGateway } from './modules/payments/gateway.js';
 import { registerPaymentRoutes } from './modules/payments/routes.js';
 import { OrderRealtimeHub } from './modules/realtime/hub.js';
@@ -28,6 +29,7 @@ export interface BuildAppOptions {
   db: AppDb;
   emailSender?: EmailSender;
   stripeGateway?: StripeGateway;
+  cutluyGateway?: CutluyGateway;
   telegramNotifier?: TelegramNotifier;
   telegramBotClient?: TelegramBotClient;
   enableRateLimit?: boolean;
@@ -121,6 +123,13 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   const stripeGateway = options.stripeGateway ?? new RealStripeGateway(env.STRIPE_SECRET_KEY);
+  const cutluyGateway =
+    options.cutluyGateway ??
+    new RealCutluyGateway({
+      apiKey: env.CUTLUY_API_KEY,
+      webhookSecret: env.CUTLUY_WEBHOOK_SECRET,
+      baseUrl: env.CUTLUY_BASE_URL
+    });
   const telegramAppBaseUrl =
     env.FRONTEND_ORIGINS.find((origin) => origin.startsWith('https://')) ?? env.FRONTEND_ORIGINS[0];
   const telegramNotifier =
@@ -170,7 +179,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     telegramNotifier,
     realtimeHub,
     emailSender,
-    telegramAppBaseUrl
+    telegramAppBaseUrl,
+    cutluyGateway
   );
   registerStaffRoutes(
     fastify,

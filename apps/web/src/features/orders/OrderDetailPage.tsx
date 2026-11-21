@@ -430,14 +430,17 @@ export function OrderDetailPage() {
   );
   const placedDateLabel = formatOrderDate(order.paidAt ?? order.createdAt);
 
+  const paymentProviderLabel =
+    order.latestPayment?.provider === 'cutluy' ? 'CutLuy KHQR' : 'Stripe Sandbox';
+
   const paymentStripLabel =
     order.status === 'pending_payment'
-      ? 'Payment pending · Stripe Sandbox'
+      ? `Payment pending · ${paymentProviderLabel}`
       : order.status === 'canceled'
         ? order.paidAt || order.latestPayment?.status === 'succeeded'
-          ? 'Paid with Stripe Sandbox · Canceled'
+          ? `Paid with ${paymentProviderLabel} · Canceled`
           : 'Unpaid · Order canceled'
-        : 'Paid with Stripe Sandbox';
+        : `Paid with ${paymentProviderLabel}`;
 
   const baseTranslatePx = sheetCollapsed ? collapseTravelPx : 0;
   const currentTranslatePx = Math.max(-28, baseTranslatePx + dragOffsetPx);
@@ -525,7 +528,7 @@ export function OrderDetailPage() {
             className="mt-2 text-center text-[0.75rem]"
             style={{ color: 'var(--text-secondary)' }}
           >
-            Stripe sandbox checkout · No real charge
+            CutLuy KHQR (Real USD) or Stripe Sandbox available at checkout
           </p>
         </section>
       ) : null}

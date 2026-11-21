@@ -3,6 +3,7 @@ import type {
   OptionSelectionType,
   OrderActorType,
   OrderStatus,
+  PaymentProvider,
   PaymentStatus,
   Platform,
   StaffRole,
@@ -156,7 +157,11 @@ export interface OrderItemDto {
 
 export interface PaymentSummaryDto {
   id: string;
-  stripePaymentIntentId: string;
+  provider: PaymentProvider;
+  stripePaymentIntentId: string | null;
+  cutluyPaymentId: string | null;
+  checkoutUrl: string | null;
+  qrString: string | null;
   amountCents: number;
   currency: string;
   status: PaymentStatus;
@@ -210,6 +215,31 @@ export interface PaymentIntentResponseDto {
   amountCents: number;
   currency: string;
   sandbox: true;
+}
+
+export interface CutluyPaymentResponseDto {
+  paymentId: string;
+  cutluyPaymentId: string;
+  status: PaymentStatus;
+  amountCents: number;
+  currency: string;
+  checkoutUrl: string;
+  qrString: string;
+}
+
+export interface CutluyUsageDto {
+  configured: boolean;
+  plan: string | null;
+  limit: number | null;
+  used: number | null;
+  remaining: number | null;
+  periodStart: string | null;
+  periodEnd: string | null;
+}
+
+export interface PaymentProvidersConfigDto {
+  stripeSandbox: boolean;
+  cutluy: boolean;
 }
 
 export interface CustomerDto {

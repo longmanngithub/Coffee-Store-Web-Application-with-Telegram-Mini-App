@@ -121,7 +121,11 @@ export async function loadOrdersDtos(
     if (!latestPaymentByOrderId.has(p.orderId)) {
       latestPaymentByOrderId.set(p.orderId, {
         id: p.id,
-        stripePaymentIntentId: p.stripePaymentIntentId,
+        provider: (p.provider ?? 'stripe') as PaymentSummaryDto['provider'],
+        stripePaymentIntentId: p.stripePaymentIntentId ?? null,
+        cutluyPaymentId: p.cutluyPaymentId ?? null,
+        checkoutUrl: p.checkoutUrl ?? null,
+        qrString: p.qrString ?? null,
         amountCents: p.amountCents,
         currency: p.currency.trim(),
         status: p.status as PaymentSummaryDto['status'],

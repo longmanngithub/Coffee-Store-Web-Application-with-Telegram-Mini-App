@@ -5,6 +5,7 @@ import {
   ClipboardList,
   DollarSign,
   Globe,
+  QrCode,
   Send,
   TrendingUp
 } from 'lucide-react';
@@ -49,6 +50,12 @@ export function StaffDashboardPage() {
     queryKey: ['menu'],
     queryFn: () => api.menu.list(),
     staleTime: 60_000
+  });
+
+  const cutluyUsageQuery = useQuery({
+    queryKey: ['cutluy-usage'],
+    queryFn: () => api.payments.cutluyUsage(),
+    staleTime: 30_000
   });
 
   const orders = ordersQuery.data ?? [];
@@ -219,6 +226,53 @@ export function StaffDashboardPage() {
           icon={TrendingUp}
         />
       </div>
+
+      {/* CutLuy KHQR Quota Strip */}
+      {cutluyUsageQuery.data?.configured ? (
+        <section className="animate-section-reveal surface-card flex flex-wrap items-center justify-between gap-4 rounded-3xl px-5 py-4">
+          <div className="flex items-center gap-3">
+            <div
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl"
+              style={{
+                backgroundColor: 'var(--accent-tint)',
+                color: 'var(--accent-primary)'
+              }}
+            >
+              <QrCode className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 text-[0.9375rem] font-bold">
+                <span>CutLuy KHQR Quota</span>
+                <span
+                  className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold uppercase"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--text-secondary)'
+                  }}
+                >
+                  {cutluyUsageQuery.data.plan ?? 'free'}
+                </span>
+              </div>
+              <p className="tabular-nums text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                {cutluyUsageQuery.data.used ?? 0} of {cutluyUsageQuery.data.limit ?? 50} transactions used ·{' '}
+                <strong style={{ color: 'var(--text-primary)' }}>
+                  {cutluyUsageQuery.data.remaining ?? 0} remaining
+                </strong>{' '}
+                this 30-day cycle
+              </p>
+            </div>
+          </div>
+          {staff?.role === 'admin' ? (
+            <Link
+              to="/staff/settings"
+              className="text-[0.8125rem] font-semibold hover:underline"
+              style={{ color: 'var(--accent-primary)' }}
+            >
+              Payment Settings
+            </Link>
+          ) : null}
+        </section>
+      ) : null}
 
       {/* Charts Row: 7-Day Trend Chart + Order Status Donut */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">

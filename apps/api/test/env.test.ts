@@ -86,5 +86,18 @@ describe('parseEnv sandbox guard', () => {
     expect(prod.SMTP_PORT).toBe(465);
     expect(prod.SMTP_USER).toBe('kampot@gmail.com');
     expect(prod.SMTP_PASS).toBe('abcdefghijklmnop');
+    expect(prod.CUTLUY_BASE_URL).toBe('https://cutluy.com');
+  });
+
+  it('parses optional CutLuy API key, webhook secret, and custom base URL while keeping Stripe Sandbox guard intact', () => {
+    const parsed = parseEnv({
+      ...baseEnv,
+      CUTLUY_API_KEY: 'ck_live_test_key',
+      CUTLUY_WEBHOOK_SECRET: 'cutluy_whsec_test',
+      CUTLUY_BASE_URL: 'https://cutluy.com'
+    });
+    expect(parsed.CUTLUY_API_KEY).toBe('ck_live_test_key');
+    expect(parsed.CUTLUY_WEBHOOK_SECRET).toBe('cutluy_whsec_test');
+    expect(parsed.CUTLUY_BASE_URL).toBe('https://cutluy.com');
   });
 });

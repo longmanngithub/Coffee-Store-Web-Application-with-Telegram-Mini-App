@@ -1,12 +1,19 @@
 import { and, desc, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type Stripe from 'stripe';
-import type { PaymentIntentResponseDto, PaymentStatus } from '@coffee/shared';
+import type {
+  CutluyPaymentResponseDto,
+  CutluyUsageDto,
+  PaymentIntentResponseDto,
+  PaymentProvidersConfigDto,
+  PaymentStatus
+} from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
 import {
   cartItems,
   carts,
+  cutluyWebhookEvents,
   orders,
   orderStatusEvents,
   payments,
@@ -14,12 +21,13 @@ import {
 } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import type { EmailSender } from '../../lib/email.js';
-import { badRequest, conflict, notFound } from '../../lib/errors.js';
+import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
 import { parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
-import type { OrderRealtimeHub } from '../realtime/hub.js';
+import type { OrderRealtimeEvent, OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
+import { RealCutluyGateway, type CutluyGateway } from './cutluyGateway.js';
 import type { StripeGateway } from './gateway.js';
 
 function mapStripeIntentStatus(stripeStatus: string): PaymentStatus {
@@ -37,6 +45,22 @@ function mapStripeIntentStatus(stripeStatus: string): PaymentStatus {
   }
 }
 
+function mapCutluyPaymentStatus(cutluyStatus: string): PaymentStatus {
+  switch (cutluyStatus) {
+    case 'scanned':
+      return 'scanned';
+    case 'paid':
+      return 'succeeded';
+    case 'expired':
+      return 'expired';
+    case 'failed':
+      return 'failed';
+    case 'pending':
+    default:
+      return 'created';
+  }
+}
+
 const REUSABLE_PI_STATUSES = new Set([
   'requires_payment_method',
   'requires_confirmation',
@@ -49,6 +73,8 @@ const ACTIVE_LOCAL_PAYMENT_STATUSES = new Set<PaymentStatus>([
   'processing'
 ]);
 
+const REUSABLE_CUTLUY_STATUSES = new Set<PaymentStatus>(['created', 'scanned']);
+
 export function registerPaymentRoutes(
   fastify: FastifyInstance,
   db: AppDb,
@@ -58,9 +84,50 @@ export function registerPaymentRoutes(
   telegramNotifier: TelegramNotifier,
   realtimeHub?: OrderRealtimeHub,
   emailSender?: EmailSender,
-  appBaseUrl?: string
+  appBaseUrl?: string,
+  cutluyGatewayArg?: CutluyGateway
 ): void {
-  const { authenticateCustomer } = createAuthMiddleware(db, env, betterAuth);
+  const { authenticateCustomer, authenticateStaff } = createAuthMiddleware(db, env, betterAuth);
+  const cutluyGateway =
+    cutluyGatewayArg ??
+    new RealCutluyGateway({
+      apiKey: env.CUTLUY_API_KEY,
+      webhookSecret: env.CUTLUY_WEBHOOK_SECRET,
+      baseUrl: env.CUTLUY_BASE_URL
+    });
+
+  fastify.get('/api/payments/providers', async (): Promise<PaymentProvidersConfigDto> => {
+    return {
+      stripeSandbox: true,
+      cutluy: cutluyGateway.isConfigured()
+    };
+  });
+
+  fastify.get('/api/staff/payments/cutluy-usage', async (request): Promise<CutluyUsageDto> => {
+    await authenticateStaff(request);
+    if (!cutluyGateway.isConfigured()) {
+      return {
+        configured: false,
+        plan: null,
+        limit: null,
+        used: null,
+        remaining: null,
+        periodStart: null,
+        periodEnd: null
+      };
+    }
+
+    const usage = await cutluyGateway.getUsage();
+    return {
+      configured: true,
+      plan: usage.plan,
+      limit: usage.limit,
+      used: usage.used,
+      remaining: usage.remaining,
+      periodStart: usage.periodStart,
+      periodEnd: usage.periodEnd
+    };
+  });
 
   fastify.post<{ Params: { orderId: string } }>(
     '/api/orders/:orderId/payment-intent',
@@ -98,13 +165,25 @@ export function registerPaymentRoutes(
         .where(eq(payments.orderId, order.id))
         .orderBy(desc(payments.createdAt));
 
-      const latest = existingPayments[0];
+      if (existingPayments.some((p) => p.status === 'succeeded')) {
+        throw conflict(
+          'PAYMENT_ALREADY_SUCCEEDED',
+          'Payment already succeeded and is awaiting webhook confirmation.'
+        );
+      }
+
+      const latestStripe = existingPayments.find(
+        (p) => p.provider === 'stripe' && p.stripePaymentIntentId !== null
+      );
       if (
-        latest &&
-        ACTIVE_LOCAL_PAYMENT_STATUSES.has(latest.status as PaymentStatus) &&
-        latest.amountCents === order.totalCents
+        latestStripe &&
+        latestStripe.stripePaymentIntentId &&
+        ACTIVE_LOCAL_PAYMENT_STATUSES.has(latestStripe.status as PaymentStatus) &&
+        latestStripe.amountCents === order.totalCents
       ) {
-        const remotePi = await stripeGateway.retrievePaymentIntent(latest.stripePaymentIntentId);
+        const remotePi = await stripeGateway.retrievePaymentIntent(
+          latestStripe.stripePaymentIntentId
+        );
         if (remotePi.status === 'succeeded') {
           throw conflict(
             'PAYMENT_ALREADY_SUCCEEDED',
@@ -113,14 +192,14 @@ export function registerPaymentRoutes(
         }
         if (REUSABLE_PI_STATUSES.has(remotePi.status) && remotePi.clientSecret) {
           const mappedStatus = mapStripeIntentStatus(remotePi.status);
-          if (mappedStatus !== latest.status) {
+          if (mappedStatus !== latestStripe.status) {
             await db
               .update(payments)
               .set({ status: mappedStatus, updatedAt: new Date() })
-              .where(eq(payments.id, latest.id));
+              .where(eq(payments.id, latestStripe.id));
           }
           return {
-            paymentId: latest.id,
+            paymentId: latestStripe.id,
             paymentIntentId: remotePi.id,
             clientSecret: remotePi.clientSecret,
             amountCents: order.totalCents,
@@ -150,6 +229,7 @@ export function registerPaymentRoutes(
         .insert(payments)
         .values({
           orderId: order.id,
+          provider: 'stripe',
           stripePaymentIntentId: pi.id,
           idempotencyKey,
           amountCents: order.totalCents,
@@ -169,6 +249,124 @@ export function registerPaymentRoutes(
         amountCents: order.totalCents,
         currency: order.currency.trim(),
         sandbox: true
+      };
+    }
+  );
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/orders/:orderId/cutluy-payment',
+    async (request): Promise<CutluyPaymentResponseDto> => {
+      const auth = await authenticateCustomer(request);
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+
+      const [order] = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.id, orderId))
+        .limit(1);
+
+      if (!order || order.customerId !== auth.customerId) {
+        throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+      }
+
+      if (order.status !== 'pending_payment') {
+        throw conflict(
+          'ORDER_NOT_PAYABLE',
+          `Order ${order.orderNumber} is currently ${order.status} and cannot accept payment.`
+        );
+      }
+
+      if (order.totalCents < 1) {
+        throw badRequest(
+          'AMOUNT_BELOW_CUTLUY_MINIMUM',
+          'Order total must be at least $0.01 USD for CutLuy KHQR payment.'
+        );
+      }
+
+      if (!cutluyGateway.isConfigured()) {
+        throw new AppError(
+          503,
+          'CUTLUY_NOT_CONFIGURED',
+          'CutLuy KHQR payment is not configured on this server. Please use Stripe Sandbox.',
+          { fallbackProvider: 'stripe' }
+        );
+      }
+
+      const existingPayments = await db
+        .select()
+        .from(payments)
+        .where(eq(payments.orderId, order.id))
+        .orderBy(desc(payments.createdAt));
+
+      if (existingPayments.some((p) => p.status === 'succeeded')) {
+        throw conflict(
+          'PAYMENT_ALREADY_SUCCEEDED',
+          'Payment already succeeded and is awaiting webhook confirmation.'
+        );
+      }
+
+      // Reuse active local CutLuy QR payment instead of polling GET /v1/payments/:id.
+      const latestCutluy = existingPayments.find((p) => p.provider === 'cutluy');
+      if (
+        latestCutluy &&
+        REUSABLE_CUTLUY_STATUSES.has(latestCutluy.status as PaymentStatus) &&
+        latestCutluy.amountCents === order.totalCents &&
+        latestCutluy.cutluyPaymentId &&
+        latestCutluy.qrString &&
+        latestCutluy.checkoutUrl
+      ) {
+        return {
+          paymentId: latestCutluy.id,
+          cutluyPaymentId: latestCutluy.cutluyPaymentId,
+          status: latestCutluy.status as PaymentStatus,
+          amountCents: latestCutluy.amountCents,
+          currency: latestCutluy.currency.trim(),
+          checkoutUrl: latestCutluy.checkoutUrl,
+          qrString: latestCutluy.qrString
+        };
+      }
+
+      const attemptNum = existingPayments.length + 1;
+      const idempotencyKey = `order:${order.id}:cutluy:attempt:${attemptNum}`;
+
+      const created = await cutluyGateway.createPayment({
+        amountCents: order.totalCents,
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        customerId: order.customerId,
+        idempotencyKey
+      });
+
+      const mappedStatus = mapCutluyPaymentStatus(created.status);
+
+      const [insertedPayment] = await db
+        .insert(payments)
+        .values({
+          orderId: order.id,
+          provider: 'cutluy',
+          stripePaymentIntentId: null,
+          cutluyPaymentId: created.id,
+          checkoutUrl: created.checkoutUrl,
+          qrString: created.qrString,
+          idempotencyKey,
+          amountCents: order.totalCents,
+          currency: created.currency || 'USD',
+          status: mappedStatus
+        })
+        .returning({ id: payments.id });
+
+      if (!insertedPayment) {
+        throw new Error('Failed to persist CutLuy payment attempt.');
+      }
+
+      return {
+        paymentId: insertedPayment.id,
+        cutluyPaymentId: created.id,
+        status: mappedStatus,
+        amountCents: order.totalCents,
+        currency: created.currency || 'USD',
+        checkoutUrl: created.checkoutUrl,
+        qrString: created.qrString
       };
     }
   );
@@ -203,7 +401,12 @@ export function registerPaymentRoutes(
         .orderBy(desc(payments.createdAt))
         .limit(1);
 
-      if (latestPayment && ACTIVE_LOCAL_PAYMENT_STATUSES.has(latestPayment.status as PaymentStatus)) {
+      if (
+        latestPayment &&
+        latestPayment.provider === 'stripe' &&
+        latestPayment.stripePaymentIntentId &&
+        ACTIVE_LOCAL_PAYMENT_STATUSES.has(latestPayment.status as PaymentStatus)
+      ) {
         try {
           await stripeGateway.cancelPaymentIntent(latestPayment.stripePaymentIntentId);
         } catch (err) {
@@ -259,7 +462,7 @@ export function registerPaymentRoutes(
     }
   );
 
-  // Encapsulated plugin so ONLY /api/webhooks/stripe receives unmodified raw Buffer body.
+  // Encapsulated plugin so ONLY /api/webhooks/* receives unmodified raw Buffer body.
   fastify.register(async (webhookApp) => {
     webhookApp.addContentTypeParser(
       'application/json',
@@ -434,6 +637,275 @@ export function registerPaymentRoutes(
           appBaseUrl,
           orderId: paidNotice.orderId,
           status: 'paid'
+        });
+      }
+
+      if (outcome === 'duplicate') {
+        return { received: true, duplicate: true };
+      }
+      return { received: true };
+    });
+
+    webhookApp.post('/api/webhooks/cutluy', async (request, reply) => {
+      const signature = request.headers['x-cutluy-signature'];
+      if (typeof signature !== 'string' || signature.trim().length === 0) {
+        return reply.status(400).send({
+          error: {
+            code: 'MISSING_CUTLUY_SIGNATURE',
+            message: 'Missing X-CutLuy-Signature header.',
+            requestId: request.id
+          }
+        });
+      }
+
+      if (!Buffer.isBuffer(request.body)) {
+        return reply.status(400).send({
+          error: {
+            code: 'INVALID_WEBHOOK_BODY',
+            message: 'Expected raw JSON payload buffer.',
+            requestId: request.id
+          }
+        });
+      }
+
+      const eventHeader =
+        typeof request.headers['x-cutluy-event'] === 'string'
+          ? request.headers['x-cutluy-event']
+          : undefined;
+
+      let event;
+      try {
+        event = cutluyGateway.verifyAndParseWebhook({
+          rawBody: request.body,
+          signatureHeader: signature,
+          eventHeader,
+          webhookSecret: env.CUTLUY_WEBHOOK_SECRET
+        });
+      } catch (err) {
+        request.log.warn({ err }, 'CutLuy webhook verification failed');
+        if (err instanceof AppError) {
+          return reply.status(err.statusCode).send({
+            error: {
+              code: err.code,
+              message: err.message,
+              requestId: request.id
+            }
+          });
+        }
+        return reply.status(400).send({
+          error: {
+            code: 'INVALID_CUTLUY_WEBHOOK',
+            message: 'Invalid CutLuy webhook signature or payload.',
+            requestId: request.id
+          }
+        });
+      }
+
+      let postCommitPaidNotification: { orderId: string } | null = null;
+      let postCommitRealtimeEvent: OrderRealtimeEvent | null = null;
+
+      const outcome = await db.transaction(async (tx) => {
+        const insertedEvent = await tx
+          .insert(cutluyWebhookEvents)
+          .values({
+            cutluyPaymentId: event.payment.id,
+            eventType: event.type,
+            eventId: event.id
+          })
+          .onConflictDoNothing({
+            target: [cutluyWebhookEvents.cutluyPaymentId, cutluyWebhookEvents.eventType]
+          })
+          .returning({ id: cutluyWebhookEvents.id });
+
+        if (insertedEvent.length === 0) {
+          return 'duplicate' as const;
+        }
+
+        const [paymentRow] = await tx
+          .select()
+          .from(payments)
+          .where(eq(payments.cutluyPaymentId, event.payment.id))
+          .limit(1);
+
+        if (!paymentRow) {
+          return 'ignored' as const;
+        }
+
+        const [orderRow] = await tx
+          .select()
+          .from(orders)
+          .where(eq(orders.id, paymentRow.orderId))
+          .limit(1);
+
+        if (!orderRow) {
+          return 'ignored' as const;
+        }
+
+        const now = new Date();
+
+        if (event.type === 'payment.scanned') {
+          // Never fulfil on payment.scanned: customer opened KHQR in banking app but has not paid yet.
+          if (paymentRow.status === 'created') {
+            await tx
+              .update(payments)
+              .set({
+                status: 'scanned',
+                updatedAt: now
+              })
+              .where(eq(payments.id, paymentRow.id));
+          }
+
+          if (orderRow.status === 'pending_payment') {
+            postCommitRealtimeEvent = {
+              type: 'order.updated',
+              orderId: orderRow.id,
+              orderNumber: orderRow.orderNumber,
+              customerId: orderRow.customerId,
+              status: 'pending_payment',
+              updatedAt: now.toISOString()
+            };
+          }
+        } else if (event.type === 'payment.expired') {
+          if (paymentRow.status !== 'succeeded') {
+            await tx
+              .update(payments)
+              .set({
+                status: 'expired',
+                lastErrorCode: 'payment_expired',
+                lastErrorMessage: 'CutLuy KHQR code expired before payment was completed.',
+                updatedAt: now
+              })
+              .where(eq(payments.id, paymentRow.id));
+
+            if (orderRow.status === 'pending_payment') {
+              postCommitRealtimeEvent = {
+                type: 'order.updated',
+                orderId: orderRow.id,
+                orderNumber: orderRow.orderNumber,
+                customerId: orderRow.customerId,
+                status: 'pending_payment',
+                updatedAt: now.toISOString()
+              };
+            }
+          }
+        } else if (event.type === 'payment.failed') {
+          if (paymentRow.status !== 'succeeded') {
+            await tx
+              .update(payments)
+              .set({
+                status: 'failed',
+                lastErrorCode: 'payment_failed',
+                lastErrorMessage: 'CutLuy KHQR payment failed.',
+                updatedAt: now
+              })
+              .where(eq(payments.id, paymentRow.id));
+
+            if (orderRow.status === 'pending_payment') {
+              postCommitRealtimeEvent = {
+                type: 'order.updated',
+                orderId: orderRow.id,
+                orderNumber: orderRow.orderNumber,
+                customerId: orderRow.customerId,
+                status: 'pending_payment',
+                updatedAt: now.toISOString()
+              };
+            }
+          }
+        } else if (event.type === 'payment.completed') {
+          const parsedAmount = Number(event.payment.amount);
+          const receivedCents = Math.round(parsedAmount * 100);
+          if (
+            !Number.isFinite(parsedAmount) ||
+            receivedCents <= 0 ||
+            receivedCents !== paymentRow.amountCents
+          ) {
+            request.log.error(
+              {
+                expectedCents: paymentRow.amountCents,
+                receivedCents,
+                cutluyPaymentId: event.payment.id
+              },
+              'CutLuy webhook payment amount mismatch'
+            );
+            throw badRequest('AMOUNT_MISMATCH', 'CutLuy payment amount mismatch.');
+          }
+
+          await tx
+            .update(payments)
+            .set({
+              status: 'succeeded',
+              lastErrorCode: null,
+              lastErrorMessage: null,
+              updatedAt: now
+            })
+            .where(eq(payments.id, paymentRow.id));
+
+          const [updatedOrder] = await tx
+            .update(orders)
+            .set({
+              status: 'paid',
+              paidAt: now,
+              updatedAt: now
+            })
+            .where(and(eq(orders.id, paymentRow.orderId), eq(orders.status, 'pending_payment')))
+            .returning();
+
+          if (updatedOrder) {
+            await tx.insert(orderStatusEvents).values({
+              orderId: updatedOrder.id,
+              fromStatus: 'pending_payment',
+              toStatus: 'paid',
+              actorType: 'cutluy_webhook',
+              actorId: event.payment.id,
+              note: 'CutLuy KHQR payment confirmed'
+            });
+
+            const [customerCart] = await tx
+              .select({ id: carts.id })
+              .from(carts)
+              .where(eq(carts.customerId, updatedOrder.customerId))
+              .limit(1);
+
+            if (customerCart) {
+              await tx.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
+            }
+
+            postCommitPaidNotification = { orderId: updatedOrder.id };
+            postCommitRealtimeEvent = {
+              type: 'order.updated',
+              orderId: updatedOrder.id,
+              orderNumber: updatedOrder.orderNumber,
+              customerId: updatedOrder.customerId,
+              status: 'paid',
+              updatedAt: now.toISOString()
+            };
+          }
+        }
+
+        return 'processed' as const;
+      });
+
+      if (postCommitRealtimeEvent) {
+        realtimeHub?.publishOrderEvent(postCommitRealtimeEvent);
+      }
+
+      const paidNotice = postCommitPaidNotification as { orderId: string } | null;
+      if (paidNotice) {
+        // Respond 2xx immediately; dispatch Telegram DM & SMTP receipt asynchronously.
+        setImmediate(() => {
+          void notifyAndPersistOrderReceipt({
+            db,
+            telegramNotifier,
+            emailSender,
+            appBaseUrl,
+            orderId: paidNotice.orderId,
+            status: 'paid'
+          }).catch((err) => {
+            request.log.warn(
+              { err, orderId: paidNotice.orderId },
+              'Async CutLuy receipt notification failed'
+            );
+          });
         });
       }
 
