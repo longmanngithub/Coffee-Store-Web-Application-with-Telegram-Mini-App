@@ -220,7 +220,16 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   registerStoreRoutes(fastify, db, env, betterAuth);
   registerCatalogRoutes(fastify, db, env, betterAuth);
   registerCartRoutes(fastify, db, env, betterAuth);
-  registerOrderRoutes(fastify, db, env, betterAuth, realtimeHub);
+  registerOrderRoutes(
+    fastify,
+    db,
+    env,
+    betterAuth,
+    realtimeHub,
+    telegramNotifier,
+    emailSender,
+    telegramAppBaseUrl
+  );
   registerPaymentRoutes(
     fastify,
     db,

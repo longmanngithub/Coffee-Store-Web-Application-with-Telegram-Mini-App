@@ -16,6 +16,7 @@ import {
   pickupLocations
 } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
+import type { EmailSender } from '../../lib/email.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { validateAndPriceDrinkSelection } from '../../lib/pricing.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
@@ -26,6 +27,8 @@ import {
   loadStoreSettings
 } from '../catalog/queries.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
+import type { TelegramNotifier } from '../telegram/notifier.js';
+import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
 import { loadOrderDtoById, loadOrdersDtos } from './queries.js';
 
 export function registerOrderRoutes(
@@ -33,7 +36,10 @@ export function registerOrderRoutes(
   db: AppDb,
   env: AppEnv,
   betterAuth: BetterAuthInstance,
-  realtimeHub?: OrderRealtimeHub
+  realtimeHub?: OrderRealtimeHub,
+  telegramNotifier?: TelegramNotifier,
+  emailSender?: EmailSender,
+  telegramAppBaseUrl?: string
 ): void {
   const { authenticateCustomer } = createAuthMiddleware(db, env, betterAuth);
 
@@ -337,6 +343,17 @@ export function registerOrderRoutes(
         status: 'completed',
         updatedAt: updatedOrder.updatedAt.toISOString()
       });
+
+      if (telegramNotifier) {
+        await notifyAndPersistOrderReceipt({
+          db,
+          telegramNotifier,
+          emailSender,
+          appBaseUrl: telegramAppBaseUrl,
+          orderId: updatedOrder.id,
+          status: 'completed'
+        });
+      }
 
       return { order: fullOrder };
     }
