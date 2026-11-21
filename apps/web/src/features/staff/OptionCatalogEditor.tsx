@@ -345,7 +345,7 @@ export function OptionCatalogEditor({
   return (
     <div className="space-y-3">
       <div className="space-y-2.5">
-        {optionGroups.map((grp) => {
+        {optionGroups.map((grp, groupIndex) => {
           const locked = mode === 'drink' && isGroupLockedByTemp(grp.code, temperatureMode);
           const cfg =
             mode === 'drink' && groupConfigs
@@ -372,11 +372,12 @@ export function OptionCatalogEditor({
           return (
             <div
               key={grp.id}
-              className="rounded-2xl border transition-colors"
+              className="animate-card-reveal rounded-2xl border transition-all duration-200"
               style={{
                 backgroundColor: enabled ? 'var(--bg-canvas)' : 'var(--bg-subtle)',
                 borderColor: 'var(--border-subtle)',
-                opacity: locked ? 0.65 : 1
+                opacity: locked ? 0.65 : 1,
+                animationDelay: `${Math.min(groupIndex * 35, 175)}ms`
               }}
             >
               {/* Group Card Header */}
@@ -468,7 +469,7 @@ export function OptionCatalogEditor({
                         onClick={() =>
                           isEditingGroup ? setEditingGroupId(null) : startEditingGroup(grp)
                         }
-                        className="flex h-11 w-11 items-center justify-center rounded-xl transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
+                        className="flex h-11 w-11 items-center justify-center rounded-xl transition-all duration-150 active:scale-[0.93] hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
                         style={{ color: 'var(--text-secondary)' }}
                       >
                         <Pencil className="h-4 w-4" aria-hidden="true" />
@@ -476,7 +477,7 @@ export function OptionCatalogEditor({
 
                       {grp.code !== 'temperature' ? (
                         isConfirmingGroupDelete ? (
-                          <div className="flex items-center gap-1">
+                          <div className="animate-pop flex items-center gap-1">
                             <Button
                               type="button"
                               size="sm"
@@ -531,7 +532,7 @@ export function OptionCatalogEditor({
               {/* Inline Group Settings Editor */}
               {isEditingGroup ? (
                 <div
-                  className="space-y-3 border-t p-3.5"
+                  className="animate-disclosure space-y-3 border-t p-3.5"
                   style={{
                     borderColor: 'var(--border-subtle)',
                     backgroundColor: 'var(--bg-surface)'
@@ -620,12 +621,17 @@ export function OptionCatalogEditor({
                 </div>
               ) : null}
 
-              {/* Expanded Group Choices Body */}
-              {isExpanded ? (
-                <div
-                  className="space-y-3 border-t p-3.5"
-                  style={{ borderColor: 'var(--border-subtle)' }}
-                >
+              {/* Expanded Group Choices Body (smooth open/close accordion) */}
+              <div
+                className="accordion-panel"
+                data-open={isExpanded ? 'true' : 'false'}
+                aria-hidden={!isExpanded}
+              >
+                <div className="min-h-0 overflow-hidden">
+                  <div
+                    className="space-y-3 border-t p-3.5"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
                   {mode === 'drink' && grp.selectionType === 'single' && grp.values.length > 0 ? (
                     <div className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
                       Select a choice below to set the default for this drink, or edit/add choices:
@@ -650,7 +656,7 @@ export function OptionCatalogEditor({
                           return (
                             <div
                               key={val.id}
-                              className="space-y-2.5 rounded-xl border p-3"
+                              className="animate-disclosure space-y-2.5 rounded-xl border p-3"
                               style={{
                                 backgroundColor: 'var(--bg-surface)',
                                 borderColor: 'var(--accent-primary)'
@@ -762,17 +768,18 @@ export function OptionCatalogEditor({
                                 }}
                               >
                                 <span
-                                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border"
+                                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-all duration-150"
                                   style={{
                                     backgroundColor: isDef ? 'var(--accent-primary)' : 'transparent',
                                     borderColor: isDef
                                       ? 'var(--accent-primary)'
                                       : 'var(--border-subtle)',
-                                    color: 'var(--on-accent)'
+                                    color: 'var(--on-accent)',
+                                    transform: isDef ? 'scale(1)' : 'scale(0.95)'
                                   }}
                                   aria-hidden="true"
                                 >
-                                  {isDef ? <Check className="h-3 w-3" strokeWidth={3} /> : null}
+                                  {isDef ? <Check className="animate-pop h-3 w-3" strokeWidth={3} /> : null}
                                 </span>
                                 <span className="truncate">{val.label}</span>
                                 <span
@@ -889,7 +896,7 @@ export function OptionCatalogEditor({
                   {/* Inline "+ Add Choice" Composer */}
                   {isAddingChoice ? (
                     <div
-                      className="space-y-3 rounded-xl border p-3"
+                      className="animate-disclosure space-y-3 rounded-xl border p-3"
                       style={{
                         backgroundColor: 'var(--bg-surface)',
                         borderColor: 'var(--accent-primary)'
@@ -994,8 +1001,9 @@ export function OptionCatalogEditor({
                       <span>Add Choice to {grp.name}</span>
                     </Button>
                   )}
+                  </div>
                 </div>
-              ) : null}
+              </div>
             </div>
           );
         })}
@@ -1004,7 +1012,7 @@ export function OptionCatalogEditor({
       {/* "+ New Option Group" Composer */}
       {creatingGroupOpen ? (
         <div
-          className="space-y-3 rounded-2xl border p-4"
+          className="animate-disclosure space-y-3 rounded-2xl border p-4"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--accent-primary)'

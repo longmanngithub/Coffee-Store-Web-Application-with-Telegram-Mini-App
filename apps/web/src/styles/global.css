@@ -379,6 +379,73 @@
   animation: toastSlideUp 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+@keyframes tabPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes disclosureReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-tab-panel {
+  animation: tabPanelEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-disclosure {
+  animation: disclosureReveal 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes dropdownOpen {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-dropdown-open {
+  transform-origin: top center;
+  animation: dropdownOpen 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.accordion-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease,
+    visibility 0s linear 260ms;
+}
+
+.accordion-panel[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms ease 40ms,
+    visibility 0s linear 0s;
+}
+
 .animate-gentle-pulse {
   animation: gentlePulse 2s ease-in-out infinite;
 }

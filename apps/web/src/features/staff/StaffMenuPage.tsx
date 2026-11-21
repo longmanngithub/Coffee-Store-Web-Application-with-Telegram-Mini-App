@@ -8,11 +8,11 @@ import {
   type OptionGroupDto,
   type TemperatureMode
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
-import { SelectField } from '../../design-system/SelectField.js';
 import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError, type StaffMenuResponse } from '../../lib/apiClient.js';
@@ -801,19 +801,25 @@ export function StaffMenuPage() {
           <div
             role="tablist"
             aria-label="Drink editor sections"
-            className="grid grid-cols-2 rounded-2xl p-1"
+            className="relative grid grid-cols-2 rounded-2xl p-1"
             style={{ backgroundColor: 'var(--bg-subtle)' }}
           >
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xl transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                boxShadow: 'var(--shadow-card)',
+                transform: activeSheetTab === 'options' ? 'translateX(100%)' : 'translateX(0%)'
+              }}
+            />
             <button
               type="button"
               role="tab"
               aria-selected={activeSheetTab === 'details'}
               onClick={() => setActiveSheetTab('details')}
-              className="min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-all cursor-pointer sm:min-h-[38px]"
+              className="relative z-10 min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-colors duration-150 active:scale-[0.98] cursor-pointer sm:min-h-[38px]"
               style={{
-                backgroundColor:
-                  activeSheetTab === 'details' ? 'var(--bg-surface)' : 'transparent',
-                boxShadow: activeSheetTab === 'details' ? 'var(--shadow-card)' : 'none',
                 color:
                   activeSheetTab === 'details' ? 'var(--text-primary)' : 'var(--text-secondary)'
               }}
@@ -825,11 +831,8 @@ export function StaffMenuPage() {
               role="tab"
               aria-selected={activeSheetTab === 'options'}
               onClick={() => setActiveSheetTab('options')}
-              className="min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-all cursor-pointer sm:min-h-[38px]"
+              className="relative z-10 min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-colors duration-150 active:scale-[0.98] cursor-pointer sm:min-h-[38px]"
               style={{
-                backgroundColor:
-                  activeSheetTab === 'options' ? 'var(--bg-surface)' : 'transparent',
-                boxShadow: activeSheetTab === 'options' ? 'var(--shadow-card)' : 'none',
                 color:
                   activeSheetTab === 'options' ? 'var(--text-primary)' : 'var(--text-secondary)'
               }}
@@ -840,14 +843,14 @@ export function StaffMenuPage() {
 
           {/* Tab 1: Drink Details & Direct File Upload */}
           {activeSheetTab === 'details' ? (
-            <div className="space-y-5">
+            <div key="tab-details" className="animate-tab-panel space-y-5">
               {/* Direct File Uploader */}
               <ImageUploadField value={imagePath} drinkName={name} onChange={setImagePath} />
 
               {/* Identity & Stock */}
               <section
-                className="space-y-4 rounded-2xl border p-4"
-                style={{ borderColor: 'var(--border-subtle)' }}
+                className="animate-section-reveal space-y-4 rounded-2xl border p-4"
+                style={{ borderColor: 'var(--border-subtle)', animationDelay: '40ms' }}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label htmlFor="drink-name" className="text-[0.875rem] font-semibold">
@@ -921,7 +924,7 @@ export function StaffMenuPage() {
                   </div>
 
                   {slugEditorOpen ? (
-                    <div className="space-y-1 pt-1">
+                    <div className="animate-disclosure space-y-1 pt-1">
                       <label htmlFor="drink-slug" className="block text-[0.75rem] font-semibold">
                         URL Slug
                       </label>
@@ -961,21 +964,19 @@ export function StaffMenuPage() {
                     </button>
                   </div>
 
-                  <SelectField
+                  <AnimatedSelect
                     id="drink-cat"
                     value={categoryId}
-                    onChange={(e) => setCategoryId(e.target.value)}
-                  >
-                    {data?.categories.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </SelectField>
+                    onChange={setCategoryId}
+                    options={(data?.categories ?? []).map((c) => ({
+                      value: c.id,
+                      label: c.name
+                    }))}
+                  />
 
                   {newCategoryOpen ? (
                     <div
-                      className="flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center"
+                      className="animate-disclosure flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center"
                       style={{
                         backgroundColor: 'var(--bg-subtle)',
                         borderColor: 'var(--border-subtle)'
@@ -1092,11 +1093,20 @@ export function StaffMenuPage() {
                 <div className="space-y-2">
                   <div className="text-[0.875rem] font-semibold">Serving Temperature</div>
                   <div
-                    className="grid grid-cols-3 rounded-2xl p-1"
+                    className="relative grid grid-cols-3 rounded-2xl p-1"
                     style={{ backgroundColor: 'var(--bg-subtle)' }}
                     role="group"
                     aria-label="Serving Temperature"
                   >
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-1 left-1 w-[calc((100%-0.5rem)/3)] rounded-xl transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        boxShadow: 'var(--shadow-card)',
+                        transform: `translateX(${Math.max(0, TEMPERATURE_MODES.indexOf(temperatureMode)) * 100}%)`
+                      }}
+                    />
                     {TEMPERATURE_MODES.map((m) => {
                       const active = temperatureMode === m;
                       return (
@@ -1105,10 +1115,8 @@ export function StaffMenuPage() {
                           type="button"
                           aria-pressed={active}
                           onClick={() => handleTemperatureModeChange(m)}
-                          className="min-h-[44px] rounded-xl px-2 text-[0.8125rem] font-semibold transition-all cursor-pointer sm:min-h-[38px]"
+                          className="relative z-10 min-h-[44px] rounded-xl px-2 text-[0.8125rem] font-semibold transition-colors duration-150 active:scale-[0.98] cursor-pointer sm:min-h-[38px]"
                           style={{
-                            backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
-                            boxShadow: active ? 'var(--shadow-card)' : 'none',
                             color: active ? 'var(--text-primary)' : 'var(--text-secondary)'
                           }}
                         >
@@ -1122,7 +1130,7 @@ export function StaffMenuPage() {
             </div>
           ) : (
             /* Tab 2: Modular Option Groups, Choices & Prices */
-            <div className="space-y-5">
+            <div key="tab-options" className="animate-tab-panel space-y-5">
               {/* Quick Recipe Templates */}
               <div className="space-y-2">
                 <div
@@ -1221,13 +1229,17 @@ export function StaffMenuPage() {
                 >
                   Customer Default Cup Preview
                 </div>
-                <div className="truncate text-[0.875rem] font-semibold">
+                <div
+                  key={livePreviewSummary || 'default-preview'}
+                  className="animate-pop truncate text-[0.875rem] font-semibold"
+                >
                   {name.trim() || 'Untitled Drink'}
                   {livePreviewSummary ? ` · ${livePreviewSummary}` : ''}
                 </div>
               </div>
               <div
-                className="tabular-nums text-[1.125rem] font-extrabold"
+                key={previewCents}
+                className="animate-pop tabular-nums text-[1.125rem] font-extrabold"
                 style={{ color: 'var(--price-accent)' }}
               >
                 {formatUsdCents(previewCents)}
@@ -1272,19 +1284,26 @@ export function StaffMenuPage() {
           <div
             role="tablist"
             aria-label="Global option manager sections"
-            className="grid grid-cols-2 rounded-2xl p-1"
+            className="relative grid grid-cols-2 rounded-2xl p-1"
             style={{ backgroundColor: 'var(--bg-subtle)' }}
           >
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xl transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                boxShadow: 'var(--shadow-card)',
+                transform:
+                  optionsModalTab === 'categories' ? 'translateX(100%)' : 'translateX(0%)'
+              }}
+            />
             <button
               type="button"
               role="tab"
               aria-selected={optionsModalTab === 'groups'}
               onClick={() => setOptionsModalTab('groups')}
-              className="min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-all cursor-pointer sm:min-h-[38px]"
+              className="relative z-10 min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-colors duration-150 active:scale-[0.98] cursor-pointer sm:min-h-[38px]"
               style={{
-                backgroundColor:
-                  optionsModalTab === 'groups' ? 'var(--bg-surface)' : 'transparent',
-                boxShadow: optionsModalTab === 'groups' ? 'var(--shadow-card)' : 'none',
                 color:
                   optionsModalTab === 'groups' ? 'var(--text-primary)' : 'var(--text-secondary)'
               }}
@@ -1296,11 +1315,8 @@ export function StaffMenuPage() {
               role="tab"
               aria-selected={optionsModalTab === 'categories'}
               onClick={() => setOptionsModalTab('categories')}
-              className="min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-all cursor-pointer sm:min-h-[38px]"
+              className="relative z-10 min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-colors duration-150 active:scale-[0.98] cursor-pointer sm:min-h-[38px]"
               style={{
-                backgroundColor:
-                  optionsModalTab === 'categories' ? 'var(--bg-surface)' : 'transparent',
-                boxShadow: optionsModalTab === 'categories' ? 'var(--shadow-card)' : 'none',
                 color:
                   optionsModalTab === 'categories'
                     ? 'var(--text-primary)'
@@ -1312,21 +1328,24 @@ export function StaffMenuPage() {
           </div>
 
           {optionsModalTab === 'groups' && data ? (
-            <OptionCatalogEditor mode="global" optionGroups={data.optionGroups} />
+            <div key="modal-groups" className="animate-tab-panel">
+              <OptionCatalogEditor mode="global" optionGroups={data.optionGroups} />
+            </div>
           ) : data ? (
-            <div className="space-y-3">
+            <div key="modal-categories" className="animate-tab-panel space-y-3">
               <div className="space-y-2">
-                {data.categories.map((cat) => (
+                {data.categories.map((cat, idx) => (
                   <div
                     key={cat.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5"
+                    className="animate-card-reveal flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 transition-all duration-150"
                     style={{
                       backgroundColor: 'var(--bg-canvas)',
-                      borderColor: 'var(--border-subtle)'
+                      borderColor: 'var(--border-subtle)',
+                      animationDelay: `${Math.min(idx * 35, 175)}ms`
                     }}
                   >
                     {editingCategoryId === cat.id ? (
-                      <div className="flex flex-1 flex-wrap items-center gap-2">
+                      <div className="animate-disclosure flex flex-1 flex-wrap items-center gap-2">
                         <input
                           type="text"
                           value={editCategoryName}
@@ -1373,7 +1392,7 @@ export function StaffMenuPage() {
                               setEditingCategoryId(cat.id);
                               setEditCategoryName(cat.name);
                             }}
-                            className="flex h-11 w-11 items-center justify-center rounded-xl transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
+                            className="flex h-11 w-11 items-center justify-center rounded-xl transition-all duration-150 active:scale-[0.94] hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
                             style={{ color: 'var(--text-secondary)' }}
                           >
                             <Pencil className="h-4 w-4" aria-hidden="true" />
@@ -1382,7 +1401,7 @@ export function StaffMenuPage() {
                             type="button"
                             aria-label={`Delete ${cat.name}`}
                             onClick={() => deleteCategoryMutation.mutate(cat.id)}
-                            className="flex h-11 w-11 items-center justify-center rounded-xl transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
+                            className="flex h-11 w-11 items-center justify-center rounded-xl transition-all duration-150 active:scale-[0.94] hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
                             style={{ color: 'var(--signal-danger)' }}
                           >
                             <Trash2 className="h-4 w-4" aria-hidden="true" />

@@ -94,18 +94,22 @@ export function ImageUploadField({
         onDragLeave={() => setDragging(false)}
         onDrop={handleDrop}
         onPaste={handlePaste}
-        className="flex flex-col gap-4 rounded-2xl border p-4 transition-colors sm:flex-row sm:items-center"
+        className={`flex flex-col gap-4 rounded-2xl border p-4 transition-all duration-200 ease-out sm:flex-row sm:items-center ${
+          dragging ? 'scale-[1.01] shadow-md' : ''
+        }`}
         style={{
           backgroundColor: dragging ? 'var(--accent-tint)' : 'var(--bg-canvas)',
           borderColor: dragging ? 'var(--accent-primary)' : 'var(--border-subtle)',
           borderStyle: hasPhoto ? 'solid' : 'dashed'
         }}
       >
-        <DrinkImage
-          src={hasPhoto ? value : null}
-          alt={drinkName.trim() || 'Drink preview'}
-          className="h-24 w-24 shrink-0 rounded-2xl"
-        />
+        <div key={hasPhoto ? 'has-photo' : 'no-photo'} className="animate-pop shrink-0">
+          <DrinkImage
+            src={hasPhoto ? value : null}
+            alt={drinkName.trim() || 'Drink preview'}
+            className="h-24 w-24 rounded-2xl"
+          />
+        </div>
 
         <div className="min-w-0 flex-1 space-y-3">
           <div className="space-y-1">
