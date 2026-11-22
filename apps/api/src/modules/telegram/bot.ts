@@ -241,6 +241,33 @@ export function buildMainReplyKeyboard(): TelegramReplyKeyboardMarkup {
   };
 }
 
+function getHttpsBaseUrl(appBaseUrl?: string): string | null {
+  const cleanBase = (appBaseUrl ?? '').trim().replace(/\/+$/, '');
+  return cleanBase.startsWith('https://') ? cleanBase : null;
+}
+
+function shortBranchName(name: string): string {
+  return name.replace(/^Kampot Coffee\s*[—–-]\s*/i, '').trim() || name;
+}
+
+function buildFocusedAppKeyboard(
+  appBaseUrl: string | undefined,
+  buttons: Array<{ text: string; path: string }>
+): TelegramInlineKeyboardMarkup {
+  const httpsBase = getHttpsBaseUrl(appBaseUrl);
+  if (!httpsBase) {
+    return buildAppLaunchKeyboard(appBaseUrl);
+  }
+  return {
+    inline_keyboard: [
+      buttons.map((btn) => ({
+        text: btn.text,
+        web_app: { url: `${httpsBase}${btn.path}` }
+      }))
+    ]
+  };
+}
+
 function buildAppLaunchKeyboard(appBaseUrl?: string): TelegramInlineKeyboardMarkup {
   const cleanBase = (appBaseUrl ?? '').trim().replace(/\/+$/, '');
   const hasHttps = cleanBase.startsWith('https://');
@@ -478,42 +505,38 @@ async function renderMenuResponse(
     loadProductSummaries(db, { includeArchived: false })
   ]);
 
-  const lines: string[] = [
-    `☕ <b>${escapeHtml(store.storeName)} — Menu (${products.length} drinks)</b>`,
-    store.isOpen ? '🟢 Open for counter pickup in Phnom Penh' : '🔴 Store currently closed',
-    ''
-  ];
-
-  const MAX_ITEMS_PER_CATEGORY = 4;
+  const availableProducts = products.filter((p) => p.isAvailable);
+  const categorySummaries: string[] = [];
   for (const cat of categoryRows) {
-    const catProducts = products.filter((p) => p.categoryId === cat.id);
+    const catProducts = availableProducts.filter((p) => p.categoryId === cat.id);
     if (catProducts.length === 0) continue;
-    const sectionLines: string[] = [`<b>${escapeHtml(cat.name)}</b> (${catProducts.length})`];
-    for (const product of catProducts.slice(0, MAX_ITEMS_PER_CATEGORY)) {
-      const price = formatUsdCents(product.basePriceCents);
-      const stockTag = product.isAvailable ? '' : ' <i>(Sold Out)</i>';
-      sectionLines.push(`• ${escapeHtml(product.name)} — <b>${escapeHtml(price)}</b>${stockTag}`);
-    }
-    if (catProducts.length > MAX_ITEMS_PER_CATEGORY) {
-      sectionLines.push(
-        `<i>…and ${catProducts.length - MAX_ITEMS_PER_CATEGORY} more in the Mini App</i>`
-      );
-    }
-    sectionLines.push('');
-
-    const candidate = [...lines, ...sectionLines].join('\n');
-    if (candidate.length > 3600) {
-      lines.push(`<i>…plus more categories in the Mini App (${products.length} drinks total)</i>`, '');
-      break;
-    }
-    lines.push(...sectionLines);
+    const minPrice = Math.min(...catProducts.map((p) => p.basePriceCents));
+    categorySummaries.push(
+      `• <b>${escapeHtml(cat.name)}</b> (${catProducts.length}) — from ${escapeHtml(formatUsdCents(minPrice))}`
+    );
   }
 
-  lines.push('Tap below to browse all drinks, customize size, milk, sweetness, and pick your Phnom Penh branch.');
+  const MAX_CATEGORIES = 6;
+  const shownCategories = categorySummaries.slice(0, MAX_CATEGORIES);
+  if (categorySummaries.length > MAX_CATEGORIES) {
+    shownCategories.push(`<i>…and ${categorySummaries.length - MAX_CATEGORIES} more categories in the app</i>`);
+  }
+
+  const lines: string[] = [
+    `☕ <b>${escapeHtml(store.storeName)} Menu</b>`,
+    `${store.isOpen ? '🟢 Open for pickup' : '🔴 Currently closed'} · ${availableProducts.length} items available`,
+    '',
+    ...shownCategories,
+    '',
+    'Tap below to browse photos, customize size, milk & sweetness, and order.'
+  ];
 
   return {
     text: lines.join('\n'),
-    replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+    replyMarkup: buildFocusedAppKeyboard(appBaseUrl, [
+      { text: '☕ Open Full Menu', path: '/' },
+      { text: '📋 My Orders', path: '/orders' }
+    ])
   };
 }
 
@@ -522,32 +545,37 @@ async function renderLocationsResponse(
   appBaseUrl?: string
 ): Promise<{ text: string; replyMarkup: TelegramInlineKeyboardMarkup }> {
   const locations = await loadPickupLocations(db);
-  const lines: string[] = [
-    '📍 <b>Kampot Coffee — Phnom Penh Pickup Locations</b>',
-    ''
-  ];
+  const lines: string[] = [];
 
   if (locations.length === 0) {
     const store = await loadStoreSettings(db);
-    lines.push(`<b>${escapeHtml(store.storeName)}</b>`);
+    lines.push(`📍 <b>${escapeHtml(store.storeName)}</b>`);
     lines.push(escapeHtml(store.pickupAddress));
     lines.push(`🕒 ${escapeHtml(store.operatingHoursText)}`);
   } else {
-    locations.forEach((loc, idx) => {
-      const badge = loc.isOpen ? '🟢 Open' : '🔴 Closed';
+    const openCount = locations.filter((l) => l.isOpen).length;
+    lines.push(`📍 <b>Phnom Penh Pickup Spots</b> (${openCount}/${locations.length} open)`);
+    lines.push('');
+    const MAX_LOCATIONS = 6;
+    for (const loc of locations.slice(0, MAX_LOCATIONS)) {
+      const dot = loc.isOpen ? '🟢' : '🔴';
       lines.push(
-        `${idx + 1}. <b>${escapeHtml(loc.name)}</b> (${escapeHtml(loc.district)}) · ${badge}`
+        `${dot} <b>${escapeHtml(shortBranchName(loc.name))}</b> · ${escapeHtml(loc.district)}`
       );
-      lines.push(`   ${escapeHtml(loc.address)}`);
-      lines.push(`   🕒 ${escapeHtml(loc.operatingHoursText)}`);
-      lines.push(`   <i>${escapeHtml(loc.pickupInstructions)}</i>`);
-      lines.push('');
-    });
+    }
+    if (locations.length > MAX_LOCATIONS) {
+      lines.push(`<i>…and ${locations.length - MAX_LOCATIONS} more on the map</i>`);
+    }
+    lines.push('');
+    lines.push('Tap below for addresses, directions & pickup notes.');
   }
 
   return {
     text: lines.join('\n'),
-    replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+    replyMarkup: buildFocusedAppKeyboard(appBaseUrl, [
+      { text: '📍 Open Map & Branches', path: '/map' },
+      { text: '☕ Order Now', path: '/' }
+    ])
   };
 }
 
@@ -558,53 +586,64 @@ async function renderOrdersResponse(
 ): Promise<{ text: string; replyMarkup: TelegramInlineKeyboardMarkup }> {
   if (!telegramUserId) {
     return {
-      text: 'Please open the Kampot Coffee Mini App first so we can link your Telegram profile to your orders.',
-      replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+      text: 'Please open the Kampot Coffee Mini App to sign in and view your orders.',
+      replyMarkup: buildFocusedAppKeyboard(appBaseUrl, [{ text: '📋 Open My Orders', path: '/orders' }])
     };
   }
 
   const customerId = await findCustomerIdForTelegramUser(db, telegramUserId);
   if (!customerId) {
     return {
-      text: '☕ You have not placed a Kampot Coffee order yet.\n\nTap below to browse our menu and order ahead for pickup in Phnom Penh!',
-      replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+      text: '☕ You have not placed a Kampot Coffee order yet.\n\nTap below to browse the menu and order ahead for pickup!',
+      replyMarkup: buildFocusedAppKeyboard(appBaseUrl, [{ text: '☕ Open Menu', path: '/' }])
     };
   }
 
   const recentOrders = await loadOrdersDtos(db, {
     customerId,
     includeEvents: false,
-    limit: 5
+    limit: 3
   });
 
   if (recentOrders.length === 0) {
     return {
       text: '☕ You have no orders yet. Tap below to brew your first pickup order!',
-      replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+      replyMarkup: buildFocusedAppKeyboard(appBaseUrl, [{ text: '☕ Open Menu', path: '/' }])
     };
   }
 
-  const lines: string[] = ['📋 <b>Your Recent Kampot Coffee Orders</b>', ''];
+  const lines: string[] = ['📋 <b>Recent Orders</b>', ''];
   for (const order of recentOrders) {
-    const itemsSummary = order.items.map((i) => `${i.quantity}× ${i.productName}`).join(', ');
+    const itemCount = order.items.reduce((sum, item) => sum + item.quantity, 0);
+    const countLabel = itemCount > 0 ? ` · ${itemCount} ${itemCount === 1 ? 'item' : 'items'}` : '';
     lines.push(
-      `<code>${escapeHtml(order.orderNumber)}</code> · ${formatOrderStatusShort(order.status)} · <b>${escapeHtml(
+      `• <code>${escapeHtml(order.orderNumber)}</code> · ${formatOrderStatusShort(order.status)} · <b>${escapeHtml(
         formatUsdCents(order.totalCents)
-      )}</b>`
+      )}</b>${countLabel}`
     );
-    if (order.pickupLocationName) {
-      lines.push(`📍 ${escapeHtml(order.pickupLocationName)}`);
-    }
-    if (itemsSummary) {
-      lines.push(`   ${escapeHtml(itemsSummary)}`);
-    }
-    lines.push('');
   }
-  lines.push('Tip: Use <code>/status KC-1001</code> to inspect any specific order.');
+  lines.push('');
+  lines.push('Tap an order below to open its live receipt.');
+
+  const httpsBase = getHttpsBaseUrl(appBaseUrl);
+  const replyMarkup: TelegramInlineKeyboardMarkup = httpsBase
+    ? {
+        inline_keyboard: [
+          recentOrders.map((order) => ({
+            text: `🧾 ${order.orderNumber}`,
+            web_app: { url: `${httpsBase}/orders/${encodeURIComponent(order.id)}` }
+          })),
+          [
+            { text: '📋 All Orders', web_app: { url: `${httpsBase}/orders` } },
+            { text: '☕ Order Again', web_app: { url: `${httpsBase}/` } }
+          ]
+        ]
+      }
+    : buildAppLaunchKeyboard(appBaseUrl);
 
   return {
     text: lines.join('\n'),
-    replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+    replyMarkup
   };
 }
 
@@ -697,13 +736,17 @@ async function renderStatusResponse(
 
   if (target.items.length > 0) {
     lines.push('');
-    lines.push('<b>Drinks:</b>');
-    for (const item of target.items) {
+    lines.push('<b>Items:</b>');
+    const MAX_STATUS_ITEMS = 3;
+    for (const item of target.items.slice(0, MAX_STATUS_ITEMS)) {
       lines.push(
         `• ${item.quantity}× ${escapeHtml(item.productName)} — ${escapeHtml(
           formatUsdCents(item.lineTotalCents)
         )}`
       );
+    }
+    if (target.items.length > MAX_STATUS_ITEMS) {
+      lines.push(`<i>…and ${target.items.length - MAX_STATUS_ITEMS} more items in the receipt</i>`);
     }
   }
 
@@ -741,23 +784,30 @@ async function renderHoursResponse(
   ]);
 
   const lines: string[] = [
-    `🕒 <b>${escapeHtml(store.storeName)} — Phnom Penh Hours</b>`,
-    `<b>Ordering:</b> ${store.isOpen ? '🟢 Open for Pickup' : '🔴 Temporarily Closed'}`,
-    `<b>Standard Hours:</b> ${escapeHtml(store.operatingHoursText)}`,
-    ''
+    `🕒 <b>${escapeHtml(store.storeName)} — Hours</b>`,
+    `${store.isOpen ? '🟢 Open for Pickup' : '🔴 Temporarily Closed'} · ${escapeHtml(store.operatingHoursText)}`
   ];
 
-  for (const loc of locations) {
-    lines.push(
-      `• <b>${escapeHtml(loc.name)}</b>: ${escapeHtml(loc.operatingHoursText)} (${
-        loc.isOpen ? '🟢 Open' : '🔴 Closed'
-      })`
-    );
+  if (locations.length > 0) {
+    lines.push('');
+    const MAX_BRANCHES = 6;
+    for (const loc of locations.slice(0, MAX_BRANCHES)) {
+      const dot = loc.isOpen ? '🟢' : '🔴';
+      lines.push(
+        `${dot} <b>${escapeHtml(shortBranchName(loc.name))}</b>: ${escapeHtml(loc.operatingHoursText)}`
+      );
+    }
+    if (locations.length > MAX_BRANCHES) {
+      lines.push(`<i>…and ${locations.length - MAX_BRANCHES} more branches in the app</i>`);
+    }
   }
 
   return {
     text: lines.join('\n'),
-    replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+    replyMarkup: buildFocusedAppKeyboard(appBaseUrl, [
+      { text: '📍 Branches & Hours', path: '/map' },
+      { text: '☕ Order Now', path: '/' }
+    ])
   };
 }
 

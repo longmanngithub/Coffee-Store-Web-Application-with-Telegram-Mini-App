@@ -422,7 +422,7 @@ describe('Telegram Bot persistent reply keyboard shortcuts', () => {
     return { client, sentMessages };
   }
 
-  it('builds a persistent resized reply keyboard with all 7 shortcut buttons', () => {
+  it('builds a persistent resized reply keyboard without web_app so inline replies preserve initData auth', () => {
     const markup = buildMainReplyKeyboard();
     expect(markup.resize_keyboard).toBe(true);
     expect(markup.is_persistent).toBe(true);
@@ -440,8 +440,7 @@ describe('Telegram Bot persistent reply keyboard shortcuts', () => {
     ]);
 
     expect(buttons.some((b) => b.web_app !== undefined)).toBe(false);
-    const phoneBtn = buttons.find((b) => b.text === '📱 Share Phone');
-    expect(phoneBtn?.request_contact).toBe(true);
+    expect(buttons[5]?.request_contact).toBe(true);
     expect(Object.keys(REPLY_KEYBOARD_SHORTCUTS)).toEqual(buttons.map((b) => b.text));
   });
 
@@ -480,6 +479,11 @@ describe('Telegram Bot persistent reply keyboard shortcuts', () => {
     expect(sentMessages[1]!.text).toContain('Share Your Contact Phone Number');
     expect(sentMessages[1]!.replyMarkup).toMatchObject({ one_time_keyboard: true });
     expect(sentMessages[2]!.text).toContain('open the Kampot Coffee Mini App');
+    expect(sentMessages[2]!.replyMarkup).toEqual({
+      inline_keyboard: [
+        [{ text: '📋 Open My Orders', web_app: { url: 'https://kampot.example.com/orders' } }]
+      ]
+    });
     expect(sentMessages[3]!.text).toContain('check your live order status');
     expect(sentMessages[4]!.text).toContain('Tap a shortcut below');
     expect(sentMessages[4]!.replyMarkup).toEqual(buildMainReplyKeyboard());
