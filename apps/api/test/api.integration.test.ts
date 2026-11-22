@@ -1040,9 +1040,11 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
 
     expect(telegramBotClient.messages).toHaveLength(7);
     expect(telegramBotClient.messages[0]!.text).toContain('Kampot Coffee');
-    expect(telegramBotClient.messages[1]!.text).toContain('Phnom Penh Pickup Locations');
+    expect(telegramBotClient.messages[1]!.text).toContain('Phnom Penh Pickup Spots');
     expect(telegramBotClient.messages[1]!.text).toContain('BKK1 Flagship');
-    expect(telegramBotClient.messages[2]!.text).toContain('Caffe Latte');
+    expect(telegramBotClient.messages[2]!.text).toContain('Kampot Coffee Menu');
+    expect(telegramBotClient.messages[2]!.text).toContain('items available');
+    expect(telegramBotClient.messages[3]!.text).toContain('KC-1001');
     expect(telegramBotClient.messages[4]!.text).toContain('KC-1001');
     expect(telegramBotClient.messages[4]!.text).toContain('Picked Up');
 
