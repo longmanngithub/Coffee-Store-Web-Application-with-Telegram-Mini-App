@@ -422,8 +422,8 @@ describe('Telegram Bot persistent reply keyboard shortcuts', () => {
     return { client, sentMessages };
   }
 
-  it('builds a persistent resized reply keyboard with all 7 shortcut buttons', () => {
-    const markup = buildMainReplyKeyboard();
+  it('builds a persistent resized reply keyboard with web_app links for HTTPS origins', () => {
+    const markup = buildMainReplyKeyboard('https://kampot.example.com/');
     expect(markup.resize_keyboard).toBe(true);
     expect(markup.is_persistent).toBe(true);
     expect(markup.input_field_placeholder).toBeTruthy();
@@ -439,9 +439,17 @@ describe('Telegram Bot persistent reply keyboard shortcuts', () => {
       '❓ Help'
     ]);
 
-    const phoneBtn = buttons.find((b) => b.text === '📱 Share Phone');
-    expect(phoneBtn?.request_contact).toBe(true);
+    expect(buttons[0]?.web_app).toEqual({ url: 'https://kampot.example.com/' });
+    expect(buttons[1]?.web_app).toEqual({ url: 'https://kampot.example.com/orders' });
+    expect(buttons[2]?.web_app).toEqual({ url: 'https://kampot.example.com/orders' });
+    expect(buttons[3]?.web_app).toEqual({ url: 'https://kampot.example.com/map' });
+    expect(buttons[4]?.web_app).toEqual({ url: 'https://kampot.example.com/map' });
+    expect(buttons[5]?.request_contact).toBe(true);
+    expect(buttons[6]?.web_app).toBeUndefined();
     expect(Object.keys(REPLY_KEYBOARD_SHORTCUTS)).toEqual(buttons.map((b) => b.text));
+
+    const httpFallback = buildMainReplyKeyboard('http://localhost:5173');
+    expect(httpFallback.keyboard.flat().some((b) => b.web_app !== undefined)).toBe(false);
   });
 
   it('dispatches reply keyboard shortcut taps to matching bot command handlers', async () => {
@@ -481,6 +489,6 @@ describe('Telegram Bot persistent reply keyboard shortcuts', () => {
     expect(sentMessages[2]!.text).toContain('open the Kampot Coffee Mini App');
     expect(sentMessages[3]!.text).toContain('check your live order status');
     expect(sentMessages[4]!.text).toContain('Tap a shortcut below');
-    expect(sentMessages[4]!.replyMarkup).toEqual(buildMainReplyKeyboard());
+    expect(sentMessages[4]!.replyMarkup).toEqual(buildMainReplyKeyboard('https://kampot.example.com'));
   });
 });
