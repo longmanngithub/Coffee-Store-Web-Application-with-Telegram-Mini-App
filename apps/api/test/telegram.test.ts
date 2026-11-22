@@ -5,6 +5,12 @@ import {
   DefaultTelegramNotifier,
   formatOrderNotificationHtml
 } from '../src/modules/telegram/notifier.js';
+import {
+  buildMainReplyKeyboard,
+  handleTelegramUpdate,
+  REPLY_KEYBOARD_SHORTCUTS,
+  type TelegramBotClient
+} from '../src/modules/telegram/bot.js';
 import { DefaultEmailSender } from '../src/lib/email.js';
 import { verifyTelegramInitData, verifyTelegramWidgetAuth } from '../src/modules/telegram/verifyInitData.js';
 
@@ -398,5 +404,83 @@ describe('DefaultEmailSender order notifications', () => {
     expect(logged[0]!.obj.subject).toContain('Preparing Your Drinks');
     expect(logged[1]!.obj.subject).toContain('Action Needed');
     expect(logged[1]!.obj.subject).toContain('KC-1042');
+  });
+});
+
+describe('Telegram Bot persistent reply keyboard shortcuts', () => {
+  function createMockBotClient() {
+    const sentMessages: Array<Parameters<TelegramBotClient['sendMessage']>[0]> = [];
+    const client: TelegramBotClient = {
+      async sendMessage(params) {
+        sentMessages.push(params);
+      },
+      async answerCallbackQuery() {},
+      async setMyCommands() {},
+      async setWebhook() {},
+      async setChatMenuButton() {}
+    };
+    return { client, sentMessages };
+  }
+
+  it('builds a persistent resized reply keyboard with all 7 shortcut buttons', () => {
+    const markup = buildMainReplyKeyboard();
+    expect(markup.resize_keyboard).toBe(true);
+    expect(markup.is_persistent).toBe(true);
+    expect(markup.input_field_placeholder).toBeTruthy();
+
+    const buttons = markup.keyboard.flat();
+    expect(buttons.map((b) => b.text)).toEqual([
+      '🧾 Menu',
+      '📋 My Orders',
+      '🔍 Track Order',
+      '📍 Locations',
+      '🕒 Hours',
+      '📱 Share Phone',
+      '❓ Help'
+    ]);
+
+    const phoneBtn = buttons.find((b) => b.text === '📱 Share Phone');
+    expect(phoneBtn?.request_contact).toBe(true);
+    expect(Object.keys(REPLY_KEYBOARD_SHORTCUTS)).toEqual(buttons.map((b) => b.text));
+  });
+
+  it('dispatches reply keyboard shortcut taps to matching bot command handlers', async () => {
+    const { client, sentMessages } = createMockBotClient();
+    const deps = {
+      db: {} as never,
+      botClient: client,
+      appBaseUrl: 'https://kampot.example.com',
+      logger: { warn: () => {} }
+    };
+
+    await handleTelegramUpdate(
+      { message: { message_id: 1, chat: { id: 42, type: 'private' }, text: '❓ Help' } },
+      deps
+    );
+    await handleTelegramUpdate(
+      { message: { message_id: 2, chat: { id: 42, type: 'private' }, text: '📱 Share Phone' } },
+      deps
+    );
+    await handleTelegramUpdate(
+      { message: { message_id: 3, chat: { id: 42, type: 'private' }, text: '📋 My Orders' } },
+      deps
+    );
+    await handleTelegramUpdate(
+      { message: { message_id: 4, chat: { id: 42, type: 'private' }, text: '🔍 Track Order' } },
+      deps
+    );
+    await handleTelegramUpdate(
+      { message: { message_id: 5, chat: { id: 42, type: 'private' }, text: 'hello' } },
+      deps
+    );
+
+    expect(sentMessages).toHaveLength(5);
+    expect(sentMessages[0]!.text).toContain('Kampot Coffee Bot Commands');
+    expect(sentMessages[1]!.text).toContain('Share Your Contact Phone Number');
+    expect(sentMessages[1]!.replyMarkup).toMatchObject({ one_time_keyboard: true });
+    expect(sentMessages[2]!.text).toContain('open the Kampot Coffee Mini App');
+    expect(sentMessages[3]!.text).toContain('check your live order status');
+    expect(sentMessages[4]!.text).toContain('Tap a shortcut below');
+    expect(sentMessages[4]!.replyMarkup).toEqual(buildMainReplyKeyboard());
   });
 });

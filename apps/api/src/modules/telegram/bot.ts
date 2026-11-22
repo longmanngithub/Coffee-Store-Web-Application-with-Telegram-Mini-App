@@ -55,6 +55,8 @@ export interface TelegramReplyKeyboardMarkup {
   keyboard: TelegramReplyKeyboardButton[][];
   resize_keyboard?: boolean;
   one_time_keyboard?: boolean;
+  is_persistent?: boolean;
+  input_field_placeholder?: string;
 }
 
 export interface TelegramReplyKeyboardRemove {
@@ -214,6 +216,30 @@ export function buildSharePhoneReplyKeyboard(): TelegramReplyKeyboardMarkup {
   };
 }
 
+export const REPLY_KEYBOARD_SHORTCUTS: Readonly<Record<string, string>> = {
+  '🧾 Menu': 'menu',
+  '📋 My Orders': 'orders',
+  '🔍 Track Order': 'status',
+  '📍 Locations': 'locations',
+  '🕒 Hours': 'hours',
+  '📱 Share Phone': 'phone',
+  '❓ Help': 'help'
+};
+
+export function buildMainReplyKeyboard(): TelegramReplyKeyboardMarkup {
+  return {
+    keyboard: [
+      [{ text: '🧾 Menu' }, { text: '📋 My Orders' }],
+      [{ text: '🔍 Track Order' }, { text: '📍 Locations' }],
+      [{ text: '🕒 Hours' }, { text: '📱 Share Phone', request_contact: true }],
+      [{ text: '❓ Help' }]
+    ],
+    resize_keyboard: true,
+    is_persistent: true,
+    input_field_placeholder: 'Choose a shortcut or type a command…'
+  };
+}
+
 function buildAppLaunchKeyboard(appBaseUrl?: string): TelegramInlineKeyboardMarkup {
   const cleanBase = (appBaseUrl ?? '').trim().replace(/\/+$/, '');
   const hasHttps = cleanBase.startsWith('https://');
@@ -293,6 +319,9 @@ async function findCustomerIdForTelegramUser(
 
 function parseBotCommand(text: string): { command: string; arg: string } | null {
   const trimmed = text.trim();
+  if (Object.hasOwn(REPLY_KEYBOARD_SHORTCUTS, trimmed)) {
+    return { command: REPLY_KEYBOARD_SHORTCUTS[trimmed]!, arg: '' };
+  }
   if (!trimmed.startsWith('/')) return null;
   const [head, ...rest] = trimmed.split(/\s+/);
   if (!head) return null;
@@ -430,7 +459,7 @@ async function renderStartResponse(
 
   return {
     text: lines.join('\n'),
-    replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+    replyMarkup: buildMainReplyKeyboard()
   };
 }
 
@@ -924,7 +953,7 @@ export async function handleTelegramUpdate(
         ].join('\n'),
         parseMode: 'HTML',
         disableWebPagePreview: true,
-        replyMarkup: { remove_keyboard: true }
+        replyMarkup: buildMainReplyKeyboard()
       });
     } catch (err) {
       const reason =
@@ -952,8 +981,8 @@ export async function handleTelegramUpdate(
 
   if (!parsed) {
     response = {
-      text: '☕ Welcome to <b>Kampot Coffee</b>! Use /menu to browse drinks, /locations for Phnom Penh pickup spots, or /help for all commands.',
-      replyMarkup: buildAppLaunchKeyboard(appBaseUrl)
+      text: '☕ Welcome to <b>Kampot Coffee</b>! Tap a shortcut below, or use /menu to browse drinks, /locations for Phnom Penh pickup spots, or /help for all commands.',
+      replyMarkup: buildMainReplyKeyboard()
     };
   } else {
     switch (parsed.command) {
