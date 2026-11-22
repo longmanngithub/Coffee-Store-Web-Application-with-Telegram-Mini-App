@@ -97,8 +97,13 @@ node apps/api/dist/server.js
   - Public Supabase Storage bucket (`drink-images` by default) organized into `drinks/`, `foods/`, and `banners/` prefixes (`storage.ts`).
 - **GitHub Actions CI/CD (`.github/workflows/ci.yml`):**
   - `vercel.json` sets `git.deploymentEnabled.main: false` so pushes to `main` are gated by CI first.
+  - Supports `push` to `main`, `pull_request` to `main`, and manual `workflow_dispatch`, with branch concurrency control (cancels stale PR runs; never cancels in-flight `main` deploys).
   - `verify` job spins up `postgres:16-alpine` (`coffee_test`), runs `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm build`, and `pnpm test`.
-  - `deploy` job runs on `push` to `main` only after `verify` passes, pulling Vercel production env (`VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`), running `vercel build --prod`, and deploying via `vercel deploy --prebuilt --prod`.
+  - `deploy` job runs on `push`/`workflow_dispatch` to `main` only after `verify` passes:
+    1. Automatically runs Drizzle DB migrations (`src/db/migrate.ts`) when `DATABASE_URL` is set in GitHub Actions secrets (skips gracefully otherwise).
+    2. Pulls Vercel production env (`VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`), runs `vercel build --prod`, and deploys via `vercel deploy --prebuilt --prod`.
+    3. Smoke-tests `${DEPLOY_URL}/api/health` with retries.
+    4. Automatically syncs Telegram commands, webhook, and chat menu button (`src/modules/telegram/setupBot.ts`) when `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` (plus optional `TELEGRAM_WEBHOOK_URL` / `FRONTEND_ORIGIN`) are set in GitHub Actions secrets.
 
 ### Alternative Hosting Options
 - **Managed PaaS Split:** Static CDN (`apps/web/dist`) + Render/Railway Node service (`apps/api/dist/server.js`) + Managed Postgres (serve API on a same-parent subdomain or behind one reverse proxy so `SameSite=Lax` cookies work cleanly).

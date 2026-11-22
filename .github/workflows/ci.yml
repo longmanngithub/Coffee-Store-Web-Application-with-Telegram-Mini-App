@@ -5,11 +5,20 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   verify:
     name: CI — Typecheck, Build & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     services:
       postgres:
@@ -58,8 +67,9 @@ jobs:
   deploy:
     name: CD — Deploy to Vercel Production
     needs: verify
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
@@ -87,6 +97,22 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run database migrations (if DATABASE_URL secret is set)
+        id: migrate
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -n "$DATABASE_URL" ]; then
+            pnpm --filter @coffee/api exec tsx src/db/migrate.ts
+            echo "status=Applied" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipping DB migrations (DATABASE_URL secret not configured in GitHub Actions)."
+            echo "status=Skipped (DATABASE_URL secret not set)" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install Vercel CLI
         run: npm install -g vercel@66.2.0
 
@@ -97,4 +123,62 @@ jobs:
         run: vercel build --prod
 
       - name: Deploy prebuilt artifacts to Vercel
-        run: vercel deploy --prebuilt --prod
+        id: deploy
+        run: |
+          DEPLOY_URL=$(vercel deploy --prebuilt --prod)
+          echo "url=$DEPLOY_URL" >> "$GITHUB_OUTPUT"
+          echo "Deployed to $DEPLOY_URL"
+
+      - name: Smoke test production /api/health
+        id: health
+        run: |
+          TARGET="${{ steps.deploy.outputs.url }}/api/health"
+          echo "Checking $TARGET"
+          curl -fsS --retry 5 --retry-delay 3 --retry-all-errors "$TARGET"
+          echo ""
+          echo "status=OK (200)" >> "$GITHUB_OUTPUT"
+
+      - name: Sync Telegram bot commands & webhook (if Telegram secrets are set)
+        id: telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          TELEGRAM_WEBHOOK_URL: ${{ secrets.TELEGRAM_WEBHOOK_URL }}
+          FRONTEND_ORIGIN: ${{ secrets.FRONTEND_ORIGIN }}
+          NODE_OPTIONS: --dns-result-order=ipv4first
+        run: |
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_WEBHOOK_SECRET" ]; then
+            if [ -f .vercel/.env.production.local ]; then
+              if [ -z "$TELEGRAM_WEBHOOK_URL" ]; then
+                PULLED_WEBHOOK=$(grep -E '^TELEGRAM_WEBHOOK_URL=' .vercel/.env.production.local | head -n1 | cut -d= -f2- | tr -d '"' || true)
+                if [ -n "$PULLED_WEBHOOK" ] && [ "$PULLED_WEBHOOK" != "[SENSITIVE]" ]; then
+                  export TELEGRAM_WEBHOOK_URL="$PULLED_WEBHOOK"
+                fi
+              fi
+              if [ -z "$FRONTEND_ORIGIN" ]; then
+                PULLED_ORIGIN=$(grep -E '^FRONTEND_ORIGIN=' .vercel/.env.production.local | head -n1 | cut -d= -f2- | tr -d '"' || true)
+                if [ -n "$PULLED_ORIGIN" ] && [ "$PULLED_ORIGIN" != "[SENSITIVE]" ]; then
+                  export FRONTEND_ORIGIN="$PULLED_ORIGIN"
+                fi
+              fi
+            fi
+            pnpm --filter @coffee/api exec tsx src/modules/telegram/setupBot.ts
+            echo "status=Synced" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipping Telegram sync (set TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET in GitHub Actions secrets to automate)."
+            echo "status=Skipped (Telegram secrets not set)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Write deployment summary
+        if: always()
+        run: |
+          {
+            echo "### Production Deployment Summary"
+            echo ""
+            echo "| Check | Status |"
+            echo "|---|---|"
+            echo "| Deployment URL | ${{ steps.deploy.outputs.url }} |"
+            echo "| Database Migrations | ${{ steps.migrate.outputs.status || 'Not run' }} |"
+            echo "| Health Check (\`/api/health\`) | ${{ steps.health.outputs.status || 'Failed' }} |"
+            echo "| Telegram Bot Sync | ${{ steps.telegram.outputs.status || 'Not run' }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
