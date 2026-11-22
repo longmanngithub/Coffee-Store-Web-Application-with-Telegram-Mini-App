@@ -227,25 +227,12 @@ export const REPLY_KEYBOARD_SHORTCUTS: Readonly<Record<string, string>> = {
   '❓ Help': 'help'
 };
 
-export function buildMainReplyKeyboard(appBaseUrl?: string): TelegramReplyKeyboardMarkup {
-  const cleanBase = (appBaseUrl ?? '').trim().replace(/\/+$/, '');
-  const hasHttps = cleanBase.startsWith('https://');
-  const webApp = (path: string) => (hasHttps ? { web_app: { url: `${cleanBase}${path}` } } : {});
-
+export function buildMainReplyKeyboard(): TelegramReplyKeyboardMarkup {
   return {
     keyboard: [
-      [
-        { text: '🧾 Menu', ...webApp('/') },
-        { text: '📋 My Orders', ...webApp('/orders') }
-      ],
-      [
-        { text: '🔍 Track Order', ...webApp('/orders') },
-        { text: '📍 Locations', ...webApp('/map') }
-      ],
-      [
-        { text: '🕒 Hours', ...webApp('/map') },
-        { text: '📱 Share Phone', request_contact: true }
-      ],
+      [{ text: '🧾 Menu' }, { text: '📋 My Orders' }],
+      [{ text: '🔍 Track Order' }, { text: '📍 Locations' }],
+      [{ text: '🕒 Hours' }, { text: '📱 Share Phone', request_contact: true }],
       [{ text: '❓ Help' }]
     ],
     resize_keyboard: true,
@@ -473,7 +460,7 @@ async function renderStartResponse(
 
   return {
     text: lines.join('\n'),
-    replyMarkup: buildMainReplyKeyboard(appBaseUrl)
+    replyMarkup: buildMainReplyKeyboard()
   };
 }
 
@@ -967,7 +954,7 @@ export async function handleTelegramUpdate(
         ].join('\n'),
         parseMode: 'HTML',
         disableWebPagePreview: true,
-        replyMarkup: buildMainReplyKeyboard(appBaseUrl)
+        replyMarkup: buildMainReplyKeyboard()
       });
     } catch (err) {
       const reason =
@@ -996,7 +983,7 @@ export async function handleTelegramUpdate(
   if (!parsed) {
     response = {
       text: '☕ Welcome to <b>Kampot Coffee</b>! Tap a shortcut below, or use /menu to browse drinks, /locations for Phnom Penh pickup spots, or /help for all commands.',
-      replyMarkup: buildMainReplyKeyboard(appBaseUrl)
+      replyMarkup: buildMainReplyKeyboard()
     };
   } else {
     switch (parsed.command) {
