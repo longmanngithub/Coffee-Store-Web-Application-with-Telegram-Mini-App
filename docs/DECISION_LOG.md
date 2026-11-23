@@ -1,6 +1,6 @@
 # Project Decision Log — Kampot Coffee
 
-> Last updated: 2026-11-21 (All Features, Security Hardening, Legal Hub & Production CI/CD Implemented)
+> Last updated: 2026-11-23 (Domain 1 SaaS, OPA RBAC Engine & Domain 2 FOSS Upgrades Implemented)
 > Rule: Never reinterpret a **Proposed** item as **Confirmed** without explicit user approval.
 
 ---
@@ -25,6 +25,9 @@
 | **Database Security (RLS)** | Enabled PostgreSQL Row-Level Security (`.enableRLS()`) on all 28 Drizzle tables (`0001`–`0005`) to block unauthorized PostgREST/anon access on Supabase. |
 | **Hosting & CI/CD** | Deployed on **Vercel** (`vercel.json` + serverless `api/index.mjs`, bundling `@coffee/shared`) + **Supabase PostgreSQL & Storage**, with automatic Vercel Git pushes disabled in favor of **GitHub Actions CI/CD** (`.github/workflows/ci.yml`) gating production deploys behind typecheck, build, and real PostgreSQL integration tests. |
 | **Legal, License & Compliance Docs** | Added repository **MIT License** (`LICENSE`), **Terms of Service** (`docs/TERMS_OF_SERVICE.md`), **Privacy Policy** (`docs/PRIVACY_POLICY.md`), and **Compliance, Cookies & Allergens** (`docs/COMPLIANCE.md`); renamed in-app `/legal/terms` from *"Terms & Conditions"* to **"Terms of Service"** across `LegalPage.tsx`, `AuthPage.tsx`, `CheckoutPage.tsx`, `CustomerShell.tsx`, and tests. |
+| **Domain 1 Multi-Merchant SaaS Upgrade (D1–D4)** | Approved Domain 1 upgrade-in-place preserving Kampot Coffee (`00000000-0000-4000-8000-000000000001`) and all 55 `pickup_locations.id` UUIDs: **D1** order preparation starts immediately upon `paid`, while financial verification (`verification_status`) is tracked orthogonally and CutLuy `payment.completed` captures provider evidence awaiting staff verification; **D2** Stripe Sandbox (`sk_test_`) remains playable in the barista pickup queue (`simulated_sandbox`) while excluded from real revenue, customer lifetime spend, and real-value entitlements; **D3** distinct merchant URL routing (`/m/:merchantSlug/*`, `/m/:merchantSlug/staff/*`, `/platform/*`) alongside legacy Kampot Coffee root paths; **D4** historical orders with `pickup_location_id IS NULL` keep `NULL` without synthetic branch assignment. |
+| **OPA RBAC Engine & Membership Separation** | Adopted **Open Policy Agent** (`rbac.rego` compiled to in-process `@open-policy-agent/opa-wasm`, with optional `OPA_URL` HTTP sidecar) for merchant/branch/platform authorization and role mutation guardrails; grouped/indented merchant permission hierarchy (`buildMerchantPermissionTree()`), confirmation dialogs on role deletion/member removal, nullable `merchant_memberships.role_id` (`0008`) so removing a member from a role leaves their active account enabled, excluded platform owners and merchant staff from `/staff/users`, and formatted sidebar role badges cleanly. |
+| **Domain 2 FOSS Extensions & Guest Checkout** | Adopted permissive FOSS libraries within existing Fastify + Drizzle + React stack: `sharp` server WebP media pipeline, PostgreSQL `pg_trgm` + `Fuse.js` bilingual EN/KM search, `PapaParse` bilingual CSV export/import, `@dnd-kit` drag-and-drop catalog ordering, and `DOMPurify` banner sanitization with `starts_at`/`ends_at` scheduling; fixed anonymous guest checkout via automatic guest session creation on Add to Cart without interrupting checkout state. |
 
 ---
 
@@ -43,6 +46,7 @@
 
 ## 4. Excluded
 
-- **Payments:** Live Stripe keys (`sk_live_`, `pk_live_`, `rk_live_`), Telegram Stars.
+- **Authentication:** Sign in with Apple (explicitly excluded by user decision).
+- **Payments:** Live Stripe keys (`sk_live_`, `pk_live_`, `rk_live_`), Telegram Stars, automatic SaaS subscription charging.
 - **Fulfillment:** Courier/driver delivery, delivery fees, scheduled future pickup time slots.
-- **Scope & Infra:** Loyalty points, promo codes/coupons, subscriptions, Redis, external message queues, microservices.
+- **Scope & Infra:** Redis, external message queues, microservices, NestJS rewrite.

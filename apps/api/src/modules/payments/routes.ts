@@ -8,6 +8,11 @@ import type {
   PaymentProvidersConfigDto,
   PaymentStatus
 } from '@coffee/shared';
+import {
+  correctOrderPaymentSchema,
+  recordManualPaymentSchema,
+  verifyOrderPaymentSchema
+} from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
 import {
@@ -22,13 +27,23 @@ import {
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import type { EmailSender } from '../../lib/email.js';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
-import { parseUuid } from '../../lib/validation.js';
+import { parseBody, parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
+import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
+import { loadOrderDtoById } from '../orders/queries.js';
 import type { OrderRealtimeEvent, OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
+import { requireActiveMerchant } from '../tenancy/resolver.js';
 import { RealCutluyGateway, type CutluyGateway } from './cutluyGateway.js';
 import type { StripeGateway } from './gateway.js';
+import {
+  PaymentVerificationError,
+  correctOrderPaymentVerification,
+  listOrderPaymentVerifications,
+  recordManualOrderPayment,
+  verifyOrderPayment
+} from './verification.js';
 
 function mapStripeIntentStatus(stripeStatus: string): PaymentStatus {
   switch (stripeStatus) {
@@ -87,7 +102,7 @@ export function registerPaymentRoutes(
   appBaseUrl?: string,
   cutluyGatewayArg?: CutluyGateway
 ): void {
-  const { authenticateCustomer, authenticateStaff } = createAuthMiddleware(db, env, betterAuth);
+  const { authenticateCustomer } = createAuthMiddleware(db, env, betterAuth);
   const cutluyGateway =
     cutluyGatewayArg ??
     new RealCutluyGateway({
@@ -103,10 +118,13 @@ export function registerPaymentRoutes(
     };
   });
 
-  fastify.get('/api/staff/payments/cutluy-usage', async (request): Promise<CutluyUsageDto> => {
-    await authenticateStaff(request);
+  fastify.get('/api/staff/payments/cutluy-usage', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['orders.read', 'payments.read', 'merchant.integrations.read', 'merchant.settings.read']
+    });
+    if (!scoped) return;
     if (!cutluyGateway.isConfigured()) {
-      return {
+      const empty: CutluyUsageDto = {
         configured: false,
         plan: null,
         limit: null,
@@ -115,10 +133,11 @@ export function registerPaymentRoutes(
         periodStart: null,
         periodEnd: null
       };
+      return empty;
     }
 
     const usage = await cutluyGateway.getUsage();
-    return {
+    const res: CutluyUsageDto = {
       configured: true,
       plan: usage.plan,
       limit: usage.limit,
@@ -127,18 +146,253 @@ export function registerPaymentRoutes(
       periodStart: usage.periodStart,
       periodEnd: usage.periodEnd
     };
+    return res;
   });
+
+  fastify.get<{ Params: { orderId: string } }>(
+    '/api/staff/orders/:orderId/payment-verifications',
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['payments.read', 'orders.read']
+      });
+      if (!scoped) return;
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+
+      const [order] = await db
+        .select({ id: orders.id, pickupLocationId: orders.pickupLocationId })
+        .from(orders)
+        .where(and(eq(orders.id, orderId), eq(orders.merchantId, scoped.merchant.merchantId)))
+        .limit(1);
+
+      if (!order || !canAccessBranch(scoped.access, order.pickupLocationId)) {
+        throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+      }
+
+      const verifications = await listOrderPaymentVerifications(
+        db,
+        scoped.merchant.merchantId,
+        orderId
+      );
+      return { verifications };
+    }
+  );
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/staff/orders/:orderId/verify-payment',
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'payments.verify'
+      });
+      if (!scoped) return;
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+      const body = parseBody(verifyOrderPaymentSchema, request.body ?? {});
+
+      const [existing] = await db
+        .select({
+          id: orders.id,
+          pickupLocationId: orders.pickupLocationId
+        })
+        .from(orders)
+        .where(and(eq(orders.id, orderId), eq(orders.merchantId, scoped.merchant.merchantId)))
+        .limit(1);
+
+      if (!existing || !canAccessBranch(scoped.access, existing.pickupLocationId)) {
+        throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+      }
+
+      let outcome;
+      try {
+        outcome = await verifyOrderPayment(db, {
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          actorUserId: scoped.staff.staffUserId,
+          externalReference: body.externalReference,
+          note: body.note
+        });
+      } catch (err) {
+        if (err instanceof PaymentVerificationError) {
+          throw new AppError(err.statusCode, err.code, err.message);
+        }
+        throw err;
+      }
+
+      const updatedOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId);
+      if (updatedOrder && outcome.statusChanged) {
+        const [customerCart] = await db
+          .select({ id: carts.id })
+          .from(carts)
+          .where(
+            and(
+              eq(carts.merchantId, scoped.merchant.merchantId),
+              eq(carts.customerId, updatedOrder.customerId)
+            )
+          )
+          .limit(1);
+        if (customerCart) {
+          await db.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
+        }
+
+        realtimeHub?.publishOrderEvent({
+          type: 'order.updated',
+          merchantId: scoped.merchant.merchantId,
+          pickupLocationId: updatedOrder.pickupLocationId,
+          orderId: updatedOrder.id,
+          orderNumber: updatedOrder.orderNumber,
+          customerId: updatedOrder.customerId,
+          status: updatedOrder.status,
+          updatedAt: updatedOrder.updatedAt
+        });
+      }
+
+      return { verification: outcome.verification, order: updatedOrder };
+    }
+  );
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/staff/orders/:orderId/record-manual-payment',
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'payments.record_manual'
+      });
+      if (!scoped) return;
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+      const body = parseBody(recordManualPaymentSchema, request.body);
+
+      const [existing] = await db
+        .select({
+          id: orders.id,
+          pickupLocationId: orders.pickupLocationId
+        })
+        .from(orders)
+        .where(and(eq(orders.id, orderId), eq(orders.merchantId, scoped.merchant.merchantId)))
+        .limit(1);
+
+      if (!existing || !canAccessBranch(scoped.access, existing.pickupLocationId)) {
+        throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+      }
+
+      let outcome;
+      try {
+        outcome = await recordManualOrderPayment(db, {
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          actorUserId: scoped.staff.staffUserId,
+          method: body.method,
+          amountCents: body.amountCents,
+          externalReference: body.externalReference,
+          note: body.note
+        });
+      } catch (err) {
+        if (err instanceof PaymentVerificationError) {
+          throw new AppError(err.statusCode, err.code, err.message);
+        }
+        throw err;
+      }
+
+      const updatedOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId);
+      if (updatedOrder && outcome.statusChanged) {
+        const [customerCart] = await db
+          .select({ id: carts.id })
+          .from(carts)
+          .where(
+            and(
+              eq(carts.merchantId, scoped.merchant.merchantId),
+              eq(carts.customerId, updatedOrder.customerId)
+            )
+          )
+          .limit(1);
+        if (customerCart) {
+          await db.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
+        }
+
+        realtimeHub?.publishOrderEvent({
+          type: 'order.updated',
+          merchantId: scoped.merchant.merchantId,
+          pickupLocationId: updatedOrder.pickupLocationId,
+          orderId: updatedOrder.id,
+          orderNumber: updatedOrder.orderNumber,
+          customerId: updatedOrder.customerId,
+          status: updatedOrder.status,
+          updatedAt: updatedOrder.updatedAt
+        });
+      }
+
+      return reply.status(201).send({
+        verification: outcome.verification,
+        order: updatedOrder
+      });
+    }
+  );
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/staff/orders/:orderId/correct-payment',
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'payments.correct'
+      });
+      if (!scoped) return;
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+      const body = parseBody(correctOrderPaymentSchema, request.body);
+
+      const [existing] = await db
+        .select({
+          id: orders.id,
+          pickupLocationId: orders.pickupLocationId
+        })
+        .from(orders)
+        .where(and(eq(orders.id, orderId), eq(orders.merchantId, scoped.merchant.merchantId)))
+        .limit(1);
+
+      if (!existing || !canAccessBranch(scoped.access, existing.pickupLocationId)) {
+        throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+      }
+
+      let verification;
+      try {
+        verification = await correctOrderPaymentVerification(db, {
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          actorUserId: scoped.staff.staffUserId,
+          action: body.action,
+          note: body.note
+        });
+      } catch (err) {
+        if (err instanceof PaymentVerificationError) {
+          throw new AppError(err.statusCode, err.code, err.message);
+        }
+        throw err;
+      }
+
+      const updatedOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId);
+      if (updatedOrder) {
+        realtimeHub?.publishOrderEvent({
+          type: 'order.updated',
+          merchantId: scoped.merchant.merchantId,
+          pickupLocationId: updatedOrder.pickupLocationId,
+          orderId: updatedOrder.id,
+          orderNumber: updatedOrder.orderNumber,
+          customerId: updatedOrder.customerId,
+          status: updatedOrder.status,
+          updatedAt: updatedOrder.updatedAt
+        });
+      }
+
+      return { verification, order: updatedOrder };
+    }
+  );
 
   fastify.post<{ Params: { orderId: string } }>(
     '/api/orders/:orderId/payment-intent',
-    async (request): Promise<PaymentIntentResponseDto> => {
+    async (request, reply) => {
       const auth = await authenticateCustomer(request);
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
       const orderId = parseUuid(request.params.orderId, 'orderId');
 
       const [order] = await db
         .select()
         .from(orders)
-        .where(eq(orders.id, orderId))
+        .where(and(eq(orders.id, orderId), eq(orders.merchantId, merchant.merchantId)))
         .limit(1);
 
       if (!order || order.customerId !== auth.customerId) {
@@ -228,13 +482,17 @@ export function registerPaymentRoutes(
       const [insertedPayment] = await db
         .insert(payments)
         .values({
+          merchantId: order.merchantId,
           orderId: order.id,
           provider: 'stripe',
           stripePaymentIntentId: pi.id,
           idempotencyKey,
           amountCents: order.totalCents,
           currency: order.currency.trim(),
-          status: mapStripeIntentStatus(pi.status)
+          status: mapStripeIntentStatus(pi.status),
+          paymentClassification: 'simulated_sandbox',
+          verificationStatus: 'simulated_not_real',
+          providerEvidenceStatus: 'none'
         })
         .returning({ id: payments.id });
 
@@ -242,7 +500,7 @@ export function registerPaymentRoutes(
         throw new Error('Failed to persist payment attempt.');
       }
 
-      return {
+      const response: PaymentIntentResponseDto = {
         paymentId: insertedPayment.id,
         paymentIntentId: pi.id,
         clientSecret: pi.clientSecret,
@@ -250,19 +508,22 @@ export function registerPaymentRoutes(
         currency: order.currency.trim(),
         sandbox: true
       };
+      return response;
     }
   );
 
   fastify.post<{ Params: { orderId: string } }>(
     '/api/orders/:orderId/cutluy-payment',
-    async (request): Promise<CutluyPaymentResponseDto> => {
+    async (request, reply) => {
       const auth = await authenticateCustomer(request);
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
       const orderId = parseUuid(request.params.orderId, 'orderId');
 
       const [order] = await db
         .select()
         .from(orders)
-        .where(eq(orders.id, orderId))
+        .where(and(eq(orders.id, orderId), eq(orders.merchantId, merchant.merchantId)))
         .limit(1);
 
       if (!order || order.customerId !== auth.customerId) {
@@ -342,6 +603,7 @@ export function registerPaymentRoutes(
       const [insertedPayment] = await db
         .insert(payments)
         .values({
+          merchantId: order.merchantId,
           orderId: order.id,
           provider: 'cutluy',
           stripePaymentIntentId: null,
@@ -351,7 +613,10 @@ export function registerPaymentRoutes(
           idempotencyKey,
           amountCents: order.totalCents,
           currency: created.currency || 'USD',
-          status: mappedStatus
+          status: mappedStatus,
+          paymentClassification: 'real_external',
+          verificationStatus: 'unverified',
+          providerEvidenceStatus: 'webhook_pending'
         })
         .returning({ id: payments.id });
 
@@ -359,7 +624,7 @@ export function registerPaymentRoutes(
         throw new Error('Failed to persist CutLuy payment attempt.');
       }
 
-      return {
+      const cutluyRes: CutluyPaymentResponseDto = {
         paymentId: insertedPayment.id,
         cutluyPaymentId: created.id,
         status: mappedStatus,
@@ -368,19 +633,22 @@ export function registerPaymentRoutes(
         checkoutUrl: created.checkoutUrl,
         qrString: created.qrString
       };
+      return cutluyRes;
     }
   );
 
   fastify.post<{ Params: { orderId: string } }>(
     '/api/orders/:orderId/cancel-unpaid',
-    async (request) => {
+    async (request, reply) => {
       const auth = await authenticateCustomer(request);
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
       const orderId = parseUuid(request.params.orderId, 'orderId');
 
       const [order] = await db
         .select()
         .from(orders)
-        .where(eq(orders.id, orderId))
+        .where(and(eq(orders.id, orderId), eq(orders.merchantId, merchant.merchantId)))
         .limit(1);
 
       if (!order || order.customerId !== auth.customerId) {
@@ -440,6 +708,7 @@ export function registerPaymentRoutes(
         }
 
         await tx.insert(orderStatusEvents).values({
+          merchantId: order.merchantId,
           orderId: order.id,
           fromStatus: 'pending_payment',
           toStatus: 'canceled',
@@ -451,6 +720,8 @@ export function registerPaymentRoutes(
 
       realtimeHub?.publishOrderEvent({
         type: 'order.updated',
+        merchantId: order.merchantId,
+        pickupLocationId: order.pickupLocationId,
         orderId: order.id,
         orderNumber: order.orderNumber,
         customerId: auth.customerId,
@@ -501,7 +772,14 @@ export function registerPaymentRoutes(
       }
 
       let postCommitPaidNotification:
-        | { orderId: string; orderNumber: string; customerId: string; sourcePlatform: string }
+        | {
+            orderId: string;
+            merchantId: string;
+            pickupLocationId: string | null;
+            orderNumber: string;
+            customerId: string;
+            sourcePlatform: string;
+          }
         | null = null;
 
       const outcome = await db.transaction(async (tx) => {
@@ -542,22 +820,30 @@ export function registerPaymentRoutes(
             throw badRequest('AMOUNT_MISMATCH', 'Payment amount mismatch.');
           }
 
+          const now = new Date();
           await tx
             .update(payments)
             .set({
               status: 'succeeded',
               lastErrorCode: null,
               lastErrorMessage: null,
-              updatedAt: new Date()
+              paymentClassification: 'simulated_sandbox',
+              verificationStatus: 'simulated_not_real',
+              providerEvidenceStatus: 'sandbox_succeeded',
+              providerEvidenceAt: now,
+              updatedAt: now
             })
             .where(eq(payments.id, paymentRow.id));
 
-          const now = new Date();
           const [updatedOrder] = await tx
             .update(orders)
             .set({
               status: 'paid',
               paidAt: now,
+              paymentClassification: 'simulated_sandbox',
+              verificationStatus: 'simulated_not_real',
+              providerEvidenceStatus: 'sandbox_succeeded',
+              providerEvidenceAt: now,
               updatedAt: now
             })
             .where(and(eq(orders.id, paymentRow.orderId), eq(orders.status, 'pending_payment')))
@@ -565,18 +851,24 @@ export function registerPaymentRoutes(
 
           if (updatedOrder) {
             await tx.insert(orderStatusEvents).values({
+              merchantId: updatedOrder.merchantId,
               orderId: updatedOrder.id,
               fromStatus: 'pending_payment',
               toStatus: 'paid',
               actorType: 'stripe_webhook',
               actorId: event.id,
-              note: 'Stripe Sandbox payment confirmed'
+              note: 'Stripe Sandbox payment confirmed (test simulation)'
             });
 
             const [customerCart] = await tx
               .select({ id: carts.id })
               .from(carts)
-              .where(eq(carts.customerId, updatedOrder.customerId))
+              .where(
+                and(
+                  eq(carts.merchantId, updatedOrder.merchantId),
+                  eq(carts.customerId, updatedOrder.customerId)
+                )
+              )
               .limit(1);
 
             if (customerCart) {
@@ -585,6 +877,8 @@ export function registerPaymentRoutes(
 
             postCommitPaidNotification = {
               orderId: updatedOrder.id,
+              merchantId: updatedOrder.merchantId,
+              pickupLocationId: updatedOrder.pickupLocationId,
               orderNumber: updatedOrder.orderNumber,
               customerId: updatedOrder.customerId,
               sourcePlatform: updatedOrder.sourcePlatform
@@ -617,12 +911,21 @@ export function registerPaymentRoutes(
       });
 
       const paidNotice = postCommitPaidNotification as
-        | { orderId: string; orderNumber: string; customerId: string; sourcePlatform: string }
+        | {
+            orderId: string;
+            merchantId: string;
+            pickupLocationId: string | null;
+            orderNumber: string;
+            customerId: string;
+            sourcePlatform: string;
+          }
         | null;
 
       if (paidNotice) {
         realtimeHub?.publishOrderEvent({
           type: 'order.updated',
+          merchantId: paidNotice.merchantId,
+          pickupLocationId: paidNotice.pickupLocationId,
           orderId: paidNotice.orderId,
           orderNumber: paidNotice.orderNumber,
           customerId: paidNotice.customerId,
@@ -758,6 +1061,8 @@ export function registerPaymentRoutes(
           if (orderRow.status === 'pending_payment') {
             postCommitRealtimeEvent = {
               type: 'order.updated',
+              merchantId: orderRow.merchantId,
+              pickupLocationId: orderRow.pickupLocationId,
               orderId: orderRow.id,
               orderNumber: orderRow.orderNumber,
               customerId: orderRow.customerId,
@@ -780,6 +1085,8 @@ export function registerPaymentRoutes(
             if (orderRow.status === 'pending_payment') {
               postCommitRealtimeEvent = {
                 type: 'order.updated',
+                merchantId: orderRow.merchantId,
+                pickupLocationId: orderRow.pickupLocationId,
                 orderId: orderRow.id,
                 orderNumber: orderRow.orderNumber,
                 customerId: orderRow.customerId,
@@ -796,6 +1103,8 @@ export function registerPaymentRoutes(
                 status: 'failed',
                 lastErrorCode: 'payment_failed',
                 lastErrorMessage: 'CutLuy KHQR payment failed.',
+                providerEvidenceStatus: 'webhook_failed',
+                providerEvidenceAt: now,
                 updatedAt: now
               })
               .where(eq(payments.id, paymentRow.id));
@@ -803,6 +1112,8 @@ export function registerPaymentRoutes(
             if (orderRow.status === 'pending_payment') {
               postCommitRealtimeEvent = {
                 type: 'order.updated',
+                merchantId: orderRow.merchantId,
+                pickupLocationId: orderRow.pickupLocationId,
                 orderId: orderRow.id,
                 orderNumber: orderRow.orderNumber,
                 customerId: orderRow.customerId,
@@ -830,40 +1141,64 @@ export function registerPaymentRoutes(
             throw badRequest('AMOUNT_MISMATCH', 'CutLuy payment amount mismatch.');
           }
 
+          const preservedPaymentVerify =
+            paymentRow.verificationStatus === 'staff_verified'
+              ? 'staff_verified'
+              : 'provider_evidence_received';
+
           await tx
             .update(payments)
             .set({
               status: 'succeeded',
               lastErrorCode: null,
               lastErrorMessage: null,
+              paymentClassification: 'real_external',
+              providerEvidenceStatus: 'webhook_completed',
+              providerEvidenceAt: now,
+              verificationStatus: preservedPaymentVerify,
               updatedAt: now
             })
             .where(eq(payments.id, paymentRow.id));
 
+          const preservedOrderVerify =
+            orderRow.verificationStatus === 'staff_verified'
+              ? 'staff_verified'
+              : 'provider_evidence_received';
+
           const [updatedOrder] = await tx
             .update(orders)
             .set({
-              status: 'paid',
-              paidAt: now,
+              status: orderRow.status === 'pending_payment' ? 'paid' : orderRow.status,
+              paidAt: orderRow.paidAt ?? now,
+              paymentClassification: 'real_external',
+              providerEvidenceStatus: 'webhook_completed',
+              providerEvidenceAt: now,
+              verificationStatus: preservedOrderVerify,
               updatedAt: now
             })
-            .where(and(eq(orders.id, paymentRow.orderId), eq(orders.status, 'pending_payment')))
+            .where(eq(orders.id, paymentRow.orderId))
             .returning();
 
-          if (updatedOrder) {
+          if (updatedOrder && orderRow.status === 'pending_payment') {
             await tx.insert(orderStatusEvents).values({
+              merchantId: updatedOrder.merchantId,
               orderId: updatedOrder.id,
               fromStatus: 'pending_payment',
               toStatus: 'paid',
               actorType: 'cutluy_webhook',
               actorId: event.payment.id,
-              note: 'CutLuy KHQR payment confirmed'
+              note: 'CutLuy KHQR provider evidence received (awaiting staff verification)'
             });
 
             const [customerCart] = await tx
               .select({ id: carts.id })
               .from(carts)
-              .where(eq(carts.customerId, updatedOrder.customerId))
+              .where(
+                and(
+                  eq(carts.merchantId, updatedOrder.merchantId),
+                  eq(carts.customerId, updatedOrder.customerId)
+                )
+              )
               .limit(1);
 
             if (customerCart) {
@@ -873,6 +1208,8 @@ export function registerPaymentRoutes(
             postCommitPaidNotification = { orderId: updatedOrder.id };
             postCommitRealtimeEvent = {
               type: 'order.updated',
+              merchantId: updatedOrder.merchantId,
+              pickupLocationId: updatedOrder.pickupLocationId,
               orderId: updatedOrder.id,
               orderNumber: updatedOrder.orderNumber,
               customerId: updatedOrder.customerId,

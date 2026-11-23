@@ -17,6 +17,7 @@ import { QuantityStepper } from '../../design-system/QuantityStepper.js';
 import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 
@@ -194,8 +195,9 @@ export function DrinkDetailPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { adapter, isTelegram } = usePlatform();
-  const { customer } = useCustomerAuth();
+  const { customer, continueAsGuest } = useCustomerAuth();
   const { showToast } = useToast();
+  const [startingGuest, setStartingGuest] = useState(false);
 
   usePlatformBackButton(true, () => navigate(editItemId ? '/cart' : '/'));
 
@@ -338,13 +340,14 @@ export function DrinkDetailPage() {
           }),
     onSuccess: (res) => {
       qc.setQueryData(['cart'], res.cart);
+      void qc.invalidateQueries({ queryKey: ['cart'] });
       adapter.triggerHaptic('success');
       showToast(
         editItemId
           ? `Updated ${product!.name} in bag`
           : `Added ${quantity}× ${product!.name} to bag`
       );
-      navigate('/cart');
+      navigate(buildMerchantPath('/cart', getActiveMerchantSlug()));
     },
     onError: (err) => {
       adapter.triggerHaptic('error');
@@ -404,12 +407,21 @@ export function DrinkDetailPage() {
     });
   }
 
-  function handleAddToCart() {
-    if (!product || !product.isAvailable) return;
+  async function handleAddToCart() {
+    if (!product || !product.isAvailable || startingGuest || addMutation.isPending) return;
     if (!customer && !isTelegram) {
-      showToast('Sign in to add drinks to your bag');
-      navigate(`/auth?redirect=${encodeURIComponent(`/drink/${product.slug}`)}`);
-      return;
+      setStartingGuest(true);
+      try {
+        await continueAsGuest({ displayName: 'Guest' });
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not start guest session',
+          'error'
+        );
+        return;
+      } finally {
+        setStartingGuest(false);
+      }
     }
     addMutation.mutate();
   }
@@ -424,7 +436,10 @@ export function DrinkDetailPage() {
         title="Drink not found"
         message="This beverage may have been removed or renamed."
         action={
-          <Link to="/" className="text-[0.875rem] font-semibold underline">
+          <Link
+            to={buildMerchantPath('/', getActiveMerchantSlug())}
+            className="text-[0.875rem] font-semibold underline"
+          >
             Back to Menu
           </Link>
         }
@@ -932,9 +947,9 @@ export function DrinkDetailPage() {
             <Button
               className="pointer-events-auto rounded-full px-6 py-3 text-[0.9375rem] shadow-md"
               disabled={!product.isAvailable}
-              loading={addMutation.isPending}
+              loading={startingGuest || addMutation.isPending}
               loadingLabel={editItemId ? 'Updating…' : 'Adding…'}
-              onClick={handleAddToCart}
+              onClick={() => void handleAddToCart()}
             >
               {product.isAvailable
                 ? editItemId

@@ -43,6 +43,27 @@
       "when": 1795400000000,
       "tag": "0005_promo_banners_and_storage",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795500000000,
+      "tag": "0006_domain1_platform_and_tenancy",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795600000000,
+      "tag": "0007_domain2_rbac_and_catalog",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795700000000,
+      "tag": "0008_nullable_membership_role_id",
+      "breakpoints": true
     }
   ]
 }

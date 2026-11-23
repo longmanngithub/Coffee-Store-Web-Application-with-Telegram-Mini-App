@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, ChevronDown, LayoutGrid, List, Phone, RefreshCw, Send } from 'lucide-react';
+import { Bell, CheckCircle2, ChevronDown, LayoutGrid, List, Phone, RefreshCw, Send, ShieldAlert } from 'lucide-react';
 import { useState } from 'react';
-import { formatUsdCents, type OrderDto, type OrderStatus } from '@coffee/shared';
+import { formatMoney, formatUsdCents, type OrderDto, type OrderStatus } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { CupTicket } from '../../design-system/CupTicket.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
@@ -113,11 +113,68 @@ function CustomerContactChips({ order }: { order: OrderDto }) {
   );
 }
 
+function PaymentClassificationBadge({ order }: { order: OrderDto }) {
+  const isSandbox =
+    order.paymentClassification === 'simulated_sandbox' ||
+    order.latestPayment?.provider === 'stripe';
+
+  if (isSandbox) {
+    return (
+      <span
+        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+        style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+      >
+        Sandbox Test (Excluded)
+      </span>
+    );
+  }
+  if (order.verificationStatus === 'staff_verified') {
+    return (
+      <span
+        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+        style={{ backgroundColor: 'var(--signal-ready-bg)', color: 'var(--signal-ready)' }}
+      >
+        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+        <span>Verified Real</span>
+      </span>
+    );
+  }
+  if (order.verificationStatus === 'provider_evidence_received') {
+    return (
+      <span
+        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+        style={{ backgroundColor: 'var(--signal-preparing-bg)', color: 'var(--signal-preparing)' }}
+      >
+        <ShieldAlert className="h-3 w-3" aria-hidden="true" />
+        <span>KHQR Evidence · Needs Verify</span>
+      </span>
+    );
+  }
+  if (order.verificationStatus === 'rejected' || order.verificationStatus === 'reversed') {
+    return (
+      <span
+        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+        style={{ backgroundColor: 'var(--signal-danger-bg)', color: 'var(--signal-danger)' }}
+      >
+        {order.verificationStatus === 'rejected' ? 'Rejected' : 'Reversed'}
+      </span>
+    );
+  }
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+      style={{ backgroundColor: 'var(--signal-preparing-bg)', color: 'var(--signal-preparing)' }}
+    >
+      Unverified
+    </span>
+  );
+}
+
 export function StaffOrdersPage() {
   const qc = useQueryClient();
   const { showToast } = useToast();
 
-  const [viewMode, setViewMode] = useState<'active' | 'history'>('active');
+  const [viewMode, setViewMode] = useState<'active' | 'pending' | 'history'>('active');
   const [historyLayout, setHistoryLayout] = useState<'list' | 'cards'>('list');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [mobileColumn, setMobileColumn] = useState<ActiveColumn>('paid');
@@ -126,12 +183,56 @@ export function StaffOrdersPage() {
   const [alertTarget, setAlertTarget] = useState<OrderDto | null>(null);
   const [alertMessage, setAlertMessage] = useState('');
 
-  const statusFilter = viewMode === 'active' ? undefined : 'completed,canceled';
+  const statusFilter =
+    viewMode === 'active'
+      ? undefined
+      : viewMode === 'pending'
+        ? 'pending_payment'
+        : 'completed,canceled';
 
   const ordersQuery = useQuery({
     queryKey: ['staff-orders', viewMode],
     queryFn: async () => (await api.staffOrders.list(statusFilter)).orders,
     refetchInterval: viewMode === 'active' ? 5_000 : false
+  });
+
+  const verifyPaymentMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      api.staffOrders.verifyPayment(orderId, { note: 'Verified by staff on order board' }),
+    onSuccess: (res) => {
+      showToast(`Order ${res.order.orderNumber} payment verified as real revenue.`);
+      void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to verify payment.', 'error');
+    }
+  });
+
+  const manualPaymentMutation = useMutation({
+    mutationFn: ({ orderId, method }: { orderId: string; method: 'cash' | 'external_khqr' }) =>
+      api.staffOrders.recordManualPayment(orderId, {
+        method,
+        note: `Recorded manual ${method} payment`
+      }),
+    onSuccess: (res) => {
+      showToast(`Order ${res.order.orderNumber} paid (${res.verification.method}).`);
+      void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to record payment.', 'error');
+    }
+  });
+
+  const correctPaymentMutation = useMutation({
+    mutationFn: ({ orderId, action, note }: { orderId: string; action: 'reject' | 'reverse'; note: string }) =>
+      api.staffOrders.correctPayment(orderId, { action, note }),
+    onSuccess: (res) => {
+      showToast(`Payment verification updated (${res.verification.verificationStatus}).`);
+      void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to correct payment.', 'error');
+    }
   });
 
   const transitionMutation = useMutation({
@@ -220,6 +321,18 @@ export function StaffOrdersPage() {
               }}
             >
               Active Queue
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'pending'}
+              onClick={() => setViewMode('pending')}
+              className="min-h-[36px] rounded-full px-3.5 text-[0.875rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
+              style={{
+                backgroundColor: viewMode === 'pending' ? 'var(--bg-surface)' : 'transparent'
+              }}
+            >
+              Cash / Unpaid
             </button>
             <button
               type="button"
@@ -374,6 +487,15 @@ export function StaffOrdersPage() {
 
                           <CustomerContactChips order={order} />
 
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <PaymentClassificationBadge order={order} />
+                            {order.checkoutCurrency === 'KHR' && order.checkoutTotalMinor ? (
+                              <span className="tabular-nums text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                                {formatMoney(order.checkoutTotalMinor, 'KHR')}
+                              </span>
+                            ) : null}
+                          </div>
+
                           <CupTicket
                             orderNumber={order.orderNumber}
                             totalCents={order.totalCents}
@@ -389,6 +511,24 @@ export function StaffOrdersPage() {
                           />
 
                           <div className="flex flex-col gap-2">
+                            {order.paymentClassification !== 'simulated_sandbox' &&
+                            order.latestPayment?.provider !== 'stripe' &&
+                            order.verificationStatus !== 'staff_verified' ? (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                className="w-full"
+                                loading={
+                                  verifyPaymentMutation.isPending &&
+                                  verifyPaymentMutation.variables === order.id
+                                }
+                                onClick={() => verifyPaymentMutation.mutate(order.id)}
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Verify Real Payment</span>
+                              </Button>
+                            ) : null}
+
                             <Button
                               className="w-full"
                               loading={
@@ -441,6 +581,65 @@ export function StaffOrdersPage() {
             })}
           </div>
         </>
+      ) : viewMode === 'pending' ? (
+        orders.length === 0 ? (
+          <EmptyState
+            title="No unpaid / pending cash orders"
+            message="Pending pickup orders awaiting Cash or External KHQR appear here."
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {orders.map((order) => (
+              <div
+                key={order.id}
+                className="surface-card space-y-3 rounded-2xl p-4"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-mono-ticket text-[1rem] font-bold">{order.orderNumber}</div>
+                    <div className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                      {order.pickupName} · {order.pickupLocationName ?? 'Main Branch'}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="tabular-nums font-bold" style={{ color: 'var(--price-accent)' }}>
+                      {formatUsdCents(order.totalCents)}
+                    </div>
+                    {order.checkoutCurrency === 'KHR' && order.checkoutTotalMinor ? (
+                      <div className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                        {formatMoney(order.checkoutTotalMinor, 'KHR')}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                <PaymentClassificationBadge order={order} />
+                {order.paymentClassification !== 'simulated_sandbox' ? (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        manualPaymentMutation.mutate({ orderId: order.id, method: 'cash' })
+                      }
+                      loading={manualPaymentMutation.isPending}
+                    >
+                      Record Cash Paid
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        manualPaymentMutation.mutate({ orderId: order.id, method: 'external_khqr' })
+                      }
+                      loading={manualPaymentMutation.isPending}
+                    >
+                      Record External KHQR
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )
       ) : orders.length === 0 ? (
         <EmptyState
           title="No completed or canceled orders yet"
@@ -695,14 +894,41 @@ export function StaffOrdersPage() {
                   ) : null}
                 </div>
 
-                {/* Card Footer */}
+                    {/* Card Footer */}
                 <div
-                  className="flex items-center justify-between border-t pt-3"
+                  className="flex flex-wrap items-center justify-between gap-2 border-t pt-3"
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
-                  <span className="text-[0.8125rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {totalCups} {totalCups === 1 ? 'drink' : 'drinks'}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <PaymentClassificationBadge order={order} />
+                    {order.paymentClassification !== 'simulated_sandbox' &&
+                    order.latestPayment?.provider !== 'stripe' &&
+                    order.verificationStatus === 'provider_evidence_received' ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => verifyPaymentMutation.mutate(order.id)}
+                      >
+                        Verify Real
+                      </Button>
+                    ) : null}
+                    {order.paymentClassification !== 'simulated_sandbox' &&
+                    order.verificationStatus === 'staff_verified' ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          correctPaymentMutation.mutate({
+                            orderId: order.id,
+                            action: 'reverse',
+                            note: 'Staff reversed verification'
+                          })
+                        }
+                      >
+                        Reverse
+                      </Button>
+                    ) : null}
+                  </div>
                   <span
                     className="tabular-nums text-[1.0625rem] font-extrabold"
                     style={{ color: 'var(--price-accent)' }}

@@ -1,0 +1,537 @@
+import type { Domain1Permission, StaffRole } from './enums.js';
+
+/** 17 role badge swatches matching the Roles & Permissions color picker. */
+export const ROLE_COLORS = [
+  '#EF4444',
+  '#EC4899',
+  '#D946EF',
+  '#A855F7',
+  '#8B5CF6',
+  '#6366F1',
+  '#3B82F6',
+  '#0EA5E9',
+  '#06B6D4',
+  '#14B8A6',
+  '#10B981',
+  '#22C55E',
+  '#84CC16',
+  '#A16207',
+  '#D97706',
+  '#EA580C',
+  '#F97316'
+] as const;
+
+export type PermissionCategoryKey =
+  | 'orders'
+  | 'payments'
+  | 'catalog'
+  | 'store'
+  | 'team'
+  | 'security';
+
+export interface PermissionDefinition {
+  key: Domain1Permission;
+  categoryKey: PermissionCategoryKey;
+  categoryLabel: string;
+  title: string;
+  description: string;
+  scope: 'merchant' | 'platform';
+}
+
+export const PERMISSION_CATEGORIES: ReadonlyArray<{
+  key: PermissionCategoryKey;
+  label: string;
+}> = [
+  { key: 'orders', label: 'Order & Queue Operations' },
+  { key: 'payments', label: 'Payment & Financial Ledger' },
+  { key: 'catalog', label: 'Catalog, Menu & Pricing' },
+  { key: 'store', label: 'Branch & Store Configuration' },
+  { key: 'team', label: 'Team, Roles & Customers' },
+  { key: 'security', label: 'Security, Audit & Platform' }
+];
+
+export const PERMISSION_CATALOG: ReadonlyArray<PermissionDefinition> = [
+  // Orders (6)
+  {
+    key: 'orders.read',
+    categoryKey: 'orders',
+    categoryLabel: 'Order & Queue Operations',
+    title: 'View Order Queue',
+    description: 'Opens the live pickup board, ticket details, and historical orders.',
+    scope: 'merchant'
+  },
+  {
+    key: 'orders.fulfill',
+    categoryKey: 'orders',
+    categoryLabel: 'Order & Queue Operations',
+    title: 'Fulfill Pickup Orders',
+    description: 'Advances orders across preparing, ready for pickup, and completed stages.',
+    scope: 'merchant'
+  },
+  {
+    key: 'orders.cancel',
+    categoryKey: 'orders',
+    categoryLabel: 'Order & Queue Operations',
+    title: 'Cancel Active Orders',
+    description: 'Allows canceling orders with a mandatory documented reason.',
+    scope: 'merchant'
+  },
+  {
+    key: 'orders.issue_alert',
+    categoryKey: 'orders',
+    categoryLabel: 'Order & Queue Operations',
+    title: 'Send Order Issue Alerts',
+    description: 'Dispatches Telegram/email customer issue alerts from the pickup queue.',
+    scope: 'merchant'
+  },
+  {
+    key: 'orders.notes.write',
+    categoryKey: 'orders',
+    categoryLabel: 'Order & Queue Operations',
+    title: 'Add Preparation Notes',
+    description: 'Records internal preparation updates and pickup notes on order timelines.',
+    scope: 'merchant'
+  },
+  {
+    key: 'orders.export',
+    categoryKey: 'orders',
+    categoryLabel: 'Order & Queue Operations',
+    title: 'Export Order & Ticket Data',
+    description: 'Exports filtered order lists and ticket logs for offline reconciliation.',
+    scope: 'merchant'
+  },
+
+  // Payments (6)
+  {
+    key: 'payments.read',
+    categoryKey: 'payments',
+    categoryLabel: 'Payment & Financial Ledger',
+    title: 'View Payment Status & Ledger',
+    description: 'Displays payment classifications, provider evidence, and verification history.',
+    scope: 'merchant'
+  },
+  {
+    key: 'payments.verify',
+    categoryKey: 'payments',
+    categoryLabel: 'Payment & Financial Ledger',
+    title: 'Verify Real External Payments',
+    description: 'Confirms CutLuy KHQR and external bank evidence into verified real revenue.',
+    scope: 'merchant'
+  },
+  {
+    key: 'payments.record_manual',
+    categoryKey: 'payments',
+    categoryLabel: 'Payment & Financial Ledger',
+    title: 'Record Cash & Direct KHQR',
+    description: 'Marks counter cash and external KHQR receipts as paid and staff-verified.',
+    scope: 'merchant'
+  },
+  {
+    key: 'payments.correct',
+    categoryKey: 'payments',
+    categoryLabel: 'Payment & Financial Ledger',
+    title: 'Reject or Reverse Verifications',
+    description: 'Appends corrective reversal or rejection entries to the verification ledger.',
+    scope: 'merchant'
+  },
+  {
+    key: 'reports.revenue.read',
+    categoryKey: 'payments',
+    categoryLabel: 'Payment & Financial Ledger',
+    title: 'View Verified Revenue Analytics',
+    description: 'Unlocks revenue KPIs, 7-day trend charts, and verified top-seller summaries.',
+    scope: 'merchant'
+  },
+  {
+    key: 'merchant.exchange_rates.manage',
+    categoryKey: 'payments',
+    categoryLabel: 'Payment & Financial Ledger',
+    title: 'Manage KHR Exchange Rates',
+    description: 'Updates USD-to-KHR conversion rates and 100-riel rounding rules.',
+    scope: 'merchant'
+  },
+
+  // Catalog (6)
+  {
+    key: 'catalog.read',
+    categoryKey: 'catalog',
+    categoryLabel: 'Catalog, Menu & Pricing',
+    title: 'View Merchant Menu Catalog',
+    description: 'Reads drinks, categories, modifier groups, pricing, and banner schedules.',
+    scope: 'merchant'
+  },
+  {
+    key: 'catalog.write',
+    categoryKey: 'catalog',
+    categoryLabel: 'Catalog, Menu & Pricing',
+    title: 'Create & Edit Menu Items',
+    description: 'Creates, edits, archives, and reorders drinks, categories, and prices.',
+    scope: 'merchant'
+  },
+  {
+    key: 'catalog.modifiers.write',
+    categoryKey: 'catalog',
+    categoryLabel: 'Catalog, Menu & Pricing',
+    title: 'Manage Drink Modifier Groups',
+    description: 'Configures sizes, sweetness, milk options, ice levels, and temperature gating.',
+    scope: 'merchant'
+  },
+  {
+    key: 'catalog.availability.toggle',
+    categoryKey: 'catalog',
+    categoryLabel: 'Catalog, Menu & Pricing',
+    title: 'Toggle Stock Availability',
+    description: 'Immediately marks drinks and add-ons sold out or back in stock.',
+    scope: 'merchant'
+  },
+  {
+    key: 'catalog.import_export',
+    categoryKey: 'catalog',
+    categoryLabel: 'Catalog, Menu & Pricing',
+    title: 'Bulk CSV Catalog Import & Export',
+    description: 'Imports and exports menu categories and drink catalogs via CSV.',
+    scope: 'merchant'
+  },
+  {
+    key: 'catalog.promotions.manage',
+    categoryKey: 'catalog',
+    categoryLabel: 'Catalog, Menu & Pricing',
+    title: 'Manage Storefront Banners',
+    description: 'Publishes, schedules, reorders, and localizes promotional storefront banners.',
+    scope: 'merchant'
+  },
+
+  // Branch & Store (6)
+  {
+    key: 'merchant.settings.read',
+    categoryKey: 'store',
+    categoryLabel: 'Branch & Store Configuration',
+    title: 'View Store Settings & Quotas',
+    description: 'Reads merchant store profile, operating hours, and CutLuy usage status.',
+    scope: 'merchant'
+  },
+  {
+    key: 'merchant.settings.write',
+    categoryKey: 'store',
+    categoryLabel: 'Branch & Store Configuration',
+    title: 'Edit Storefront Settings',
+    description: 'Updates store branding, pickup instructions, open status, and locales.',
+    scope: 'merchant'
+  },
+  {
+    key: 'merchant.branches.read',
+    categoryKey: 'store',
+    categoryLabel: 'Branch & Store Configuration',
+    title: 'View Branch Directory',
+    description: 'Lists merchant pickup branches, addresses, coordinates, and open states.',
+    scope: 'merchant'
+  },
+  {
+    key: 'merchant.branches.manage',
+    categoryKey: 'store',
+    categoryLabel: 'Branch & Store Configuration',
+    title: 'Create & Edit Branches',
+    description: 'Creates new pickup branches within plan limits and updates branch details.',
+    scope: 'merchant'
+  },
+  {
+    key: 'merchant.branches.overrides',
+    categoryKey: 'store',
+    categoryLabel: 'Branch & Store Configuration',
+    title: 'Manage Branch Price & Stock Overrides',
+    description: 'Applies per-branch pricing overrides and branch-specific item availability.',
+    scope: 'merchant'
+  },
+  {
+    key: 'merchant.integrations.read',
+    categoryKey: 'store',
+    categoryLabel: 'Branch & Store Configuration',
+    title: 'View Integration Configuration',
+    description: 'Displays Telegram bot, Stripe Sandbox test mode, and CutLuy QR status.',
+    scope: 'merchant'
+  },
+
+  // Team, Roles & Customers (6)
+  {
+    key: 'merchant.team.read',
+    categoryKey: 'team',
+    categoryLabel: 'Team, Roles & Customers',
+    title: 'View Merchant Team Roster',
+    description: 'Lists staff memberships, branch scope assignments, and active statuses.',
+    scope: 'merchant'
+  },
+  {
+    key: 'merchant.team.manage',
+    categoryKey: 'team',
+    categoryLabel: 'Team, Roles & Customers',
+    title: 'Manage Staff Members & Scopes',
+    description: 'Invites staff accounts, assigns branch scopes, resets passwords, or deactivates access.',
+    scope: 'merchant'
+  },
+  {
+    key: 'merchant.roles.read',
+    categoryKey: 'team',
+    categoryLabel: 'Team, Roles & Customers',
+    title: 'View Roles & Permission Matrix',
+    description: 'Inspects system and custom roles alongside assigned permission toggles.',
+    scope: 'merchant'
+  },
+  {
+    key: 'merchant.roles.manage',
+    categoryKey: 'team',
+    categoryLabel: 'Team, Roles & Customers',
+    title: 'Create & Edit Custom Roles',
+    description: 'Creates, customizes, deletes custom roles, and assigns role members.',
+    scope: 'merchant'
+  },
+  {
+    key: 'customers.read',
+    categoryKey: 'team',
+    categoryLabel: 'Team, Roles & Customers',
+    title: 'View Customer Directory',
+    description: 'Reads merchant-scoped customers, linked channels, and verified order spend.',
+    scope: 'merchant'
+  },
+  {
+    key: 'customers.privacy.manage',
+    categoryKey: 'team',
+    categoryLabel: 'Team, Roles & Customers',
+    title: 'Manage Privacy & Consent Records',
+    description: 'Oversees marketing opt-in state and data export/anonymization requests.',
+    scope: 'merchant'
+  },
+
+  // Security, Audit & Platform (6)
+  {
+    key: 'audit.read',
+    categoryKey: 'security',
+    categoryLabel: 'Security, Audit & Platform',
+    title: 'View Merchant Audit Log',
+    description: 'Inspects immutable security, role, payment verification, and branch audit events.',
+    scope: 'merchant'
+  },
+  {
+    key: 'notifications.read',
+    categoryKey: 'security',
+    categoryLabel: 'Security, Audit & Platform',
+    title: 'View Notification Outbox',
+    description: 'Inspects customer and staff delivery attempts across email and Telegram.',
+    scope: 'merchant'
+  },
+  {
+    key: 'platform.merchants.review',
+    categoryKey: 'security',
+    categoryLabel: 'Security, Audit & Platform',
+    title: 'Review Onboarding Applications (Platform)',
+    description: 'Platform-level access to review merchant applications and merchant list.',
+    scope: 'platform'
+  },
+  {
+    key: 'platform.merchants.manage',
+    categoryKey: 'security',
+    categoryLabel: 'Security, Audit & Platform',
+    title: 'Approve & Suspend Merchants (Platform)',
+    description: 'Platform-level authority to provision tenants and suspend/reactivate accounts.',
+    scope: 'platform'
+  },
+  {
+    key: 'platform.plans.manage',
+    categoryKey: 'security',
+    categoryLabel: 'Security, Audit & Platform',
+    title: 'Manage SaaS Plans & Quotas (Platform)',
+    description: 'Platform-level authority to define plans and assign manual SaaS subscriptions.',
+    scope: 'platform'
+  },
+  {
+    key: 'platform.audit.read',
+    categoryKey: 'security',
+    categoryLabel: 'Security, Audit & Platform',
+    title: 'View Platform Audit & Reconciliation (Platform)',
+    description: 'Platform-level read access to cross-tenant logs and migration reports.',
+    scope: 'platform'
+  }
+];
+
+export const MERCHANT_PERMISSION_CATALOG: ReadonlyArray<PermissionDefinition> =
+  PERMISSION_CATALOG.filter((p) => p.scope === 'merchant');
+
+const MERCHANT_PERMISSION_SET = new Set<Domain1Permission>(
+  MERCHANT_PERMISSION_CATALOG.map((p) => p.key)
+);
+
+const ALL_PERMISSION_SET = new Set<Domain1Permission>(PERMISSION_CATALOG.map((p) => p.key));
+
+export interface PermissionTreeNode {
+  permission: PermissionDefinition;
+  depth: 0 | 1 | 2;
+  parentKey?: Domain1Permission;
+}
+
+const ORDERED_PERMISSION_SPECS: ReadonlyArray<{
+  key: Domain1Permission;
+  depth: 0 | 1 | 2;
+  parentKey?: Domain1Permission;
+}> = [
+  // Orders (6)
+  { key: 'orders.fulfill', depth: 0 },
+  { key: 'orders.read', depth: 1, parentKey: 'orders.fulfill' },
+  { key: 'orders.cancel', depth: 1, parentKey: 'orders.fulfill' },
+  { key: 'orders.issue_alert', depth: 1, parentKey: 'orders.fulfill' },
+  { key: 'orders.notes.write', depth: 1, parentKey: 'orders.fulfill' },
+  { key: 'orders.export', depth: 0 },
+
+  // Payments (6)
+  { key: 'payments.read', depth: 0 },
+  { key: 'payments.verify', depth: 0 },
+  { key: 'payments.record_manual', depth: 0 },
+  { key: 'payments.correct', depth: 0 },
+  { key: 'reports.revenue.read', depth: 0 },
+  { key: 'merchant.exchange_rates.manage', depth: 0 },
+
+  // Catalog (6)
+  { key: 'catalog.write', depth: 0 },
+  { key: 'catalog.read', depth: 1, parentKey: 'catalog.write' },
+  { key: 'catalog.modifiers.write', depth: 1, parentKey: 'catalog.write' },
+  { key: 'catalog.availability.toggle', depth: 1, parentKey: 'catalog.write' },
+  { key: 'catalog.import_export', depth: 1, parentKey: 'catalog.write' },
+  { key: 'catalog.promotions.manage', depth: 1, parentKey: 'catalog.write' },
+
+  // Store & Branches (6)
+  { key: 'merchant.settings.write', depth: 0 },
+  { key: 'merchant.settings.read', depth: 1, parentKey: 'merchant.settings.write' },
+  { key: 'merchant.integrations.read', depth: 2, parentKey: 'merchant.settings.read' },
+  { key: 'merchant.branches.manage', depth: 0 },
+  { key: 'merchant.branches.read', depth: 1, parentKey: 'merchant.branches.manage' },
+  { key: 'merchant.branches.overrides', depth: 1, parentKey: 'merchant.branches.manage' },
+
+  // Team, Roles & Customers (6)
+  { key: 'merchant.team.manage', depth: 0 },
+  { key: 'merchant.team.read', depth: 1, parentKey: 'merchant.team.manage' },
+  { key: 'merchant.roles.manage', depth: 0 },
+  { key: 'merchant.roles.read', depth: 1, parentKey: 'merchant.roles.manage' },
+  { key: 'customers.read', depth: 0 },
+  { key: 'customers.privacy.manage', depth: 0 },
+
+  // Security & Audit (2 merchant)
+  { key: 'audit.read', depth: 0 },
+  { key: 'notifications.read', depth: 0 }
+];
+
+const PERM_BY_KEY = new Map<Domain1Permission, PermissionDefinition>(
+  MERCHANT_PERMISSION_CATALOG.map((p) => [p.key, p])
+);
+
+/** Returns merchant permissions grouped by category with parent->child tree depth. */
+export function buildMerchantPermissionTree(): Array<{
+  key: PermissionCategoryKey;
+  label: string;
+  items: PermissionTreeNode[];
+}> {
+  return PERMISSION_CATEGORIES.map((cat) => {
+    const items: PermissionTreeNode[] = [];
+    for (const spec of ORDERED_PERMISSION_SPECS) {
+      const def = PERM_BY_KEY.get(spec.key);
+      if (def && def.categoryKey === cat.key) {
+        items.push({
+          permission: def,
+          depth: spec.depth,
+          ...(spec.parentKey ? { parentKey: spec.parentKey } : {})
+        });
+      }
+    }
+    return { ...cat, items };
+  }).filter((cat) => cat.items.length > 0);
+}
+
+export const PERMISSION_IMPLICATIONS: Readonly<
+  Partial<Record<Domain1Permission, readonly Domain1Permission[]>>
+> = {
+  'orders.read': ['payments.read'],
+  'orders.fulfill': ['orders.read', 'orders.cancel', 'orders.issue_alert', 'orders.notes.write'],
+  'catalog.write': [
+    'catalog.read',
+    'catalog.modifiers.write',
+    'catalog.availability.toggle',
+    'catalog.import_export',
+    'catalog.promotions.manage'
+  ],
+  'merchant.settings.read': ['merchant.branches.read', 'merchant.integrations.read'],
+  'merchant.settings.write': ['merchant.settings.read', 'merchant.exchange_rates.manage'],
+  'merchant.branches.manage': ['merchant.branches.read', 'merchant.branches.overrides'],
+  'merchant.team.manage': ['merchant.team.read', 'merchant.roles.read'],
+  'merchant.roles.manage': ['merchant.roles.read', 'merchant.team.read']
+};
+
+/**
+ * Resolve effective permissions for a principal, expanding parent grants to implied
+ * granular permissions while strictly blocking `platform.*` from merchant roles.
+ */
+export function resolveEffectivePermissions(
+  granted: Iterable<string> | null | undefined,
+  roleKey?: string
+): Set<Domain1Permission> {
+  if (roleKey === 'merchant_owner') {
+    return new Set<Domain1Permission>(MERCHANT_PERMISSION_SET);
+  }
+
+  const resolved = new Set<Domain1Permission>();
+  if (!granted) {
+    return resolved;
+  }
+
+  const queue: Domain1Permission[] = [];
+  for (const raw of granted) {
+    if (ALL_PERMISSION_SET.has(raw as Domain1Permission)) {
+      const perm = raw as Domain1Permission;
+      if (!resolved.has(perm)) {
+        resolved.add(perm);
+        queue.push(perm);
+      }
+    }
+  }
+
+  while (queue.length > 0) {
+    const current = queue.pop()!;
+    const implied = PERMISSION_IMPLICATIONS[current];
+    if (!implied) continue;
+    for (const child of implied) {
+      if (!resolved.has(child)) {
+        resolved.add(child);
+        queue.push(child);
+      }
+    }
+  }
+
+  return resolved;
+}
+
+export function hasPermission(
+  granted: Iterable<string> | null | undefined,
+  required: Domain1Permission,
+  roleKey?: string
+): boolean {
+  return resolveEffectivePermissions(granted, roleKey).has(required);
+}
+
+export const ADMIN_TIER_PERMISSIONS: readonly Domain1Permission[] = [
+  'merchant.team.manage',
+  'merchant.roles.manage',
+  'merchant.settings.write',
+  'merchant.branches.manage',
+  'catalog.write',
+  'payments.verify',
+  'payments.correct',
+  'reports.revenue.read'
+];
+
+export function inferLegacyStaffRole(
+  permissions: Iterable<string> | null | undefined,
+  roleKey?: string
+): StaffRole {
+  if (roleKey === 'merchant_owner' || roleKey === 'branch_manager') {
+    return 'admin';
+  }
+  const effective = resolveEffectivePermissions(permissions, roleKey);
+  return ADMIN_TIER_PERMISSIONS.some((p) => effective.has(p)) ? 'admin' : 'staff';
+}
+

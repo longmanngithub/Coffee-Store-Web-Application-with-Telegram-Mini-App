@@ -10,10 +10,16 @@ import {
   type ReactNode
 } from 'react';
 import type { PickupLocationDto } from '@coffee/shared';
+import { useLocation } from 'react-router';
 import { api } from '../../lib/apiClient.js';
+import { getMerchantSlugFromPathname } from '../../lib/tenantPath.js';
 import { findNearestBranch, haversineKm, type LatLngPoint } from './geo.js';
 
-const STORAGE_KEY = 'kampot_pickup_location_id';
+const STORAGE_KEY_PREFIX = 'kampot_pickup_location_id';
+
+function storageKeyForSlug(slug: string): string {
+  return `${STORAGE_KEY_PREFIX}:${slug}`;
+}
 
 interface PickupLocationContextValue {
   locations: PickupLocationDto[];
@@ -30,18 +36,18 @@ interface PickupLocationContextValue {
 
 const PickupLocationContext = createContext<PickupLocationContextValue | null>(null);
 
-function readStoredLocationId(): string | null {
+function readStoredLocationId(slug: string): string | null {
   try {
-    return typeof window !== 'undefined' ? window.localStorage.getItem(STORAGE_KEY) : null;
+    return typeof window !== 'undefined' ? window.localStorage.getItem(storageKeyForSlug(slug)) : null;
   } catch {
     return null;
   }
 }
 
-function writeStoredLocationId(id: string): void {
+function writeStoredLocationId(slug: string, id: string): void {
   try {
     if (typeof window !== 'undefined') {
-      window.localStorage.setItem(STORAGE_KEY, id);
+      window.localStorage.setItem(storageKeyForSlug(slug), id);
     }
   } catch {
     // Ignore storage quota / private-mode restrictions.
@@ -49,15 +55,23 @@ function writeStoredLocationId(id: string): void {
 }
 
 export function PickupLocationProvider({ children }: { children: ReactNode }) {
-  const initialStoredId = useRef<string | null>(readStoredLocationId());
+  const { pathname } = useLocation();
+  const activeSlug = getMerchantSlugFromPathname(pathname) ?? 'kampot-coffee';
+  const initialStoredId = useRef<string | null>(readStoredLocationId(activeSlug));
   const [selectedId, setSelectedId] = useState<string | null>(() => initialStoredId.current);
   const [userCoords, setUserCoords] = useState<LatLngPoint | null>(null);
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
   const hasManualChoiceRef = useRef(Boolean(initialStoredId.current));
 
+  useEffect(() => {
+    const nextStored = readStoredLocationId(activeSlug);
+    hasManualChoiceRef.current = Boolean(nextStored);
+    setSelectedId(nextStored);
+  }, [activeSlug]);
+
   const storeQuery = useQuery({
-    queryKey: ['store'],
+    queryKey: ['store', activeSlug],
     queryFn: () => api.store.get(),
     staleTime: 30_000
   });
@@ -114,9 +128,9 @@ export function PickupLocationProvider({ children }: { children: ReactNode }) {
     const nearest = findNearestBranch(locations, userCoords);
     if (nearest) {
       setSelectedId(nearest.branch.id);
-      writeStoredLocationId(nearest.branch.id);
+      writeStoredLocationId(activeSlug, nearest.branch.id);
     }
-  }, [userCoords, locations]);
+  }, [userCoords, locations, activeSlug]);
 
   const selectedLocation = useMemo(() => {
     if (locations.length === 0) return null;
@@ -140,15 +154,18 @@ export function PickupLocationProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (selectedLocation && selectedLocation.id !== selectedId) {
       setSelectedId(selectedLocation.id);
-      writeStoredLocationId(selectedLocation.id);
+      writeStoredLocationId(activeSlug, selectedLocation.id);
     }
-  }, [selectedLocation, selectedId]);
+  }, [selectedLocation, selectedId, activeSlug]);
 
-  const selectLocation = useCallback((locationId: string) => {
-    hasManualChoiceRef.current = true;
-    setSelectedId(locationId);
-    writeStoredLocationId(locationId);
-  }, []);
+  const selectLocation = useCallback(
+    (locationId: string) => {
+      hasManualChoiceRef.current = true;
+      setSelectedId(locationId);
+      writeStoredLocationId(activeSlug, locationId);
+    },
+    [activeSlug]
+  );
 
   const selectNearestBranch = useCallback(
     async (options?: { selectOnSuccess?: boolean }): Promise<PickupLocationDto | null> => {
@@ -174,7 +191,7 @@ export function PickupLocationProvider({ children }: { children: ReactNode }) {
             if (nearest && options?.selectOnSuccess !== false) {
               hasManualChoiceRef.current = true;
               setSelectedId(nearest.branch.id);
-              writeStoredLocationId(nearest.branch.id);
+              writeStoredLocationId(activeSlug, nearest.branch.id);
             }
             resolve(nearest?.branch ?? null);
           },

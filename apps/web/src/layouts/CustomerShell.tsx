@@ -1,34 +1,51 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Home, MapPin, ReceiptText, ShoppingBag, User } from 'lucide-react';
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation, useParams } from 'react-router';
 import { BrandMark } from '../design-system/BrandMark.js';
 import { Button } from '../design-system/Button.js';
 import { ErrorBanner } from '../design-system/Feedback.js';
 import { StoreOpenBadge } from '../design-system/StatusBadge.js';
 import { useCustomerAuth } from '../features/auth/CustomerAuthContext.js';
-import { api } from '../lib/apiClient.js';
+import { api, setExplicitMerchantSlug } from '../lib/apiClient.js';
+import { useI18n } from '../lib/i18n.js';
+import { buildMerchantPath } from '../lib/tenantPath.js';
 import { useCustomerOrderStream } from '../lib/useOrderEvents.js';
 import { usePlatform } from '../platform/context.js';
 
 type MobileTabKey = 'home' | 'orders' | 'cart' | 'account';
 
 function getActiveMobileTab(pathname: string): MobileTabKey | null {
-  if (pathname === '/' || pathname.startsWith('/drink/')) return 'home';
-  if (pathname === '/orders' || pathname.startsWith('/orders/')) return 'orders';
-  if (pathname === '/cart' || pathname.startsWith('/checkout')) return 'cart';
-  if (pathname === '/auth') return 'account';
+  const normalized = pathname.replace(/^\/m\/[a-z0-9-]+/i, '') || '/';
+  if (normalized === '/' || normalized.startsWith('/drink/')) return 'home';
+  if (normalized === '/orders' || normalized.startsWith('/orders/')) return 'orders';
+  if (normalized === '/cart' || normalized.startsWith('/checkout')) return 'cart';
+  if (normalized === '/auth') return 'account';
   return null;
 }
 
 export function CustomerShell() {
   const { isTelegram } = usePlatform();
   const { customer, authError, refreshCustomer } = useCustomerAuth();
+  const { locale, toggleLocale, t } = useI18n();
+  const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
+  const queryClient = useQueryClient();
   const location = useLocation();
-  const isMapRoute = location.pathname === '/map';
-  const isOrderDetailRoute = /^\/orders\/[^/]+$/.test(location.pathname);
+  const normalizedPath = location.pathname.replace(/^\/m\/[a-z0-9-]+/i, '') || '/';
+  const isMapRoute = normalizedPath === '/map';
+  const isOrderDetailRoute = /^\/orders\/[^/]+$/.test(normalizedPath);
   const isFullBleedRoute = isMapRoute || isOrderDetailRoute;
   const activeMobileTab = getActiveMobileTab(location.pathname);
+
+  useEffect(() => {
+    setExplicitMerchantSlug(merchantSlug);
+    void queryClient.invalidateQueries({ queryKey: ['store'] });
+    void queryClient.invalidateQueries({ queryKey: ['menu'] });
+    void queryClient.invalidateQueries({ queryKey: ['cart'] });
+    void queryClient.invalidateQueries({ queryKey: ['orders'] });
+  }, [merchantSlug, queryClient]);
+
+  const toTenant = (p: string) => buildMerchantPath(p, merchantSlug);
 
   useCustomerOrderStream(Boolean(customer));
 
@@ -78,15 +95,16 @@ export function CustomerShell() {
     return () => observer.disconnect();
   }, [measureActivePill]);
 
+  const activeKey = merchantSlug ?? 'kampot-coffee';
   const storeQuery = useQuery({
-    queryKey: ['store'],
+    queryKey: ['store', activeKey, locale],
     queryFn: () => api.store.get(),
     select: (data) => data.store,
     staleTime: 30_000
   });
 
   const cartQuery = useQuery({
-    queryKey: ['cart'],
+    queryKey: ['cart', activeKey],
     queryFn: async () => (await api.cart.get()).cart,
     enabled: Boolean(customer)
   });
@@ -111,26 +129,26 @@ export function CustomerShell() {
         }}
       >
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-          <Link to="/" className="shrink-0 rounded-xl focus-visible:outline-2">
+          <Link to={toTenant('/')} className="shrink-0 rounded-xl focus-visible:outline-2">
             <BrandMark storeName={store?.storeName ?? 'Kampot Coffee'} compact />
           </Link>
 
           {/* Desktop Navigation (>=768px) */}
           <nav aria-label="Main navigation" className="hidden items-center gap-1 md:flex">
-            <DesktopNavLink to="/" end>
-              Menu
+            <DesktopNavLink to={toTenant('/')} end>
+              {t('nav.menu')}
             </DesktopNavLink>
-            <DesktopNavLink to="/orders">Orders</DesktopNavLink>
-            <DesktopNavLink to="/map">
+            <DesktopNavLink to={toTenant('/orders')}>{t('nav.orders')}</DesktopNavLink>
+            <DesktopNavLink to={toTenant('/map')}>
               <span className="inline-flex items-center gap-1.5">
                 <MapPin className="h-4 w-4" aria-hidden="true" />
-                <span>Map</span>
+                <span>{t('nav.map')}</span>
               </span>
             </DesktopNavLink>
-            <DesktopNavLink to="/cart">
+            <DesktopNavLink to={toTenant('/cart')}>
               <span className="inline-flex items-center gap-1.5">
                 <ShoppingBag className="h-4 w-4" aria-hidden="true" />
-                <span>Bag</span>
+                <span>{t('nav.cart')}</span>
                 {cartCount > 0 ? (
                   <span
                     key={cartCount}
@@ -146,13 +164,26 @@ export function CustomerShell() {
               </span>
             </DesktopNavLink>
             {!isTelegram ? (
-              <DesktopNavLink to="/auth">
-                {customer ? customer.displayName.split(' ')[0] : 'Sign In'}
+              <DesktopNavLink to={toTenant('/auth')}>
+                {customer ? customer.displayName.split(' ')[0] : t('auth.sign_in')}
               </DesktopNavLink>
             ) : null}
           </nav>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleLocale}
+              aria-label="Switch language"
+              className="rounded-full border px-2.5 py-1 text-[0.75rem] font-semibold transition-colors"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-subtle)',
+                color: 'var(--text-primary)'
+              }}
+            >
+              {locale === 'en' ? 'ខ្មែរ' : 'EN'}
+            </button>
             {store ? <StoreOpenBadge isOpen={store.isOpen} /> : null}
           </div>
         </div>
@@ -211,7 +242,7 @@ export function CustomerShell() {
                   : 'Kampot Coffee · Phnom Penh'}
               </span>
               <Link
-                to="/map"
+                to={toTenant('/map')}
                 className="inline-flex items-center gap-1 font-semibold underline-offset-4 hover:underline"
                 style={{ color: 'var(--accent-primary)' }}
               >
@@ -221,33 +252,42 @@ export function CustomerShell() {
             </div>
             <div className="flex flex-wrap items-center gap-4">
               <Link
-                to="/legal/terms"
+                to={toTenant('/legal/terms')}
                 className="font-medium underline-offset-4 hover:underline"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 Terms of Service
               </Link>
               <Link
-                to="/legal/privacy"
+                to={toTenant('/legal/privacy')}
                 className="font-medium underline-offset-4 hover:underline"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 Privacy Policy
               </Link>
               <Link
-                to="/legal/compliance"
+                to={toTenant('/legal/compliance')}
                 className="font-medium underline-offset-4 hover:underline"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 Compliance &amp; Allergens
               </Link>
               <Link
-                to="/staff/dashboard"
+                to={toTenant('/staff/dashboard')}
                 className="font-medium underline-offset-4 hover:underline"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Staff Portal
+                {t('nav.staff')}
               </Link>
+              {customer?.platformRole ? (
+                <Link
+                  to="/platform"
+                  className="font-semibold underline-offset-4 hover:underline"
+                  style={{ color: 'var(--accent-primary)' }}
+                >
+                  {t('nav.platform')}
+                </Link>
+              ) : null}
             </div>
           </div>
         </footer>
@@ -289,19 +329,19 @@ export function CustomerShell() {
           />
 
           <MobileTabLink
-            to="/"
+            to={toTenant('/')}
             end
             icon={Home}
-            label="Home"
+            label={t('nav.menu')}
             active={activeMobileTab === 'home'}
             linkRef={(el) => {
               tabRefs.current.home = el;
             }}
           />
           <MobileTabLink
-            to="/orders"
+            to={toTenant('/orders')}
             icon={ReceiptText}
-            label="Orders"
+            label={t('nav.orders')}
             active={activeMobileTab === 'orders'}
             linkRef={(el) => {
               tabRefs.current.orders = el;
@@ -311,7 +351,7 @@ export function CustomerShell() {
           {/* Pop-Out Circular Center Map Button (absolutely positioned so it never shifts sibling tabs) */}
           <div className="relative flex h-11 items-center justify-center">
             <NavLink
-              to="/map"
+              to={toTenant('/map')}
               aria-label="View Store Map"
               title="Store Map"
               className="absolute -top-4 flex h-[54px] w-[54px] items-center justify-center rounded-full border-2 transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-95 motion-reduce:transition-none"
@@ -326,14 +366,14 @@ export function CustomerShell() {
               })}
             >
               <MapPin className="h-6 w-6" strokeWidth={2.25} aria-hidden="true" />
-              <span className="sr-only">Map</span>
+              <span className="sr-only">{t('nav.map')}</span>
             </NavLink>
           </div>
 
           <MobileTabLink
-            to="/cart"
+            to={toTenant('/cart')}
             icon={ShoppingBag}
-            label="Bag"
+            label={t('nav.cart')}
             active={activeMobileTab === 'cart'}
             badge={cartCount > 0 ? cartCount : undefined}
             linkRef={(el) => {
@@ -341,9 +381,9 @@ export function CustomerShell() {
             }}
           />
           <MobileTabLink
-            to="/auth"
+            to={toTenant('/auth')}
             icon={User}
-            label={isTelegram || customer ? 'Account' : 'Sign In'}
+            label={isTelegram || customer ? t('nav.account') : t('auth.sign_in')}
             active={activeMobileTab === 'account'}
             linkRef={(el) => {
               tabRefs.current.account = el;

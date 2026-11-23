@@ -18,6 +18,7 @@ interface CustomerAuthContextValue {
   isLoading: boolean;
   authError: string | null;
   login: (payload: { email: string; password: string }) => Promise<CustomerDto>;
+  continueAsGuest: (payload?: { displayName?: string; phone?: string }) => Promise<CustomerDto>;
   register: (payload: {
     email: string;
     password: string;
@@ -73,6 +74,23 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  const continueAsGuest = useCallback(
+    async (payload?: { displayName?: string; phone?: string }) => {
+      const res = await api.auth.guest({
+        displayName: payload?.displayName?.trim() || 'Guest',
+        ...(payload?.phone ? { phone: payload.phone } : {})
+      });
+      setTelegramSessionToken(null);
+      setCustomer(res.customer);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['cart'] }),
+        qc.invalidateQueries({ queryKey: ['orders'] })
+      ]);
+      return res.customer;
+    },
+    [qc]
+  );
 
   const login = useCallback(
     async (payload: { email: string; password: string }) => {
@@ -199,6 +217,7 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
       isLoading,
       authError,
       login,
+      continueAsGuest,
       register,
       signInWithSocial,
       resendVerificationEmail,
@@ -213,6 +232,7 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
       isLoading,
       authError,
       login,
+      continueAsGuest,
       register,
       signInWithSocial,
       resendVerificationEmail,

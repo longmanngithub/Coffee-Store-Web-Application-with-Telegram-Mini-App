@@ -6,6 +6,7 @@ import {
   doublePrecision,
   index,
   integer,
+  jsonb,
   pgSequence,
   pgTable,
   primaryKey,
@@ -15,16 +16,28 @@ import {
   uuid,
   varchar
 } from 'drizzle-orm/pg-core';
+import { KAMPOT_MERCHANT_ID, merchants } from './merchantsSchema.js';
+
+export { KAMPOT_MERCHANT_ID, KAMPOT_MERCHANT_SLUG, merchants } from './merchantsSchema.js';
 
 export const orderNumberSeq = pgSequence('order_number_seq', {
   startWith: 1001,
   increment: 1
 });
 
+export const storeSettingsIdSeq = pgSequence('store_settings_id_seq', {
+  startWith: 2,
+  increment: 1
+});
+
 export const storeSettings = pgTable(
   'store_settings',
   {
-    id: integer('id').primaryKey().default(1),
+    id: integer('id').primaryKey().default(sql`nextval('store_settings_id_seq')`),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
     storeName: text('store_name').notNull(),
     tagline: text('tagline').notNull(),
     pickupAddress: text('pickup_address').notNull(),
@@ -32,15 +45,26 @@ export const storeSettings = pgTable(
     operatingHoursText: text('operating_hours_text').notNull(),
     isOpen: boolean('is_open').notNull().default(true),
     currency: char('currency', { length: 3 }).notNull().default('USD'),
+    baseCurrency: char('base_currency', { length: 3 }).notNull().default('USD'),
+    checkoutCurrencies: jsonb('checkout_currencies')
+      .$type<Array<'USD' | 'KHR'>>()
+      .notNull()
+      .default(['USD', 'KHR']),
+    defaultLocale: text('default_locale').notNull().default('en'),
+    translationsJson: jsonb('translations_json').$type<Record<string, unknown> | null>(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
-  (t) => [check('store_settings_singleton_check', sql`${t.id} = 1`)]
+  (t) => [uniqueIndex('store_settings_merchant_uq').on(t.merchantId)]
 ).enableRLS();
 
 export const pickupLocations = pgTable(
   'pickup_locations',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
     slug: text('slug').notNull(),
     name: text('name').notNull(),
     district: text('district').notNull(),
@@ -52,11 +76,13 @@ export const pickupLocations = pgTable(
     isOpen: boolean('is_open').notNull().default(true),
     isDefault: boolean('is_default').notNull().default(false),
     sortOrder: integer('sort_order').notNull().default(0),
+    translationsJson: jsonb('translations_json').$type<Record<string, unknown> | null>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
   (t) => [
-    uniqueIndex('pickup_locations_slug_uq').on(t.slug),
+    uniqueIndex('pickup_locations_merchant_slug_uq').on(t.merchantId, t.slug),
+    index('pickup_locations_merchant_idx').on(t.merchantId),
     index('pickup_locations_sort_idx').on(t.sortOrder)
   ]
 ).enableRLS();
@@ -65,9 +91,14 @@ export const promoBanners = pgTable(
   'promo_banners',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
     slug: text('slug').notNull(),
     imagePath: text('image_path'),
     alt: text('alt').notNull(),
+    subtitle: text('subtitle'),
     ctaLabel: text('cta_label').notNull(),
     ctaAriaLabel: text('cta_aria_label').notNull(),
     theme: text('theme').notNull().default('espresso'),
@@ -75,11 +106,14 @@ export const promoBanners = pgTable(
     actionTarget: text('action_target').notNull().default('all'),
     isActive: boolean('is_active').notNull().default(true),
     sortOrder: integer('sort_order').notNull().default(0),
+    startsAt: timestamp('starts_at', { withTimezone: true }),
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    translationsJson: jsonb('translations_json').$type<Record<string, unknown> | null>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
   (t) => [
-    uniqueIndex('promo_banners_slug_uq').on(t.slug),
+    uniqueIndex('promo_banners_merchant_slug_uq').on(t.merchantId, t.slug),
     index('promo_banners_sort_idx').on(t.sortOrder),
     check('promo_banners_theme_check', sql`${t.theme} IN ('espresso', 'cream')`),
     check('promo_banners_action_type_check', sql`${t.actionType} IN ('category', 'link')`)
@@ -180,6 +214,8 @@ export const customers = pgTable(
     }),
     displayName: text('display_name').notNull(),
     phone: text('phone'),
+    isGuest: boolean('is_guest').notNull().default(false),
+    preferredLocale: text('preferred_locale').notNull().default('en'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
@@ -294,20 +330,29 @@ export const categories = pgTable(
   'categories',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
     slug: text('slug').notNull(),
     name: text('name').notNull(),
     sortOrder: integer('sort_order').notNull().default(0),
     isActive: boolean('is_active').notNull().default(true),
+    translationsJson: jsonb('translations_json').$type<Record<string, unknown> | null>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
-  (t) => [uniqueIndex('categories_slug_uq').on(t.slug)]
+  (t) => [uniqueIndex('categories_merchant_slug_uq').on(t.merchantId, t.slug)]
 ).enableRLS();
 
 export const products = pgTable(
   'products',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
     categoryId: uuid('category_id')
       .notNull()
       .references(() => categories.id, { onDelete: 'restrict' }),
@@ -321,11 +366,13 @@ export const products = pgTable(
     isAvailable: boolean('is_available').notNull().default(true),
     isArchived: boolean('is_archived').notNull().default(false),
     sortOrder: integer('sort_order').notNull().default(0),
+    translationsJson: jsonb('translations_json').$type<Record<string, unknown> | null>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
   (t) => [
-    uniqueIndex('products_slug_uq').on(t.slug),
+    uniqueIndex('products_merchant_slug_uq').on(t.merchantId, t.slug),
+    index('products_merchant_idx').on(t.merchantId),
     index('products_category_sort_idx').on(t.categoryId, t.sortOrder),
     check('products_price_non_neg_check', sql`${t.basePriceCents} >= 0`),
     check(
@@ -339,15 +386,20 @@ export const optionGroups = pgTable(
   'option_groups',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
     code: text('code').notNull(),
     name: text('name').notNull(),
     selectionType: text('selection_type').notNull(),
     isRequired: boolean('is_required').notNull().default(true),
     onlyWhenIced: boolean('only_when_iced').notNull().default(false),
-    sortOrder: integer('sort_order').notNull().default(0)
+    sortOrder: integer('sort_order').notNull().default(0),
+    translationsJson: jsonb('translations_json').$type<Record<string, unknown> | null>()
   },
   (t) => [
-    uniqueIndex('option_groups_code_uq').on(t.code),
+    uniqueIndex('option_groups_merchant_code_uq').on(t.merchantId, t.code),
     check('option_groups_selection_type_check', sql`${t.selectionType} IN ('single', 'multi')`)
   ]
 ).enableRLS();
@@ -356,6 +408,10 @@ export const optionValues = pgTable(
   'option_values',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
     optionGroupId: uuid('option_group_id')
       .notNull()
       .references(() => optionGroups.id, { onDelete: 'cascade' }),
@@ -364,7 +420,8 @@ export const optionValues = pgTable(
     priceDeltaCents: integer('price_delta_cents').notNull().default(0),
     onlyWhenIced: boolean('only_when_iced').notNull().default(false),
     isAvailable: boolean('is_available').notNull().default(true),
-    sortOrder: integer('sort_order').notNull().default(0)
+    sortOrder: integer('sort_order').notNull().default(0),
+    translationsJson: jsonb('translations_json').$type<Record<string, unknown> | null>()
   },
   (t) => [
     uniqueIndex('option_values_group_code_uq').on(t.optionGroupId, t.code),
@@ -398,12 +455,16 @@ export const carts = pgTable(
   'carts',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
     customerId: uuid('customer_id')
       .notNull()
       .references(() => customers.id, { onDelete: 'cascade' }),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
-  (t) => [uniqueIndex('carts_customer_uq').on(t.customerId)]
+  (t) => [uniqueIndex('carts_merchant_customer_uq').on(t.merchantId, t.customerId)]
 ).enableRLS();
 
 export const cartItems = pgTable(
@@ -448,6 +509,10 @@ export const orders = pgTable(
   'orders',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
     orderNumber: text('order_number').notNull(),
     customerId: uuid('customer_id')
       .notNull()
@@ -468,11 +533,24 @@ export const orders = pgTable(
     totalCents: integer('total_cents').notNull(),
     currency: char('currency', { length: 3 }).notNull().default('USD'),
     paidAt: timestamp('paid_at', { withTimezone: true }),
+    paymentClassification: text('payment_classification').notNull().default('real_external'),
+    verificationStatus: text('verification_status').notNull().default('unverified'),
+    providerEvidenceStatus: text('provider_evidence_status').notNull().default('none'),
+    providerEvidenceAt: timestamp('provider_evidence_at', { withTimezone: true }),
+    verifiedByUserId: text('verified_by_user_id').references(() => authUsers.id, {
+      onDelete: 'set null'
+    }),
+    verifiedAt: timestamp('verified_at', { withTimezone: true }),
+    checkoutCurrency: char('checkout_currency', { length: 3 }).notNull().default('USD'),
+    checkoutTotalMinor: integer('checkout_total_minor').notNull().default(0),
+    exchangeRateKhrPerUsd: integer('exchange_rate_khr_per_usd'),
+    isGuestOrder: boolean('is_guest_order').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
   (t) => [
-    uniqueIndex('orders_order_number_uq').on(t.orderNumber),
+    uniqueIndex('orders_merchant_order_number_uq').on(t.merchantId, t.orderNumber),
+    index('orders_merchant_status_idx').on(t.merchantId, t.status, t.createdAt),
     index('orders_status_created_idx').on(t.status, t.createdAt),
     index('orders_customer_created_idx').on(t.customerId, t.createdAt),
     index('orders_pickup_location_idx').on(t.pickupLocationId),
@@ -532,6 +610,10 @@ export const payments = pgTable(
   'payments',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
     orderId: uuid('order_id')
       .notNull()
       .references(() => orders.id, { onDelete: 'restrict' }),
@@ -546,6 +628,15 @@ export const payments = pgTable(
     status: text('status').notNull(),
     lastErrorCode: text('last_error_code'),
     lastErrorMessage: text('last_error_message'),
+    paymentClassification: text('payment_classification').notNull().default('real_external'),
+    verificationStatus: text('verification_status').notNull().default('unverified'),
+    providerEvidenceStatus: text('provider_evidence_status').notNull().default('none'),
+    providerEvidenceAt: timestamp('provider_evidence_at', { withTimezone: true }),
+    verifiedByUserId: text('verified_by_user_id').references(() => authUsers.id, {
+      onDelete: 'set null'
+    }),
+    verifiedAt: timestamp('verified_at', { withTimezone: true }),
+    externalReference: text('external_reference'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
@@ -555,7 +646,7 @@ export const payments = pgTable(
     uniqueIndex('payments_idempotency_key_uq').on(t.idempotencyKey),
     index('payments_order_created_idx').on(t.orderId, t.createdAt),
     check('payments_amount_pos_check', sql`${t.amountCents} > 0`),
-    check('payments_provider_check', sql`${t.provider} IN ('stripe', 'cutluy')`),
+    check('payments_provider_check', sql`${t.provider} IN ('stripe', 'cutluy', 'cash', 'external_khqr')`),
     check(
       'payments_status_check',
       sql`${t.status} IN ('created', 'requires_action', 'processing', 'scanned', 'succeeded', 'failed', 'expired', 'canceled')`
@@ -587,6 +678,10 @@ export const orderStatusEvents = pgTable(
   'order_status_events',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
     orderId: uuid('order_id')
       .notNull()
       .references(() => orders.id, { onDelete: 'cascade' }),

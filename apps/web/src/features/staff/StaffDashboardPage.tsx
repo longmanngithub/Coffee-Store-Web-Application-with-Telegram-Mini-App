@@ -16,6 +16,7 @@ import { ErrorBanner } from '../../design-system/Feedback.js';
 import { StaffDashboardSkeleton } from '../../design-system/PageSkeletons.js';
 import { OrderStatusBadge, StoreOpenBadge } from '../../design-system/StatusBadge.js';
 import { api } from '../../lib/apiClient.js';
+import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { useStaffAuth } from './StaffAuthContext.js';
 
 const PAID_OR_DONE = new Set(['paid', 'preparing', 'ready_for_pickup', 'completed']);
@@ -63,18 +64,40 @@ export function StaffDashboardPage() {
   const store = storeQuery.data;
 
   const metrics = useMemo(() => {
-    const paidOrders = orders.filter((o) => PAID_OR_DONE.has(o.status));
-    const totalRevenueCents = paidOrders.reduce((sum, o) => sum + o.totalCents, 0);
+    const verifiedRealOrders = orders.filter(
+      (o) =>
+        PAID_OR_DONE.has(o.status) &&
+        o.paymentClassification === 'real_external' &&
+        o.verificationStatus === 'staff_verified'
+    );
+    const awaitingVerificationOrders = orders.filter(
+      (o) =>
+        PAID_OR_DONE.has(o.status) &&
+        o.paymentClassification !== 'simulated_sandbox' &&
+        o.verificationStatus !== 'staff_verified' &&
+        o.verificationStatus !== 'rejected' &&
+        o.verificationStatus !== 'reversed'
+    );
+    const sandboxOrders = orders.filter((o) => o.paymentClassification === 'simulated_sandbox');
+
+    const totalRevenueCents = verifiedRealOrders.reduce((sum, o) => sum + o.totalCents, 0);
+    const awaitingVerificationCents = awaitingVerificationOrders.reduce(
+      (sum, o) => sum + o.totalCents,
+      0
+    );
+    const sandboxTotalCents = sandboxOrders.reduce((sum, o) => sum + o.totalCents, 0);
     const activeCount = orders.filter((o) => ACTIVE_QUEUE.has(o.status)).length;
     const completedCount = orders.filter((o) => o.status === 'completed').length;
     const canceledCount = orders.filter((o) => o.status === 'canceled').length;
     const avgOrderCents =
-      paidOrders.length > 0 ? Math.round(totalRevenueCents / paidOrders.length) : 0;
+      verifiedRealOrders.length > 0
+        ? Math.round(totalRevenueCents / verifiedRealOrders.length)
+        : 0;
 
-    // Today's metrics
+    // Today's metrics (Verified real revenue only)
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
-    const todayPaid = paidOrders.filter((o) => new Date(o.createdAt) >= todayStart);
+    const todayPaid = verifiedRealOrders.filter((o) => new Date(o.createdAt) >= todayStart);
     const todayRevenueCents = todayPaid.reduce((sum, o) => sum + o.totalCents, 0);
 
     // 7-day trend buckets
@@ -99,7 +122,7 @@ export function StaffDashboardPage() {
       bucketByKey.set(key, bucket);
     }
 
-    for (const order of paidOrders) {
+    for (const order of verifiedRealOrders) {
       const d = new Date(order.createdAt);
       const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
       const bucket = bucketByKey.get(key);
@@ -122,9 +145,9 @@ export function StaffDashboardPage() {
       canceled: canceledCount
     };
 
-    // Top selling drinks
+    // Top selling drinks (verified real orders only)
     const drinkCounts = new Map<string, { name: string; cups: number; revenueCents: number }>();
-    for (const order of paidOrders) {
+    for (const order of verifiedRealOrders) {
       for (const item of order.items) {
         const key = item.productName;
         const current = drinkCounts.get(key) ?? { name: key, cups: 0, revenueCents: 0 };
@@ -142,6 +165,10 @@ export function StaffDashboardPage() {
       totalRevenueCents,
       todayRevenueCents,
       todayOrdersCount: todayPaid.length,
+      awaitingVerificationCount: awaitingVerificationOrders.length,
+      awaitingVerificationCents,
+      sandboxCount: sandboxOrders.length,
+      sandboxTotalCents,
       activeCount,
       completedCount,
       canceledCount,
@@ -177,7 +204,7 @@ export function StaffDashboardPage() {
         <div className="flex flex-wrap items-center gap-2.5">
           {store ? <StoreOpenBadge isOpen={store.isOpen} /> : null}
           <Link
-            to="/staff/orders"
+            to={buildMerchantPath('/staff/orders', getActiveMerchantSlug())}
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-4 py-1.5 text-[0.875rem] font-semibold transition-opacity hover:opacity-95"
             style={{
               backgroundColor: 'var(--accent-primary)',
@@ -201,9 +228,9 @@ export function StaffDashboardPage() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
           index={0}
-          label="Total Revenue"
+          label="Verified Real Revenue"
           value={formatUsdCents(metrics.totalRevenueCents)}
-          sublabel={`Today: ${formatUsdCents(metrics.todayRevenueCents)} (${metrics.todayOrdersCount} orders)`}
+          sublabel={`Today: ${formatUsdCents(metrics.todayRevenueCents)} (${metrics.todayOrdersCount} verified)`}
           icon={DollarSign}
           accent="var(--accent-primary)"
         />
@@ -225,11 +252,36 @@ export function StaffDashboardPage() {
         />
         <KpiCard
           index={3}
-          label="Avg Order Value"
+          label="Avg Verified Order"
           value={formatUsdCents(metrics.avgOrderCents)}
           sublabel={`${totalProducts} drinks · ${soldOutProducts} sold out`}
           icon={TrendingUp}
         />
+      </div>
+
+      {/* Payment Classification Separation Notice (Real vs Evidence Pending vs Sandbox Excluded) */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div
+          className="surface-card rounded-2xl border px-4 py-3 text-[0.8125rem]"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="font-semibold">Awaiting Staff Verification</div>
+          <div className="tabular-nums mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+            {metrics.awaitingVerificationCount} order(s) ·{' '}
+            {formatUsdCents(metrics.awaitingVerificationCents)} (excluded from real revenue until
+            verified)
+          </div>
+        </div>
+        <div
+          className="surface-card rounded-2xl border px-4 py-3 text-[0.8125rem]"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="font-semibold">Stripe Sandbox Test Orders</div>
+          <div className="tabular-nums mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+            {metrics.sandboxCount} test order(s) · {formatUsdCents(metrics.sandboxTotalCents)}{' '}
+            simulated (permanently excluded from real revenue)
+          </div>
+        </div>
       </div>
 
       {/* CutLuy KHQR Quota Strip */}
@@ -269,7 +321,7 @@ export function StaffDashboardPage() {
           </div>
           {staff?.role === 'admin' ? (
             <Link
-              to="/staff/settings"
+              to={buildMerchantPath('/staff/settings', getActiveMerchantSlug())}
               className="text-[0.8125rem] font-semibold hover:underline"
               style={{ color: 'var(--accent-primary)' }}
             >
@@ -413,7 +465,7 @@ export function StaffDashboardPage() {
             <h2 className="text-[1rem] font-bold tracking-tight">Top Selling Drinks</h2>
             {staff?.role === 'admin' ? (
               <Link
-                to="/staff/menu"
+                to={buildMerchantPath('/staff/menu', getActiveMerchantSlug())}
                 className="text-[0.8125rem] font-semibold hover:underline"
                 style={{ color: 'var(--accent-primary)' }}
               >
@@ -488,7 +540,7 @@ export function StaffDashboardPage() {
           >
             <h2 className="text-[1rem] font-bold tracking-tight">Recent Orders</h2>
             <Link
-              to="/staff/orders"
+              to={buildMerchantPath('/staff/orders', getActiveMerchantSlug())}
               className="text-[0.8125rem] font-semibold hover:underline"
               style={{ color: 'var(--accent-primary)' }}
             >

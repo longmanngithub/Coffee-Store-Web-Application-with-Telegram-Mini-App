@@ -55,6 +55,7 @@ export interface EmailSender {
   sendPasswordResetEmail(params: { to: string; name: string; resetUrl: string }): Promise<void>;
   sendOrderStatusEmail(params: OrderStatusEmailPayload): Promise<void>;
   sendOrderIssueAlertEmail(params: OrderIssueAlertEmailPayload): Promise<void>;
+  sendGenericEmail?(params: { to: string; subject: string; text: string }): Promise<void>;
 }
 
 function escapeHtml(value: string): string {

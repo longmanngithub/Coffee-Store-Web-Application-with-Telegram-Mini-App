@@ -3,41 +3,105 @@ import {
   LayoutDashboard,
   LogOut,
   Settings,
+  Shield,
   SlidersHorizontal,
   Users,
   UtensilsCrossed
 } from 'lucide-react';
-import { Link, NavLink, Navigate, Outlet, useLocation } from 'react-router';
+import { hasPermission } from '@coffee/shared';
+import { useEffect } from 'react';
+import { Link, NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router';
 import { BrandMark } from '../design-system/BrandMark.js';
 import { Button } from '../design-system/Button.js';
 import { StaffShellSkeleton } from '../design-system/PageSkeletons.js';
 import { useStaffAuth } from '../features/staff/StaffAuthContext.js';
+import { setExplicitMerchantSlug } from '../lib/apiClient.js';
+import { useI18n } from '../lib/i18n.js';
+import { buildMerchantPath } from '../lib/tenantPath.js';
 import { useStaffOrderStream } from '../lib/useOrderEvents.js';
+
+function formatRoleBadgeLabel(staff: {
+  role: string;
+  roleKey?: string;
+  roleName?: string;
+}): string {
+  switch (staff.roleKey) {
+    case 'merchant_owner':
+      return 'Owner';
+    case 'branch_manager':
+      return 'Manager';
+    case 'cashier':
+      return 'Cashier';
+    case 'barista':
+      return 'Barista';
+    case 'accountant':
+      return 'Accountant';
+    default:
+      break;
+  }
+  if (staff.roleName?.trim()) {
+    return staff.roleName.trim();
+  }
+  if (staff.roleKey?.trim()) {
+    return staff.roleKey
+      .split('_')
+      .filter(Boolean)
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(' ');
+  }
+  return staff.role === 'admin' ? 'Owner' : 'Barista';
+}
 
 export function StaffShell() {
   const { staff, isLoading, logout } = useStaffAuth();
+  const { locale, toggleLocale, t } = useI18n();
+  const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
   const location = useLocation();
   useStaffOrderStream(Boolean(staff));
+
+  useEffect(() => {
+    setExplicitMerchantSlug(merchantSlug);
+  }, [merchantSlug]);
+
+  const toStaff = (sub: string) => buildMerchantPath(`/staff${sub}`, merchantSlug);
+  const toStore = buildMerchantPath('/', merchantSlug);
 
   if (isLoading) {
     return <StaffShellSkeleton />;
   }
 
   if (!staff) {
-    return <Navigate to="/staff/login" replace />;
+    return <Navigate to={toStaff('/login')} replace />;
   }
 
+  const isOwnerOrAdmin = staff.role === 'admin' || staff.roleKey === 'merchant_owner';
+  const canViewMenu =
+    isOwnerOrAdmin ||
+    hasPermission(staff.permissions, 'catalog.write', staff.roleKey) ||
+    hasPermission(staff.permissions, 'catalog.modifiers.write', staff.roleKey) ||
+    hasPermission(staff.permissions, 'catalog.import_export', staff.roleKey) ||
+    hasPermission(staff.permissions, 'catalog.promotions.manage', staff.roleKey);
+  const canViewUsers =
+    isOwnerOrAdmin ||
+    hasPermission(staff.permissions, 'customers.read', staff.roleKey);
+  const canViewRoles =
+    isOwnerOrAdmin ||
+    hasPermission(staff.permissions, 'merchant.roles.read', staff.roleKey) ||
+    hasPermission(staff.permissions, 'merchant.team.manage', staff.roleKey);
+  const canViewSettings =
+    isOwnerOrAdmin ||
+    hasPermission(staff.permissions, 'merchant.settings.read', staff.roleKey) ||
+    hasPermission(staff.permissions, 'merchant.branches.manage', staff.roleKey) ||
+    hasPermission(staff.permissions, 'merchant.team.read', staff.roleKey);
+
   const navItems = [
-    { to: '/staff/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { to: '/staff/orders', label: 'Live Orders', icon: ClipboardList },
-    { to: '/staff/availability', label: 'Availability', icon: SlidersHorizontal },
-    ...(staff.role === 'admin'
-      ? [
-          { to: '/staff/menu', label: 'Menu & Pricing', icon: UtensilsCrossed },
-          { to: '/staff/users', label: 'Users', icon: Users },
-          { to: '/staff/settings', label: 'Store Settings', icon: Settings }
-        ]
-      : [])
+    { to: toStaff('/dashboard'), label: 'Dashboard', icon: LayoutDashboard },
+    { to: toStaff('/orders'), label: 'Live Orders', icon: ClipboardList },
+    { to: toStaff('/availability'), label: 'Availability', icon: SlidersHorizontal },
+    ...(canViewMenu ? [{ to: toStaff('/menu'), label: 'Menu & Pricing', icon: UtensilsCrossed }] : []),
+    ...(canViewUsers ? [{ to: toStaff('/users'), label: 'Users', icon: Users }] : []),
+    ...(canViewRoles ? [{ to: toStaff('/roles'), label: 'Roles & Permissions', icon: Shield }] : []),
+    ...(canViewSettings ? [{ to: toStaff('/settings'), label: 'Store Settings', icon: Settings }] : [])
   ];
 
   return (
@@ -52,17 +116,18 @@ export function StaffShell() {
       >
         <div>
           <div className="flex items-center justify-between gap-2">
-            <Link to="/staff/orders">
-              <BrandMark storeName="Kampot Coffee" compact />
+            <Link to={toStaff('/orders')} className="min-w-0 truncate">
+              <BrandMark storeName={merchantSlug ?? 'Kampot Coffee'} compact />
             </Link>
             <span
-              className="rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold uppercase tracking-wide"
+              title={staff.roleName ?? staff.roleKey ?? staff.role}
+              className="shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[0.6875rem] font-semibold tracking-wide"
               style={{
                 backgroundColor: 'var(--accent-tint)',
                 color: 'var(--accent-primary)'
               }}
             >
-              {staff.role === 'admin' ? 'Admin' : 'Barista'}
+              {formatRoleBadgeLabel(staff)}
             </span>
           </div>
 
@@ -94,12 +159,29 @@ export function StaffShell() {
           </div>
           <div className="flex flex-col gap-2">
             <Link
-              to="/"
+              to={toStore}
               className="text-[0.8125rem] font-medium underline-offset-4 hover:underline"
               style={{ color: 'var(--accent-primary)' }}
             >
               View Customer Storefront
             </Link>
+            {staff.platformRole ? (
+              <Link
+                to="/platform"
+                className="text-[0.8125rem] font-semibold underline-offset-4 hover:underline"
+                style={{ color: 'var(--accent-primary)' }}
+              >
+                {t('nav.platform')}
+              </Link>
+            ) : null}
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={toggleLocale}
+              className="w-full justify-start"
+            >
+              <span>{locale === 'en' ? 'ភាសាខ្មែរ (KM)' : 'English (EN)'}</span>
+            </Button>
             <Button
               variant="secondary"
               size="sm"

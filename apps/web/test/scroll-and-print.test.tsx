@@ -32,14 +32,14 @@ describe('Route scroll reset & receipt print behavior', () => {
       <QueryClientProvider client={qc}>
         <PlatformProvider overrideAdapter={createWebAdapter()}>
           <ToastProvider>
-            <CustomerAuthProvider>
-              <PickupLocationProvider>
-                <MemoryRouter initialEntries={['/']}>
+            <MemoryRouter initialEntries={['/']}>
+              <CustomerAuthProvider>
+                <PickupLocationProvider>
                   <ScrollNavTrigger />
                   <AppRoutes />
-                </MemoryRouter>
-              </PickupLocationProvider>
-            </CustomerAuthProvider>
+                </PickupLocationProvider>
+              </CustomerAuthProvider>
+            </MemoryRouter>
           </ToastProvider>
         </PlatformProvider>
       </QueryClientProvider>

@@ -6,6 +6,7 @@ import type {
   AuthMethodType
 } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
+import { KAMPOT_MERCHANT_ID } from '../../db/merchantsSchema.js';
 import { authAccounts } from '../../db/schema.js';
 import { mapProviderIdsToAuthMethods } from '../../lib/auth.js';
 
@@ -114,13 +115,30 @@ function mapAdminCustomerRow(
 export async function listAdminCustomers(
   db: AppDb,
   params: {
+    merchantId?: string;
     search: string;
     platform: AdminCustomerPlatformFilter;
     limit: number;
     offset: number;
   }
 ): Promise<AdminCustomersListResponseDto> {
-  const conditions: SQL[] = [sql`COALESCE(u.role, 'customer') = 'customer'`];
+  const merchantId = params.merchantId ?? KAMPOT_MERCHANT_ID;
+  const conditions: SQL[] = [
+    sql`COALESCE(u.role, 'customer') = 'customer'`,
+    sql`mc.merchant_id = ${merchantId}::uuid`,
+    sql`mc.anonymized_at IS NULL`,
+    sql`NOT EXISTS (
+      SELECT 1 FROM platform_role_assignments pra
+      WHERE pra.auth_user_id = c.better_auth_user_id
+        AND pra.is_active = true
+    )`,
+    sql`NOT EXISTS (
+      SELECT 1 FROM merchant_memberships mm
+      WHERE mm.auth_user_id = c.better_auth_user_id
+        AND mm.merchant_id = ${merchantId}::uuid
+        AND mm.is_active = true
+    )`
+  ];
 
   if (params.platform === 'web') {
     conditions.push(sql`c.better_auth_user_id IS NOT NULL`);
@@ -153,14 +171,29 @@ export async function listAdminCustomers(
         COUNT(*) FILTER (WHERE c.better_auth_user_id IS NOT NULL)::int AS web_count,
         COUNT(*) FILTER (WHERE ti.id IS NOT NULL)::int AS telegram_count,
         COUNT(*) FILTER (WHERE c.better_auth_user_id IS NOT NULL AND ti.id IS NOT NULL)::int AS linked_count
-      FROM customers c
+      FROM merchant_customers mc
+      INNER JOIN customers c ON c.id = mc.customer_id
       LEFT JOIN auth_users u ON u.id = c.better_auth_user_id
       LEFT JOIN auth_identities ti ON ti.customer_id = c.id AND ti.provider = 'telegram'
-      WHERE COALESCE(u.role, 'customer') = 'customer'
+      WHERE mc.merchant_id = ${merchantId}::uuid
+        AND mc.anonymized_at IS NULL
+        AND COALESCE(u.role, 'customer') = 'customer'
+        AND NOT EXISTS (
+          SELECT 1 FROM platform_role_assignments pra
+          WHERE pra.auth_user_id = c.better_auth_user_id
+            AND pra.is_active = true
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM merchant_memberships mm
+          WHERE mm.auth_user_id = c.better_auth_user_id
+            AND mm.merchant_id = ${merchantId}::uuid
+            AND mm.is_active = true
+        )
     `),
     db.execute<Record<string, unknown>>(sql`
       SELECT COUNT(*)::int AS total
-      FROM customers c
+      FROM merchant_customers mc
+      INNER JOIN customers c ON c.id = mc.customer_id
       LEFT JOIN auth_users u ON u.id = c.better_auth_user_id
       LEFT JOIN auth_identities ti ON ti.customer_id = c.id AND ti.provider = 'telegram'
       WHERE ${whereClause}
@@ -184,7 +217,8 @@ export async function listAdminCustomers(
         COALESCE(os.total_spent_cents, 0)::bigint AS total_spent_cents,
         os.last_order_at,
         c.created_at
-      FROM customers c
+      FROM merchant_customers mc
+      INNER JOIN customers c ON c.id = mc.customer_id
       LEFT JOIN auth_users u ON u.id = c.better_auth_user_id
       LEFT JOIN auth_identities ti ON ti.customer_id = c.id AND ti.provider = 'telegram'
       LEFT JOIN (
@@ -193,15 +227,20 @@ export async function listAdminCustomers(
           COUNT(*)::int AS orders_count,
           COUNT(*) FILTER (
             WHERE o.status IN ('paid', 'preparing', 'ready_for_pickup', 'completed')
+              AND o.payment_classification = 'real_external'
+              AND o.verification_status = 'staff_verified'
           )::int AS paid_orders_count,
           COALESCE(
             SUM(o.total_cents) FILTER (
               WHERE o.status IN ('paid', 'preparing', 'ready_for_pickup', 'completed')
+                AND o.payment_classification = 'real_external'
+                AND o.verification_status = 'staff_verified'
             ),
             0
           )::bigint AS total_spent_cents,
           MAX(o.created_at) AS last_order_at
         FROM orders o
+        WHERE o.merchant_id = ${merchantId}::uuid
         GROUP BY o.customer_id
       ) os ON os.customer_id = c.id
       WHERE ${whereClause}
@@ -234,7 +273,8 @@ export async function listAdminCustomers(
 
 export async function getAdminCustomerById(
   db: AppDb,
-  customerId: string
+  customerId: string,
+  merchantId = KAMPOT_MERCHANT_ID
 ): Promise<AdminCustomerDto | null> {
   const res = await db.execute<Record<string, unknown>>(sql`
     SELECT
@@ -255,7 +295,8 @@ export async function getAdminCustomerById(
       COALESCE(os.total_spent_cents, 0)::bigint AS total_spent_cents,
       os.last_order_at,
       c.created_at
-    FROM customers c
+    FROM merchant_customers mc
+    INNER JOIN customers c ON c.id = mc.customer_id
     LEFT JOIN auth_users u ON u.id = c.better_auth_user_id
     LEFT JOIN auth_identities ti ON ti.customer_id = c.id AND ti.provider = 'telegram'
     LEFT JOIN (
@@ -264,20 +305,38 @@ export async function getAdminCustomerById(
         COUNT(*)::int AS orders_count,
         COUNT(*) FILTER (
           WHERE o.status IN ('paid', 'preparing', 'ready_for_pickup', 'completed')
+            AND o.payment_classification = 'real_external'
+            AND o.verification_status = 'staff_verified'
         )::int AS paid_orders_count,
         COALESCE(
           SUM(o.total_cents) FILTER (
             WHERE o.status IN ('paid', 'preparing', 'ready_for_pickup', 'completed')
+              AND o.payment_classification = 'real_external'
+              AND o.verification_status = 'staff_verified'
           ),
           0
         )::bigint AS total_spent_cents,
         MAX(o.created_at) AS last_order_at
       FROM orders o
       WHERE o.customer_id = ${customerId}
+        AND o.merchant_id = ${merchantId}::uuid
       GROUP BY o.customer_id
     ) os ON os.customer_id = c.id
-    WHERE c.id = ${customerId}
+    WHERE mc.merchant_id = ${merchantId}::uuid
+      AND c.id = ${customerId}
+      AND mc.anonymized_at IS NULL
       AND COALESCE(u.role, 'customer') = 'customer'
+      AND NOT EXISTS (
+        SELECT 1 FROM platform_role_assignments pra
+        WHERE pra.auth_user_id = c.better_auth_user_id
+          AND pra.is_active = true
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM merchant_memberships mm
+        WHERE mm.auth_user_id = c.better_auth_user_id
+          AND mm.merchant_id = ${merchantId}::uuid
+          AND mm.is_active = true
+      )
     LIMIT 1
   `);
 

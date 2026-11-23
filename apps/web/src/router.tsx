@@ -69,6 +69,11 @@ const LazyStaffPortal = lazy(async () => {
   return { default: mod.StaffPortalRoutes };
 });
 
+const LazyPlatformConsole = lazy(async () => {
+  const mod = await import('./features/platform/PlatformConsolePage.js');
+  return { default: mod.PlatformConsolePage };
+});
+
 function ScrollToTop() {
   const { pathname } = useLocation();
 
@@ -85,38 +90,64 @@ function withLazy(node: ReactNode, fallback: ReactNode) {
   return <Suspense fallback={fallback}>{node}</Suspense>;
 }
 
+function renderCustomerOutletRoutes() {
+  return (
+    <>
+      <Route index element={<MenuPage />} />
+      <Route path="drink/:slug" element={withLazy(<LazyDrinkDetailPage />, <DrinkDetailSkeleton />)} />
+      <Route path="cart" element={withLazy(<LazyCartPage />, <CartPageSkeleton />)} />
+      <Route path="checkout" element={withLazy(<LazyCheckoutPage />, <CheckoutPageSkeleton />)} />
+      <Route path="orders" element={withLazy(<LazyOrdersPage />, <OrdersPageSkeleton />)} />
+      <Route path="orders/:orderId" element={withLazy(<LazyOrderDetailPage />, <OrderDetailSkeleton />)} />
+      <Route path="map" element={withLazy(<LazyStoreMapPage />, <StoreMapSkeleton />)} />
+      <Route path="auth" element={withLazy(<LazyAuthPage />, <AuthPageSkeleton />)} />
+      <Route path="auth/forgot-password" element={withLazy(<LazyForgotPasswordPage />, <AuthPageSkeleton />)} />
+      <Route path="auth/reset-password" element={withLazy(<LazyResetPasswordPage />, <AuthPageSkeleton />)} />
+      <Route path="legal" element={<Navigate to="../legal/terms" replace />} />
+      <Route path="legal/terms" element={withLazy(<LazyLegalPage kind="terms" />, <LegalPageSkeleton />)} />
+      <Route path="legal/privacy" element={withLazy(<LazyLegalPage kind="privacy" />, <LegalPageSkeleton />)} />
+      <Route path="legal/compliance" element={withLazy(<LazyLegalPage kind="compliance" />, <LegalPageSkeleton />)} />
+    </>
+  );
+}
+
 export function AppRoutes() {
   return (
     <>
       <ScrollToTop />
       <Routes>
-      <Route element={<CustomerShell />}>
-        <Route index element={<MenuPage />} />
-        <Route path="drink/:slug" element={withLazy(<LazyDrinkDetailPage />, <DrinkDetailSkeleton />)} />
-        <Route path="cart" element={withLazy(<LazyCartPage />, <CartPageSkeleton />)} />
-        <Route path="checkout" element={withLazy(<LazyCheckoutPage />, <CheckoutPageSkeleton />)} />
-        <Route path="orders" element={withLazy(<LazyOrdersPage />, <OrdersPageSkeleton />)} />
-        <Route path="orders/:orderId" element={withLazy(<LazyOrderDetailPage />, <OrderDetailSkeleton />)} />
-        <Route path="map" element={withLazy(<LazyStoreMapPage />, <StoreMapSkeleton />)} />
-        <Route path="auth" element={withLazy(<LazyAuthPage />, <AuthPageSkeleton />)} />
-        <Route path="auth/forgot-password" element={withLazy(<LazyForgotPasswordPage />, <AuthPageSkeleton />)} />
-        <Route path="auth/reset-password" element={withLazy(<LazyResetPasswordPage />, <AuthPageSkeleton />)} />
-        <Route path="legal" element={<Navigate to="/legal/terms" replace />} />
-        <Route path="legal/terms" element={withLazy(<LazyLegalPage kind="terms" />, <LegalPageSkeleton />)} />
-        <Route path="legal/privacy" element={withLazy(<LazyLegalPage kind="privacy" />, <LegalPageSkeleton />)} />
-        <Route path="legal/compliance" element={withLazy(<LazyLegalPage kind="compliance" />, <LegalPageSkeleton />)} />
-      </Route>
+        <Route element={<CustomerShell />}>{renderCustomerOutletRoutes()}</Route>
+        <Route path="/m/:merchantSlug" element={<CustomerShell />}>
+          {renderCustomerOutletRoutes()}
+        </Route>
 
-      <Route
-        path="/staff/*"
-        element={
-          <Suspense fallback={<StaffShellSkeleton />}>
-            <LazyStaffPortal />
-          </Suspense>
-        }
-      />
+        <Route
+          path="/staff/*"
+          element={
+            <Suspense fallback={<StaffShellSkeleton />}>
+              <LazyStaffPortal />
+            </Suspense>
+          }
+        />
+        <Route
+          path="/m/:merchantSlug/staff/*"
+          element={
+            <Suspense fallback={<StaffShellSkeleton />}>
+              <LazyStaffPortal />
+            </Suspense>
+          }
+        />
 
-      <Route path="*" element={<Navigate to="/" replace />} />
+        <Route
+          path="/platform/*"
+          element={
+            <Suspense fallback={<StaffShellSkeleton />}>
+              <LazyPlatformConsole />
+            </Suspense>
+          }
+        />
+
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </>
   );

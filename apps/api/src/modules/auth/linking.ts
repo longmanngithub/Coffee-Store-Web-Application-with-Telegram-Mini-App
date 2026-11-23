@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { phoneSchema, type AccountLinkCodeDto, type Platform } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
 import {
@@ -294,14 +294,13 @@ export async function redeemAccountLinkCode(
       .set({ customerId: webCustomer.id })
       .where(eq(sessions.customerId, telegramCustomer.id));
 
-    // Merge carts cleanly, combining identical drink configurations up to max qty 20
-    const [sourceCart] = await tx
-      .select({ id: carts.id })
+    // Merge per-merchant carts cleanly, combining identical drink configurations up to max qty 20
+    const sourceCarts = await tx
+      .select({ id: carts.id, merchantId: carts.merchantId })
       .from(carts)
-      .where(eq(carts.customerId, telegramCustomer.id))
-      .limit(1);
+      .where(eq(carts.customerId, telegramCustomer.id));
 
-    if (sourceCart) {
+    for (const sourceCart of sourceCarts) {
       const sourceItems = await tx
         .select()
         .from(cartItems)
@@ -310,13 +309,15 @@ export async function redeemAccountLinkCode(
       if (sourceItems.length > 0) {
         await tx
           .insert(carts)
-          .values({ customerId: webCustomer.id })
-          .onConflictDoNothing({ target: carts.customerId });
+          .values({ merchantId: sourceCart.merchantId, customerId: webCustomer.id })
+          .onConflictDoNothing({ target: [carts.merchantId, carts.customerId] });
 
         const [targetCart] = await tx
           .select({ id: carts.id })
           .from(carts)
-          .where(eq(carts.customerId, webCustomer.id))
+          .where(
+            and(eq(carts.merchantId, sourceCart.merchantId), eq(carts.customerId, webCustomer.id))
+          )
           .limit(1);
 
         if (targetCart) {
@@ -380,12 +381,41 @@ export async function redeemAccountLinkCode(
       await tx.delete(carts).where(eq(carts.id, sourceCart.id));
     }
 
+    await tx.execute(sql`
+      INSERT INTO merchant_customers (merchant_id, customer_id, is_guest, preferred_locale, marketing_consent_status, marketing_consented_at)
+      SELECT mc.merchant_id, ${webCustomer.id}::uuid, false, mc.preferred_locale, mc.marketing_consent_status, mc.marketing_consented_at
+      FROM merchant_customers mc
+      WHERE mc.customer_id = ${telegramCustomer.id}::uuid
+      ON CONFLICT (merchant_id, customer_id) DO NOTHING
+    `);
+
     if (!webCustomer.phone && telegramCustomer.phone) {
       await tx
         .update(customers)
         .set({ phone: telegramCustomer.phone, updatedAt: now })
         .where(eq(customers.id, webCustomer.id));
     }
+
+    await tx.execute(sql`
+      INSERT INTO merchant_customers (
+        merchant_id,
+        customer_id,
+        is_guest,
+        preferred_locale,
+        marketing_consent_status,
+        marketing_consented_at
+      )
+      SELECT
+        merchant_id,
+        ${webCustomer.id}::uuid,
+        false,
+        preferred_locale,
+        marketing_consent_status,
+        marketing_consented_at
+      FROM merchant_customers
+      WHERE customer_id = ${telegramCustomer.id}::uuid
+      ON CONFLICT (merchant_id, customer_id) DO NOTHING
+    `);
 
     await tx
       .delete(accountLinkTokens)

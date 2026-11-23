@@ -31,8 +31,15 @@ async function loadCustomerEmailRecipient(
   };
 }
 
-function buildOrderUrl(appBaseUrl: string | undefined, orderId: string): string {
+function buildOrderUrl(
+  appBaseUrl: string | undefined,
+  orderId: string,
+  merchantSlug?: string
+): string {
   const cleanBase = (appBaseUrl ?? 'http://localhost:5173').trim().replace(/\/+$/, '');
+  if (merchantSlug && merchantSlug !== 'kampot-coffee') {
+    return `${cleanBase}/m/${encodeURIComponent(merchantSlug)}/orders/${encodeURIComponent(orderId)}`;
+  }
   return `${cleanBase}/orders/${encodeURIComponent(orderId)}`;
 }
 
@@ -48,6 +55,7 @@ export async function notifyAndPersistOrderReceipt(params: {
 
   const [orderMeta] = await db
     .select({
+      merchantId: orders.merchantId,
       customerId: orders.customerId,
       sourcePlatform: orders.sourcePlatform,
       pickupLocationId: orders.pickupLocationId,
@@ -64,10 +72,10 @@ export async function notifyAndPersistOrderReceipt(params: {
   const [tgRecipient, emailRecipient, fullOrder, store, branch] = await Promise.all([
     loadTelegramRecipient(db, orderMeta.customerId),
     emailSender ? loadCustomerEmailRecipient(db, orderMeta.customerId) : Promise.resolve(null),
-    loadOrderDtoById(db, orderId, false),
-    loadStoreSettings(db),
+    loadOrderDtoById(db, orderId, false, orderMeta.merchantId),
+    loadStoreSettings(db, orderMeta.merchantId),
     orderMeta.pickupLocationId
-      ? loadPickupLocationById(db, orderMeta.pickupLocationId)
+      ? loadPickupLocationById(db, orderMeta.pickupLocationId, orderMeta.merchantId)
       : Promise.resolve(null)
   ]);
 
@@ -143,7 +151,7 @@ export async function notifyAndPersistOrderReceipt(params: {
               specialInstructions: item.specialInstructions
             })),
             cancelReason: fullOrder.cancelReason,
-            orderUrl: buildOrderUrl(appBaseUrl, fullOrder.id)
+            orderUrl: buildOrderUrl(appBaseUrl, fullOrder.id, store.merchantSlug)
           })
           .catch(() => {})
       : Promise.resolve();
@@ -183,9 +191,9 @@ export async function notifyOrderIssueChannels(params: {
   const [tgRecipient, emailRecipient, store, branch] = await Promise.all([
     loadTelegramRecipient(db, fullOrder.customerId),
     emailSender ? loadCustomerEmailRecipient(db, fullOrder.customerId) : Promise.resolve(null),
-    loadStoreSettings(db),
+    loadStoreSettings(db, fullOrder.merchantId),
     fullOrder.pickupLocationId
-      ? loadPickupLocationById(db, fullOrder.pickupLocationId)
+      ? loadPickupLocationById(db, fullOrder.pickupLocationId, fullOrder.merchantId)
       : Promise.resolve(null)
   ]);
 
@@ -230,7 +238,7 @@ export async function notifyOrderIssueChannels(params: {
           pickupLocationName,
           pickupAddress,
           message,
-          orderUrl: buildOrderUrl(appBaseUrl, fullOrder.id)
+          orderUrl: buildOrderUrl(appBaseUrl, fullOrder.id, store.merchantSlug)
         })
         .catch(() => {})
     );

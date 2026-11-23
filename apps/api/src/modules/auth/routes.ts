@@ -10,6 +10,7 @@ import {
   updateCustomerProfileSchema,
   type AuthProvidersDto,
   type CustomerDto,
+  type Domain1Permission,
   type Platform,
   type StaffRole,
   type StaffUserDto,
@@ -19,6 +20,7 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
+import { merchantCustomers, userMfaConfigs } from '../../db/domain1Schema.js';
 import {
   authIdentities,
   authUsers,
@@ -36,6 +38,12 @@ import {
   TELEGRAM_WEB_SESSION_COOKIE,
   type CustomerAuthContext
 } from '../../middleware/auth.js';
+import {
+  getUserPlatformRole,
+  listUserMerchantMemberships,
+  resolveMerchantAccessForPrincipal
+} from '../access/guard.js';
+import { ensureMerchantCustomerRecord, resolveMerchantFromRequest } from '../tenancy/resolver.js';
 import { verifyTelegramInitData, verifyTelegramWidgetAuth } from '../telegram/verifyInitData.js';
 import {
   generateAccountLinkCode,
@@ -164,6 +172,18 @@ async function loadUnifiedCustomerDto(
     loadCustomerAuthMethods(db, customerRow.betterAuthUserId, false)
   ]);
 
+  const [[mfaRow], memberships, platformRole] = await Promise.all([
+    customerRow.betterAuthUserId
+      ? db
+          .select({ enabled: userMfaConfigs.enabled })
+          .from(userMfaConfigs)
+          .where(eq(userMfaConfigs.authUserId, customerRow.betterAuthUserId))
+          .limit(1)
+      : Promise.resolve([undefined]),
+    listUserMerchantMemberships(db, customerRow.betterAuthUserId, linkedUser?.email ?? null),
+    getUserPlatformRole(db, customerRow.betterAuthUserId)
+  ]);
+
   const hasTelegram = Boolean(tgIdentity);
   const fullMethods = hasTelegram
     ? Array.from(new Set([...authMethods, 'telegram' as const]))
@@ -185,7 +205,12 @@ async function loadUnifiedCustomerDto(
     hasTelegramAccount: hasTelegram,
     authMethods: fullMethods,
     telegramUsername: tgIdentity?.telegramUsername ?? null,
-    allowsWriteToPm: tgIdentity?.allowsWriteToPm ?? false
+    allowsWriteToPm: tgIdentity?.allowsWriteToPm ?? false,
+    isGuest: customerRow.isGuest,
+    preferredLocale: customerRow.preferredLocale === 'km' ? 'km' : 'en',
+    mfaEnabled: Boolean(mfaRow?.enabled),
+    merchantMemberships: memberships,
+    platformRole
   };
 }
 
@@ -205,14 +230,61 @@ export function registerAuthRoutes(
       emailPassword: true,
       google: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
       facebook: Boolean(env.FACEBOOK_CLIENT_ID && env.FACEBOOK_CLIENT_SECRET),
-      telegramBotUsername: env.TELEGRAM_BOT_USERNAME ?? null
+      telegramBotUsername: env.TELEGRAM_BOT_USERNAME ?? null,
+      emailOtp: true,
+      apple: false
     };
   });
 
   fastify.get('/api/auth/me', async (request, reply) => {
     setNoStoreHeaders(reply);
     const auth = await authenticateCustomer(request, { freshSession: true });
-    return { customer: toCustomerDto(auth) };
+    const merchant = await resolveMerchantFromRequest(db, request, {
+      allowInactiveForStaffOrPlatform: true
+    });
+    const baseDto = toCustomerDto(auth);
+
+    const [[custRow], [mfaRow], [mcRow], memberships, platformRole] = await Promise.all([
+      db
+        .select({ isGuest: customers.isGuest, preferredLocale: customers.preferredLocale })
+        .from(customers)
+        .where(eq(customers.id, auth.customerId))
+        .limit(1),
+      auth.betterAuthUserId
+        ? db
+            .select({ enabled: userMfaConfigs.enabled })
+            .from(userMfaConfigs)
+            .where(eq(userMfaConfigs.authUserId, auth.betterAuthUserId))
+            .limit(1)
+        : Promise.resolve([undefined]),
+      merchant
+        ? db
+            .select({ marketingConsentStatus: merchantCustomers.marketingConsentStatus })
+            .from(merchantCustomers)
+            .where(
+              and(
+                eq(merchantCustomers.merchantId, merchant.merchantId),
+                eq(merchantCustomers.customerId, auth.customerId)
+              )
+            )
+            .limit(1)
+        : Promise.resolve([undefined]),
+      listUserMerchantMemberships(db, auth.betterAuthUserId, auth.email),
+      getUserPlatformRole(db, auth.betterAuthUserId)
+    ]);
+
+    return {
+      customer: {
+        ...baseDto,
+        isGuest: Boolean(custRow?.isGuest),
+        preferredLocale: custRow?.preferredLocale === 'km' ? 'km' : 'en',
+        mfaEnabled: Boolean(mfaRow?.enabled),
+        marketingConsentStatus:
+          (mcRow?.marketingConsentStatus as CustomerDto['marketingConsentStatus']) ?? 'not_asked',
+        merchantMemberships: memberships,
+        platformRole
+      }
+    };
   });
 
   fastify.get('/api/auth/staff/me', async (request, reply) => {
@@ -228,7 +300,38 @@ export function registerAuthRoutes(
       throw new Error('Authenticated staff user missing from auth_users.');
     }
 
-    return { staff: mapStaffDto(row) };
+    const merchant = await resolveMerchantFromRequest(db, request, {
+      allowInactiveForStaffOrPlatform: true
+    });
+    const [access, platformRole] = await Promise.all([
+      merchant
+        ? resolveMerchantAccessForPrincipal(db, {
+            merchantId: merchant.merchantId,
+            authUserId: row.id,
+            staffUserId: null,
+            email: row.email
+          })
+        : Promise.resolve(null),
+      getUserPlatformRole(db, row.id)
+    ]);
+
+    const baseStaff = mapStaffDto(row);
+    return {
+      staff: {
+        ...baseStaff,
+        ...(access
+          ? {
+              merchantId: access.merchantId,
+              roleKey: access.roleKey,
+              roleName: access.roleName,
+              branchScopeMode: access.branchScopeMode,
+              branchIds: access.allowedBranchIds,
+              permissions: Array.from(access.permissions) as Domain1Permission[]
+            }
+          : {}),
+        platformRole
+      }
+    };
   });
 
   fastify.post('/api/auth/telegram/verify', async (request, reply) => {
@@ -313,6 +416,16 @@ export function registerAuthRoutes(
 
       return resolvedCustomerId;
     });
+
+    const merchant = await resolveMerchantFromRequest(db, request, {
+      allowInactiveForStaffOrPlatform: true
+    });
+    if (merchant) {
+      await ensureMerchantCustomerRecord(db, {
+        merchantId: merchant.merchantId,
+        customerId
+      });
+    }
 
     const customer = await loadUnifiedCustomerDto(db, customerId, 'telegram');
     return {
@@ -545,9 +658,28 @@ export function registerAuthRoutes(
     if (body.phone !== undefined) {
       customerPatch.phone = body.phone;
     }
+    if (body.preferredLocale !== undefined) {
+      customerPatch.preferredLocale = body.preferredLocale;
+    }
+
+    const merchant = await resolveMerchantFromRequest(db, request, {
+      allowInactiveForStaffOrPlatform: true
+    });
 
     await db.transaction(async (tx) => {
       await tx.update(customers).set(customerPatch).where(eq(customers.id, auth.customerId));
+
+      if (body.preferredLocale !== undefined && merchant) {
+        await tx
+          .update(merchantCustomers)
+          .set({ preferredLocale: body.preferredLocale, updatedAt: now })
+          .where(
+            and(
+              eq(merchantCustomers.merchantId, merchant.merchantId),
+              eq(merchantCustomers.customerId, auth.customerId)
+            )
+          );
+      }
 
       if (auth.betterAuthUserId) {
         const userPatch: Partial<typeof authUsers.$inferInsert> = {
@@ -721,6 +853,26 @@ export function registerAuthRoutes(
         });
 
         const response = await betterAuth.handler(req);
+
+        if ((isEmailSignUp || isEmailSignIn) && response.status >= 200 && response.status < 300 && normalizedEmail) {
+          const merchant = await resolveMerchantFromRequest(db, request, {
+            allowInactiveForStaffOrPlatform: true
+          });
+          if (merchant) {
+            const [cust] = await db
+              .select({ id: customers.id })
+              .from(authUsers)
+              .innerJoin(customers, eq(customers.betterAuthUserId, authUsers.id))
+              .where(eq(authUsers.email, normalizedEmail))
+              .limit(1);
+            if (cust) {
+              await ensureMerchantCustomerRecord(db, {
+                merchantId: merchant.merchantId,
+                customerId: cust.id
+              });
+            }
+          }
+        }
 
         if (authRateLimitEnabled && isEmailSignIn && normalizedEmail) {
           const clientIp = request.ip || 'unknown';

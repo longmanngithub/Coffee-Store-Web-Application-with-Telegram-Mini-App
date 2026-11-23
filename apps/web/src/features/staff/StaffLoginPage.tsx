@@ -1,15 +1,18 @@
 import { Eye, EyeOff } from 'lucide-react';
 import { useState } from 'react';
-import { Link, Navigate, useNavigate } from 'react-router';
+import { Link, Navigate, useNavigate, useParams } from 'react-router';
 import { PASSWORD_MAX_LENGTH } from '@coffee/shared';
 import { BrandMark } from '../../design-system/BrandMark.js';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
 import { ApiClientError } from '../../lib/apiClient.js';
+import { buildMerchantPath } from '../../lib/tenantPath.js';
 import { useStaffAuth } from './StaffAuthContext.js';
 
 export function StaffLoginPage() {
   const navigate = useNavigate();
+  const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
+  const toTenant = (p: string) => buildMerchantPath(p, merchantSlug);
   const { staff, isLoading, login } = useStaffAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -18,7 +21,7 @@ export function StaffLoginPage() {
   const [submitting, setSubmitting] = useState(false);
 
   if (!isLoading && staff) {
-    return <Navigate to="/staff/orders" replace />;
+    return <Navigate to={toTenant('/staff/orders')} replace />;
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -27,7 +30,7 @@ export function StaffLoginPage() {
     setSubmitting(true);
     try {
       await login({ email: email.trim(), password });
-      navigate('/staff/orders', { replace: true });
+      navigate(toTenant('/staff/orders'), { replace: true });
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to sign in.');
     } finally {
@@ -39,9 +42,9 @@ export function StaffLoginPage() {
     <div className="flex min-h-dvh items-center justify-center p-4">
       <div className="animate-card-reveal surface-card w-full max-w-md space-y-5 rounded-2xl p-6">
         <div className="flex items-center justify-between">
-          <BrandMark storeName="Kampot Staff" compact />
+          <BrandMark storeName={merchantSlug ? `${merchantSlug} Staff` : 'Kampot Staff'} compact />
           <Link
-            to="/"
+            to={toTenant('/')}
             className="text-[0.8125rem] font-medium underline-offset-4 hover:underline"
             style={{ color: 'var(--text-secondary)' }}
           >
@@ -87,7 +90,7 @@ export function StaffLoginPage() {
                 Password
               </label>
               <Link
-                to="/auth/forgot-password"
+                to={toTenant('/auth/forgot-password')}
                 className="text-[0.8125rem] font-medium underline-offset-4 hover:underline"
                 style={{ color: 'var(--accent-primary)' }}
               >

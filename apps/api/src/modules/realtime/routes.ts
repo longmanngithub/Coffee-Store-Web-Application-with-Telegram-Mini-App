@@ -4,6 +4,8 @@ import type { AppDb } from '../../db/client.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { forbidden } from '../../lib/errors.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
+import { requireScopedStaff } from '../access/guard.js';
+import { requireActiveMerchant } from '../tenancy/resolver.js';
 import type { OrderRealtimeEvent, OrderRealtimeHub } from './hub.js';
 
 const HEARTBEAT_INTERVAL_MS = 25_000;
@@ -113,8 +115,13 @@ export function registerRealtimeRoutes(
     { config: { rateLimit: false } },
     async (request, reply) => {
       const auth = await authenticateCustomer(request);
-      openSseStream(request, reply, `customer:${auth.customerId}`, (listener) =>
-        hub.subscribeCustomer(auth.customerId, listener)
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
+      openSseStream(
+        request,
+        reply,
+        `customer:${merchant.merchantId}:${auth.customerId}`,
+        (listener) => hub.subscribeCustomer(auth.customerId, merchant.merchantId, listener)
       );
     }
   );
@@ -123,9 +130,23 @@ export function registerRealtimeRoutes(
     '/api/staff/orders/stream',
     { config: { rateLimit: false } },
     async (request, reply) => {
-      const staffAuth = await authenticateStaff(request);
-      openSseStream(request, reply, `staff:${staffAuth.staffUserId}`, (listener) =>
-        hub.subscribeStaff(listener)
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'orders.read'
+      });
+      if (!scoped) return;
+      const allowedBranchIds =
+        scoped.access.branchScopeMode === 'all_branches'
+          ? null
+          : scoped.access.allowedBranchIds;
+      openSseStream(
+        request,
+        reply,
+        `staff:${scoped.merchant.merchantId}:${scoped.staff.staffUserId}`,
+        (listener) =>
+          hub.subscribeStaff(
+            { merchantId: scoped.merchant.merchantId, allowedBranchIds },
+            listener
+          )
       );
     }
   );

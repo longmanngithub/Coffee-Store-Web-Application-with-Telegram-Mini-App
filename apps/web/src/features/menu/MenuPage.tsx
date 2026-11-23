@@ -20,7 +20,8 @@ import {
   Zap
 } from 'lucide-react';
 import { memo, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useParams } from 'react-router';
+import Fuse from 'fuse.js';
 import { formatUsdCents, type ProductSummaryDto } from '@coffee/shared';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
@@ -28,6 +29,8 @@ import { MenuPageSkeleton } from '../../design-system/PageSkeletons.js';
 import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api } from '../../lib/apiClient.js';
+import { useI18n } from '../../lib/i18n.js';
+import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
 import { PickupLocationPickerModal } from '../map/PickupLocationPickerModal.js';
 import { PromoBanner } from './PromoBanner.js';
@@ -60,6 +63,9 @@ function getCategoryIcon(slug: string) {
 }
 
 export function MenuPage() {
+  const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
+  const { locale } = useI18n();
+  const toTenant = (p: string) => buildMerchantPath(p, merchantSlug);
   const { locations, selectedLocation } = usePickupLocation();
   const [menuKind, setMenuKind] = useState<'all' | 'drinks' | 'food'>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -68,15 +74,14 @@ export function MenuPage() {
   const menuSectionRef = useRef<HTMLElement | null>(null);
 
   const menuQuery = useQuery({
-    queryKey: ['menu'],
+    queryKey: ['menu', merchantSlug ?? 'kampot-coffee', locale],
     queryFn: () => api.menu.list()
   });
 
   const allProducts = menuQuery.data?.products ?? [];
 
   const filteredProducts = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    return allProducts.filter((p) => {
+    const baseProducts = allProducts.filter((p) => {
       if (menuKind === 'drinks' && isFoodCategorySlug(p.categorySlug)) {
         return false;
       }
@@ -86,15 +91,24 @@ export function MenuPage() {
       if (selectedCategory !== 'all' && p.categorySlug !== selectedCategory) {
         return false;
       }
-      if (!q) {
-        return true;
-      }
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.description.toLowerCase().includes(q) ||
-        p.categoryName.toLowerCase().includes(q)
-      );
+      return true;
     });
+
+    const q = searchTerm.trim();
+    if (!q) {
+      return baseProducts;
+    }
+
+    const fuse = new Fuse(baseProducts, {
+      keys: [
+        { name: 'name', weight: 2 },
+        { name: 'description', weight: 1 },
+        { name: 'categoryName', weight: 1 }
+      ],
+      threshold: 0.35,
+      ignoreLocation: true
+    });
+    return fuse.search(q).map((match) => match.item);
   }, [allProducts, menuKind, selectedCategory, searchTerm]);
 
   const { categoryCounts, drinkCount, foodCount } = useMemo(() => {
@@ -234,7 +248,7 @@ export function MenuPage() {
             </button>
 
             <Link
-              to="/map"
+              to={toTenant('/map')}
               aria-label="Open Phnom Penh pickup location map"
               title="View Phnom Penh branches on map"
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full shadow-sm transition-transform duration-150 hover:scale-105 active:scale-95 md:hidden"
@@ -281,7 +295,7 @@ export function MenuPage() {
             </div>
 
             <Link
-              to="/map"
+              to={toTenant('/map')}
               aria-label="Open Phnom Penh pickup location map"
               title="View Phnom Penh branches on map"
               className="hidden md:flex h-11 w-11 shrink-0 items-center justify-center rounded-full shadow-sm transition-transform duration-150 hover:scale-105 active:scale-95"
@@ -541,7 +555,7 @@ const ProductGridItem = memo(function ProductGridItem({
 }) {
   return (
     <Link
-      to={`/drink/${product.slug}`}
+      to={buildMerchantPath(`/drink/${product.slug}`, getActiveMerchantSlug())}
       className="animate-card-reveal card-interactive group flex flex-col rounded-2xl focus-visible:rounded-2xl"
       style={{ animationDelay: `${Math.min(index, 14) * 24}ms` }}
     >

@@ -6,6 +6,7 @@ import { parseEnv, type AppEnv } from '../config/env.js';
 import { createBetterAuth, hashBetterAuthPassword } from '../lib/auth.js';
 import { noopEmailSender } from '../lib/email.js';
 import { resolveBannerImagePath, resolveProductImagePath } from '../lib/storage.js';
+import { ensureKampotMerchant, runDomain1Backfill } from './backfillDomain1.js';
 import { createDb, type AppDb } from './client.js';
 import { BANNER_SEEDS, CATEGORY_SEEDS, DRINK_SEEDS } from './drinksCatalog.js';
 import {
@@ -28,6 +29,8 @@ import {
 } from './schema.js';
 
 export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
+  await ensureKampotMerchant(db);
+
   // 1. Store settings singleton
   const kampotDefaults = {
     storeName: 'Kampot Coffee',
@@ -778,13 +781,13 @@ export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
   await db
     .insert(pickupLocations)
     .values(locationSeeds)
-    .onConflictDoNothing({ target: pickupLocations.slug });
+    .onConflictDoNothing({ target: [pickupLocations.merchantId, pickupLocations.slug] });
 
   // 2. Categories
   await db
     .insert(categories)
     .values(CATEGORY_SEEDS)
-    .onConflictDoNothing({ target: categories.slug });
+    .onConflictDoNothing({ target: [categories.merchantId, categories.slug] });
 
   const categoryRows = await db.select({ id: categories.id, slug: categories.slug }).from(categories);
   const categoryIdBySlug = new Map(categoryRows.map((c) => [c.slug, c.id]));
@@ -831,7 +834,7 @@ export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
           isActive: true,
           sortOrder: banner.sortOrder
         })
-        .onConflictDoNothing({ target: promoBanners.slug });
+        .onConflictDoNothing({ target: [promoBanners.merchantId, promoBanners.slug] });
     } else if (needsSeedImage && resolvedImagePath && resolvedImagePath !== existing.imagePath) {
       await db
         .update(promoBanners)
@@ -969,7 +972,7 @@ export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
         onlyWhenIced: grp.onlyWhenIced,
         sortOrder: grp.sortOrder
       })
-      .onConflictDoNothing({ target: optionGroups.code });
+      .onConflictDoNothing({ target: [optionGroups.merchantId, optionGroups.code] });
 
     const [existingGroup] = await db
       .select({ id: optionGroups.id })
@@ -1069,7 +1072,10 @@ export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
   }
 
   if (productsToInsert.length > 0) {
-    await db.insert(products).values(productsToInsert).onConflictDoNothing({ target: products.slug });
+    await db
+      .insert(products)
+      .values(productsToInsert)
+      .onConflictDoNothing({ target: [products.merchantId, products.slug] });
   }
 
   for (const upd of legacyImageUpdates) {
@@ -1204,6 +1210,8 @@ export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
       });
     }
   }
+
+  await runDomain1Backfill(db);
 }
 
 const isDirectEntry =

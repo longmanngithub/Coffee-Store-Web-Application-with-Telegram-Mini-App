@@ -1,16 +1,34 @@
 import { ChevronLeft, ChevronRight, Coffee } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
+import DOMPurify from 'dompurify';
 import type { CategoryDto, ProductSummaryDto, PromoBannerDto } from '@coffee/shared';
+import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath';
 
 interface BannerSlideConfig {
   id: string;
   imageSrc: string | null;
   alt: string;
+  subtitle?: string;
   ctaLabel: string;
   ctaAriaLabel: string;
   theme: 'espresso' | 'cream';
   action: { type: 'category'; categorySlug: string } | { type: 'link'; to: string };
+}
+
+function sanitizeBannerText(value: string | null | undefined): string {
+  if (!value) {
+    return '';
+  }
+  return DOMPurify.sanitize(value, { ALLOWED_TAGS: [], ALLOWED_ATTR: [] }).trim();
+}
+
+function sanitizeSafeLinkTarget(target: string): string {
+  const trimmed = target.trim();
+  if (trimmed.startsWith('/') || /^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return '/';
 }
 
 const AUTO_ADVANCE_MS = 6000;
@@ -96,18 +114,25 @@ export function PromoBanner({
 
   const slides = useMemo<BannerSlideConfig[]>(() => {
     if (banners && banners.length > 0) {
-      return banners.map((b) => ({
-        id: b.id || b.slug,
-        imageSrc: b.imagePath,
-        alt: b.alt,
-        ctaLabel: b.ctaLabel,
-        ctaAriaLabel: b.ctaAriaLabel,
-        theme: b.theme,
-        action:
-          b.actionType === 'link'
-            ? { type: 'link', to: b.actionTarget }
-            : { type: 'category', categorySlug: b.actionTarget }
-      }));
+      return banners.map((b) => {
+        const cleanAlt = sanitizeBannerText(b.alt);
+        const cleanSubtitle = sanitizeBannerText(b.subtitle);
+        const cleanCtaLabel = sanitizeBannerText(b.ctaLabel) || 'View Menu';
+        const cleanCtaAriaLabel = sanitizeBannerText(b.ctaAriaLabel) || cleanCtaLabel;
+        return {
+          id: b.id || b.slug,
+          imageSrc: b.imagePath,
+          alt: cleanAlt,
+          ...(cleanSubtitle ? { subtitle: cleanSubtitle } : {}),
+          ctaLabel: cleanCtaLabel,
+          ctaAriaLabel: cleanCtaAriaLabel,
+          theme: b.theme,
+          action:
+            b.actionType === 'link'
+              ? { type: 'link', to: sanitizeSafeLinkTarget(b.actionTarget) }
+              : { type: 'category', categorySlug: b.actionTarget }
+        };
+      });
     }
 
     const icedCategory = categories.find(
@@ -151,7 +176,7 @@ export function PromoBanner({
           : 'View Kampot Coffee menu',
         theme: 'cream',
         action: mochaProduct
-          ? { type: 'link', to: `/drink/${mochaProduct.slug}` }
+          ? { type: 'link', to: buildMerchantPath(`/drink/${mochaProduct.slug}`, getActiveMerchantSlug()) }
           : { type: 'category', categorySlug: 'all' }
       }
     ];
@@ -262,6 +287,11 @@ export function PromoBanner({
                     theme={slide.theme}
                     loading={idx === 0 ? 'eager' : 'lazy'}
                   />
+                  {slide.subtitle ? (
+                    <div className="pointer-events-none absolute left-4 top-4 z-10 max-w-[75%] rounded-full bg-black/55 px-3 py-1 text-xs font-medium text-white backdrop-blur-sm">
+                      {slide.subtitle}
+                    </div>
+                  ) : null}
                   {renderCta(slide, isActive)}
                 </div>
               </div>

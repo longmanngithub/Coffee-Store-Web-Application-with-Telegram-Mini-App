@@ -4,36 +4,76 @@ import type {
   AdminCustomerPlatformFilter,
   AdminCustomersListResponseDto,
   ApiErrorEnvelope,
+  AuditLogEntryDto,
   AuthProvidersDto,
   CartDto,
   CategoryDto,
   CustomerDto,
   CutluyPaymentResponseDto,
   CutluyUsageDto,
+  ManualPaymentMethod,
+  MarketingConsentStatus,
   MenuResponseDto,
+  MerchantApplicationDto,
+  MerchantExchangeRateDto,
+  MerchantMembershipSummaryDto,
+  MerchantRoleDto,
+  MerchantSubscriptionDto,
+  MfaSetupDto,
+  NotificationDeliveryDto,
   OptionGroupDto,
   OptionSelectionType,
   OptionValueDto,
+  OpaEvaluateDecisionDto,
+  OpaPolicyMetadataDto,
   OrderDto,
   OrderStatus,
   PaymentIntentResponseDto,
   PaymentProvidersConfigDto,
+  PaymentVerificationRecordDto,
   PickupLocationDto,
+  PlatformRole,
+  PrivacyExportDto,
+  PrivacyOverviewDto,
   ProductDetailDto,
   ProductSummaryDto,
+  PromoBannerDto,
+  SaasPlanDto,
   StaffRole,
   StaffUserDto,
   StoreSettingsDto,
+  SupportedCurrency,
+  SupportedLocale,
   TelegramLoginPollResponseDto,
   TelegramLoginRequestDto,
   TelegramWidgetAuthPayload,
-  TemperatureMode
+  TemperatureMode,
+  UserSessionDto
 } from '@coffee/shared';
+import { getActiveMerchantSlug } from './tenantPath.js';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
 
 // Telegram Bearer token stays strictly in memory (never localStorage).
 let telegramSessionToken: string | null = null;
+let clientLocale: SupportedLocale = 'en';
+let explicitMerchantSlug: string | null = null;
+
+export function setClientLocale(locale: SupportedLocale): void {
+  clientLocale = locale;
+}
+
+export function getClientLocale(): SupportedLocale {
+  return clientLocale;
+}
+
+export function setExplicitMerchantSlug(slug: string | null): void {
+  explicitMerchantSlug = slug;
+}
+
+export function resolveClientMerchantSlug(): string {
+  return explicitMerchantSlug ?? getActiveMerchantSlug() ?? 'kampot-coffee';
+}
 
 export function setTelegramSessionToken(token: string | null): void {
   telegramSessionToken = token;
@@ -69,6 +109,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   if (telegramSessionToken && !headers.has('authorization')) {
     headers.set('authorization', `Bearer ${telegramSessionToken}`);
+  }
+  if (!headers.has('x-merchant-slug')) {
+    headers.set('x-merchant-slug', resolveClientMerchantSlug());
+  }
+  if (!headers.has('x-locale')) {
+    headers.set('x-locale', clientLocale);
   }
 
   const res = await fetch(`${API_BASE}${path}`, {
@@ -176,7 +222,11 @@ export const api = {
       request<{ ok: boolean }>('/api/auth/telegram/logout', {
         method: 'POST'
       }),
-    updateProfile: (payload: { displayName?: string; phone?: string | null }) =>
+    updateProfile: (payload: {
+      displayName?: string;
+      phone?: string | null;
+      preferredLocale?: SupportedLocale;
+    }) =>
       request<{ customer: CustomerDto }>('/api/auth/profile', {
         method: 'PATCH',
         body: JSON.stringify(payload)
@@ -194,7 +244,73 @@ export const api = {
       request<{ customer: CustomerDto }>('/api/auth/unlink/telegram', {
         method: 'POST'
       }),
-    me: () => request<{ customer: CustomerDto }>('/api/auth/me')
+    me: () => request<{ customer: CustomerDto }>('/api/auth/me'),
+    guest: (payload: {
+      displayName?: string;
+      phone?: string;
+      preferredLocale?: SupportedLocale;
+    }) =>
+      request<{ customer: CustomerDto }>('/api/auth/guest', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    sendOtp: (payload: { email: string; purpose?: 'login' | 'recovery' }) =>
+      request<{ ok: boolean; expiresAt: string }>('/api/auth/otp/send', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    verifyOtp: (payload: { email: string; code: string }) =>
+      request<{ ok: boolean; customer: { id: string; displayName: string; email: string } }>(
+        '/api/auth/otp/verify',
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    mfaSetup: () => request<MfaSetupDto>('/api/auth/mfa/setup', { method: 'POST' }),
+    mfaConfirm: (code: string) =>
+      request<{ ok: boolean; enabled: boolean }>('/api/auth/mfa/confirm', {
+        method: 'POST',
+        body: JSON.stringify({ code })
+      }),
+    mfaVerify: (code: string) =>
+      request<{ verified: boolean; method: string; remainingRecoveryCodes?: number }>(
+        '/api/auth/mfa/verify',
+        { method: 'POST', body: JSON.stringify({ code }) }
+      ),
+    listSessions: () => request<{ sessions: UserSessionDto[] }>('/api/auth/sessions'),
+    revokeSession: (sessionId: string) =>
+      request<{ ok: boolean }>(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE'
+      }),
+    businesses: () =>
+      request<{
+        memberships: MerchantMembershipSummaryDto[];
+        platformRole: PlatformRole | null;
+      }>('/api/auth/businesses')
+  },
+
+  privacy: {
+    overview: () => request<PrivacyOverviewDto>('/api/privacy/overview'),
+    updateConsent: (payload: {
+      marketingConsentStatus: MarketingConsentStatus;
+      preferredLocale?: SupportedLocale;
+      channel?: 'web' | 'telegram' | 'email' | 'all';
+    }) =>
+      request<{
+        marketingConsentStatus: MarketingConsentStatus;
+        marketingConsentedAt: string | null;
+        preferredLocale: SupportedLocale;
+      }>('/api/privacy/consent', {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    exportData: () =>
+      request<{ request: unknown; export: PrivacyExportDto }>('/api/privacy/export', {
+        method: 'POST'
+      }),
+    deleteAccount: (payload: { reason?: string; confirmPhrase: 'ANONYMIZE' }) =>
+      request<{ ok: boolean }>('/api/privacy/delete', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      })
   },
 
   cart: {
@@ -228,7 +344,12 @@ export const api = {
   },
 
   orders: {
-    create: (payload: { pickupName: string; contactPhone: string; pickupLocationId?: string }) =>
+    create: (payload: {
+      pickupName: string;
+      contactPhone: string;
+      pickupLocationId?: string;
+      checkoutCurrency?: SupportedCurrency;
+    }) =>
       request<{ order: OrderDto }>('/api/orders', {
         method: 'POST',
         body: JSON.stringify(payload)
@@ -315,7 +436,40 @@ export const api = {
       }>(`/api/staff/orders/${orderId}/alert`, {
         method: 'POST',
         body: JSON.stringify(payload)
-      })
+      }),
+    paymentVerifications: (orderId: string) =>
+      request<{ verifications: PaymentVerificationRecordDto[] }>(
+        `/api/staff/orders/${orderId}/payment-verifications`
+      ),
+    verifyPayment: (
+      orderId: string,
+      payload: { externalReference?: string; note?: string }
+    ) =>
+      request<{ verification: PaymentVerificationRecordDto; order: OrderDto }>(
+        `/api/staff/orders/${orderId}/verify-payment`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    recordManualPayment: (
+      orderId: string,
+      payload: {
+        method: ManualPaymentMethod;
+        amountCents?: number;
+        externalReference?: string;
+        note?: string;
+      }
+    ) =>
+      request<{ verification: PaymentVerificationRecordDto; order: OrderDto }>(
+        `/api/staff/orders/${orderId}/record-manual-payment`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    correctPayment: (
+      orderId: string,
+      payload: { action: 'reject' | 'reverse'; note: string }
+    ) =>
+      request<{ verification: PaymentVerificationRecordDto; order: OrderDto }>(
+        `/api/staff/orders/${orderId}/correct-payment`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
   },
 
   staffMenu: {
@@ -471,6 +625,95 @@ export const api = {
     deleteOptionValue: (optionValueId: string) =>
       request<{ ok: boolean }>(`/api/staff/option-values/${optionValueId}`, {
         method: 'DELETE'
+      }),
+    reorder: (payload: { kind: 'categories' | 'products' | 'banners'; orderedIds: string[] }) =>
+      request<{ ok: boolean; count: number }>('/api/staff/catalog/reorder', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    exportCatalog: () =>
+      request<{
+        rows: Array<{
+          slug: string;
+          name: string;
+          description: string;
+          categorySlug: string;
+          categoryName: string;
+          basePriceCents: number;
+          temperatureMode: TemperatureMode;
+          isAvailable: boolean;
+          nameKm: string;
+          descriptionKm: string;
+        }>;
+      }>('/api/staff/catalog/export'),
+    importCatalog: (
+      rows: Array<{
+        slug: string;
+        name: string;
+        description: string;
+        categorySlug: string;
+        categoryName?: string;
+        basePriceCents: number;
+        temperatureMode?: TemperatureMode;
+        isAvailable?: boolean;
+        nameKm?: string;
+        descriptionKm?: string;
+      }>
+    ) =>
+      request<{ createdCount: number; updatedCount: number; total: number }>(
+        '/api/staff/catalog/import',
+        {
+          method: 'POST',
+          body: JSON.stringify({ rows })
+        }
+      ),
+    listBanners: () => request<{ banners: PromoBannerDto[] }>('/api/staff/banners'),
+    createBanner: (payload: {
+      slug: string;
+      imagePath?: string | null;
+      alt: string;
+      subtitle?: string | null;
+      ctaLabel: string;
+      ctaAriaLabel: string;
+      theme?: 'espresso' | 'cream';
+      actionType?: 'category' | 'link';
+      actionTarget?: string;
+      isActive?: boolean;
+      sortOrder?: number;
+      startsAt?: string | null;
+      endsAt?: string | null;
+      translationsJson?: Record<string, unknown> | null;
+    }) =>
+      request<{ banner: PromoBannerDto }>('/api/staff/banners', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updateBanner: (
+      bannerId: string,
+      payload: Partial<{
+        slug: string;
+        imagePath: string | null;
+        alt: string;
+        subtitle: string | null;
+        ctaLabel: string;
+        ctaAriaLabel: string;
+        theme: 'espresso' | 'cream';
+        actionType: 'category' | 'link';
+        actionTarget: string;
+        isActive: boolean;
+        sortOrder: number;
+        startsAt: string | null;
+        endsAt: string | null;
+        translationsJson: Record<string, unknown> | null;
+      }>
+    ) =>
+      request<{ banner: PromoBannerDto }>(`/api/staff/banners/${bannerId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    deleteBanner: (bannerId: string) =>
+      request<{ ok: boolean }>(`/api/staff/banners/${bannerId}`, {
+        method: 'DELETE'
       })
   },
 
@@ -480,6 +723,9 @@ export const api = {
       email: string;
       displayName: string;
       role: StaffRole;
+      roleKey?: string;
+      branchScopeMode?: 'all_branches' | 'selected_branches';
+      branchIds?: string[];
       password: string;
       isActive?: boolean;
     }) =>
@@ -492,6 +738,9 @@ export const api = {
       payload: Partial<{
         displayName: string;
         role: StaffRole;
+        roleKey: string;
+        branchScopeMode: 'all_branches' | 'selected_branches';
+        branchIds: string[];
         password: string;
         isActive: boolean;
       }>
@@ -499,6 +748,158 @@ export const api = {
       request<{ user: StaffUserDto }>(`/api/staff/users/${userId}`, {
         method: 'PATCH',
         body: JSON.stringify(payload)
-      })
+      }),
+    roles: () => request<{ roles: MerchantRoleDto[] }>('/api/staff/roles'),
+    createRole: (payload: {
+      name: string;
+      roleKey?: string;
+      description?: string;
+      color?: string;
+      permissions: string[];
+    }) =>
+      request<{ role: MerchantRoleDto }>('/api/staff/roles', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updateRole: (
+      roleId: string,
+      payload: {
+        name?: string;
+        description?: string;
+        color?: string;
+        permissions?: string[];
+      }
+    ) =>
+      request<{ role: MerchantRoleDto }>(`/api/staff/roles/${roleId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    deleteRole: (roleId: string) =>
+      request<{ ok: boolean }>(`/api/staff/roles/${roleId}`, {
+        method: 'DELETE'
+      }),
+    assignRoleMember: (
+      roleId: string,
+      payload: {
+        membershipId?: string;
+        userId?: string;
+        email?: string;
+        displayName?: string;
+        password?: string;
+        branchScopeMode?: 'all_branches' | 'selected_branches';
+        branchIds?: string[];
+      }
+    ) =>
+      request<{ role: MerchantRoleDto; membershipId: string }>(
+        `/api/staff/roles/${roleId}/members`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        }
+      ),
+    removeRoleMember: (roleId: string, membershipId: string) =>
+      request<{ role: MerchantRoleDto }>(`/api/staff/roles/${roleId}/members/${membershipId}`, {
+        method: 'DELETE'
+      }),
+    opaPolicy: () => request<OpaPolicyMetadataDto>('/api/staff/roles/opa-policy'),
+    opaEvaluate: (payload: {
+      roleId: string;
+      permission: string;
+      branchScopeMode?: 'all_branches' | 'selected_branches';
+      allowedBranchIds?: string[];
+      branchId?: string | null;
+    }) =>
+      request<OpaEvaluateDecisionDto>('/api/staff/roles/opa-evaluate', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    exchangeRates: () => request<{ rates: MerchantExchangeRateDto[] }>('/api/staff/exchange-rates'),
+    setExchangeRate: (payload: {
+      fromCurrency: 'USD';
+      toCurrency: 'KHR';
+      rate: number;
+      roundingStep: number;
+    }) =>
+      request<{ rate: MerchantExchangeRateDto }>('/api/staff/exchange-rates', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    auditLogs: () => request<{ logs: AuditLogEntryDto[] }>('/api/staff/audit-logs'),
+    notifications: () =>
+      request<{ deliveries: NotificationDeliveryDto[] }>('/api/staff/notifications')
+  },
+
+  platform: {
+    submitApplication: (payload: {
+      businessName: string;
+      requestedSlug: string;
+      ownerEmail: string;
+      ownerName: string;
+      contactPhone?: string;
+      countryCode?: string;
+      baseCurrency?: SupportedCurrency;
+      notes?: string;
+    }) =>
+      request<{ application: MerchantApplicationDto }>('/api/platform/applications', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    listPlans: () => request<{ plans: SaasPlanDto[] }>('/api/platform/plans'),
+    listApplications: () =>
+      request<{ applications: MerchantApplicationDto[] }>('/api/platform/applications'),
+    reviewApplication: (
+      applicationId: string,
+      payload: {
+        decision: 'approve' | 'reject';
+        decisionNote?: string;
+        planCode?: string;
+        activateImmediately?: boolean;
+      }
+    ) =>
+      request<{
+        application: MerchantApplicationDto;
+        merchant: unknown;
+        ownerTemporaryPassword?: string;
+      }>(`/api/platform/applications/${applicationId}/review`, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    listMerchants: () =>
+      request<{
+        merchants: Array<{
+          id: string;
+          slug: string;
+          name: string;
+          status: string;
+          baseCurrency: string;
+          defaultLocale: string;
+          branchCount: number;
+          subscription: MerchantSubscriptionDto | null;
+          createdAt: string;
+        }>;
+      }>('/api/platform/merchants'),
+    updateMerchantStatus: (
+      merchantId: string,
+      payload: { status: string; reason?: string }
+    ) =>
+      request<{ merchant: unknown }>(`/api/platform/merchants/${merchantId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    assignSubscription: (
+      merchantId: string,
+      payload: {
+        planId: string;
+        status: string;
+        expiresAt?: string | null;
+        graceUntil?: string | null;
+        note?: string;
+      }
+    ) =>
+      request<{ subscription: MerchantSubscriptionDto }>(
+        `/api/platform/merchants/${merchantId}/subscription`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    auditLogs: () => request<{ logs: AuditLogEntryDto[] }>('/api/platform/audit-logs')
   }
 };

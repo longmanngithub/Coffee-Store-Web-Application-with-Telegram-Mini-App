@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
-import { getTelegramSessionToken } from './apiClient.js';
+import { getTelegramSessionToken, resolveClientMerchantSlug } from './apiClient.js';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
 
@@ -140,8 +140,9 @@ function useSseStream(
 
 export function useCustomerOrderStream(enabled: boolean): void {
   const queryClient = useQueryClient();
+  const slug = resolveClientMerchantSlug();
 
-  useSseStream('/api/orders/stream', enabled, true, (payload) => {
+  useSseStream(`/api/orders/stream?merchantSlug=${encodeURIComponent(slug)}`, enabled, true, (payload) => {
     void queryClient.invalidateQueries({ queryKey: ['orders'] });
     if (payload.orderId) {
       void queryClient.invalidateQueries({ queryKey: ['order', payload.orderId] });
@@ -154,8 +155,14 @@ export function useCustomerOrderStream(enabled: boolean): void {
 
 export function useStaffOrderStream(enabled: boolean): void {
   const queryClient = useQueryClient();
+  const slug = resolveClientMerchantSlug();
 
-  useSseStream('/api/staff/orders/stream', enabled, false, () => {
-    void queryClient.invalidateQueries({ queryKey: ['staff-orders'] });
-  });
+  useSseStream(
+    `/api/staff/orders/stream?merchantSlug=${encodeURIComponent(slug)}`,
+    enabled,
+    false,
+    () => {
+      void queryClient.invalidateQueries({ queryKey: ['staff-orders'] });
+    }
+  );
 }

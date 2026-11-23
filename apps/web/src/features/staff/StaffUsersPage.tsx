@@ -199,7 +199,7 @@ export function StaffUsersPage() {
     return (
       <ErrorBanner
         title="Administrator access required"
-        message="Only Admin accounts can view registered platform users."
+        message="Only Admin accounts can view registered customer accounts."
       />
     );
   }

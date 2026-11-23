@@ -3,6 +3,7 @@ import { Pencil, Plus, Search, SlidersHorizontal, Trash2, X } from 'lucide-react
 import { useMemo, useState } from 'react';
 import {
   formatUsdCents,
+  hasPermission,
   TEMPERATURE_MODES,
   type CategoryDto,
   type OptionGroupDto,
@@ -19,6 +20,7 @@ import { useToast } from '../../design-system/ToastContext.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api, ApiClientError, type StaffMenuResponse } from '../../lib/apiClient.js';
 import { ImageUploadField } from './ImageUploadField.js';
+import { StaffCatalogTools } from './StaffCatalogTools.js';
 import {
   getRealWorldDefaultValueId,
   isGroupLockedByTemp,
@@ -473,7 +475,13 @@ export function StaffMenuPage() {
     }
   });
 
-  if (staff?.role !== 'admin') {
+  const canManageCatalog =
+    staff?.role === 'admin' ||
+    hasPermission(staff?.permissions, 'catalog.write', staff?.roleKey) ||
+    hasPermission(staff?.permissions, 'catalog.import_export', staff?.roleKey) ||
+    hasPermission(staff?.permissions, 'catalog.promotions.manage', staff?.roleKey);
+
+  if (!canManageCatalog) {
     return (
       <ErrorBanner
         title="Administrator access required"
@@ -551,6 +559,11 @@ export function StaffMenuPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <StaffCatalogTools
+            categories={data?.categories ?? []}
+            products={data?.products ?? []}
+            disabled={!data}
+          />
           <Button
             variant="secondary"
             className="rounded-full"

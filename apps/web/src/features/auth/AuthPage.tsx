@@ -15,7 +15,7 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import {
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
@@ -30,8 +30,10 @@ import { ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatform } from '../../platform/context.js';
 import { useCustomerAuth } from './CustomerAuthContext.js';
+import { Domain1AccountPanels } from './Domain1AccountPanels.js';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter.js';
 
 const PHONE_REGEX = /^[+\d][\d\s()-]{5,31}$/;
@@ -184,13 +186,13 @@ function LegalSection() {
         style={{ borderColor: 'var(--border-subtle)' }}
       >
         <div style={{ borderColor: 'var(--border-subtle)' }}>
-          <DisclosureRowLink to="/legal/terms" label="Terms of Service" />
+          <DisclosureRowLink to={buildMerchantPath('/legal/terms', getActiveMerchantSlug())} label="Terms of Service" />
         </div>
         <div style={{ borderColor: 'var(--border-subtle)' }}>
-          <DisclosureRowLink to="/legal/privacy" label="Privacy Policy" />
+          <DisclosureRowLink to={buildMerchantPath('/legal/privacy', getActiveMerchantSlug())} label="Privacy Policy" />
         </div>
         <div style={{ borderColor: 'var(--border-subtle)' }}>
-          <DisclosureRowLink to="/legal/compliance" label="Compliance, Cookies & Allergens" />
+          <DisclosureRowLink to={buildMerchantPath('/legal/compliance', getActiveMerchantSlug())} label="Compliance, Cookies & Allergens" />
         </div>
       </div>
     </section>
@@ -599,7 +601,7 @@ function AuthenticatedAccountView({
                   onClick={async () => {
                     await onLogout();
                     showToast('Signed out');
-                    navigate('/');
+                    navigate(buildMerchantPath('/', getActiveMerchantSlug()));
                   }}
                   className="flex min-h-[44px] w-full items-center justify-center rounded-xl text-[0.9375rem] font-semibold transition-colors hover:bg-black/[0.03] active:scale-[0.99] dark:hover:bg-white/[0.04] cursor-pointer"
                   style={{
@@ -610,7 +612,11 @@ function AuthenticatedAccountView({
                   Sign Out
                 </button>
               ) : (
-                <Button variant="secondary" className="w-full" onClick={() => navigate('/')}>
+                <Button
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() => navigate(buildMerchantPath('/', getActiveMerchantSlug()))}
+                >
                   Back to Menu
                 </Button>
               )}
@@ -815,12 +821,12 @@ function AuthenticatedAccountView({
               ) : null}
               {platform === 'web' && hasEmailAuth ? (
                 <div style={{ borderColor: 'var(--border-subtle)' }}>
-                  <DisclosureRowLink to="/auth/forgot-password" label="Password" value="Reset" />
+                  <DisclosureRowLink to={buildMerchantPath('/auth/forgot-password', getActiveMerchantSlug())} label="Password" value="Reset" />
                 </div>
               ) : null}
               {isStaff ? (
                 <div style={{ borderColor: 'var(--border-subtle)' }}>
-                  <DisclosureRowLink to="/staff/dashboard" label="Staff Portal" />
+                  <DisclosureRowLink to={buildMerchantPath('/staff/dashboard', getActiveMerchantSlug())} label="Staff Portal" />
                 </div>
               ) : null}
             </div>
@@ -833,6 +839,12 @@ function AuthenticatedAccountView({
             onLinked={onLinked}
           />
 
+          {/* Domain 1: Multi-business memberships, TOTP MFA, Active Sessions & Privacy Controls */}
+          <Domain1AccountPanels
+            customer={customer}
+            onRefreshCustomer={onRefreshCustomer}
+          />
+
           {/* Legal & Compliance */}
           <LegalSection />
         </div>
@@ -843,6 +855,8 @@ function AuthenticatedAccountView({
 
 export function AuthPage() {
   const navigate = useNavigate();
+  const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
+  const toTenant = (p: string) => buildMerchantPath(p, merchantSlug);
   const [searchParams, setSearchParams] = useSearchParams();
   const { isTelegram } = usePlatform();
   const {
@@ -853,12 +867,13 @@ export function AuthPage() {
     resendVerificationEmail,
     logout,
     refreshCustomer,
+    continueAsGuest,
     applyLinkedCustomer,
     updateProfile
   } = useCustomerAuth();
   const { showToast } = useToast();
 
-  const redirectTo = getSafeRedirect(searchParams.get('redirect'));
+  const redirectTo = toTenant(getSafeRedirect(searchParams.get('redirect')));
   const verifiedParam = searchParams.get('verified') === '1';
 
   const providersQuery = useQuery({
@@ -869,6 +884,11 @@ export function AuthPage() {
   });
 
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [otpStep, setOtpStep] = useState<'idle' | 'sent'>('idle');
+  const [otpEmail, setOtpEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpPending, setOtpPending] = useState(false);
+  const [guestPending, setGuestPending] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -946,7 +966,11 @@ export function AuthPage() {
               Signed in automatically via Telegram as Guest.
             </p>
           </div>
-          <Button variant="secondary" className="w-full" onClick={() => navigate('/')}>
+          <Button
+            variant="secondary"
+            className="w-full"
+            onClick={() => navigate(buildMerchantPath('/', getActiveMerchantSlug()))}
+          >
             Back to Menu
           </Button>
         </div>
@@ -1177,7 +1201,7 @@ export function AuthPage() {
               </label>
               {mode === 'login' ? (
                 <Link
-                  to="/auth/forgot-password"
+                  to={buildMerchantPath('/auth/forgot-password', getActiveMerchantSlug())}
                   className="text-[0.8125rem] font-medium underline-offset-4 hover:underline"
                   style={{ color: 'var(--accent-primary)' }}
                 >
@@ -1317,6 +1341,102 @@ export function AuthPage() {
             </div>
           </div>
         ) : null}
+
+        {/* Email OTP & Guest Checkout (No Apple Sign-In) */}
+        <div
+          className="space-y-3 border-t pt-4"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="text-[0.8125rem] font-semibold">
+            Sign in with 6-Digit Email OTP
+          </div>
+          {otpStep === 'idle' ? (
+            <div className="flex gap-2">
+              <input
+                type="email"
+                placeholder="Email for 6-digit OTP"
+                value={otpEmail}
+                onChange={(e) => setOtpEmail(e.target.value)}
+                className="min-h-[40px] flex-1 rounded-xl border px-3 text-[0.875rem]"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                loading={otpPending}
+                disabled={!otpEmail.trim()}
+                onClick={async () => {
+                  setOtpPending(true);
+                  try {
+                    await api.auth.sendOtp({ email: otpEmail.trim(), purpose: 'login' });
+                    setOtpStep('sent');
+                    showToast('Verification code sent to your email.');
+                  } catch (err) {
+                    showToast(err instanceof ApiClientError ? err.message : 'Unable to send OTP.', 'error');
+                  } finally {
+                    setOtpPending(false);
+                  }
+                }}
+              >
+                Send OTP
+              </Button>
+            </div>
+          ) : (
+            <div className="flex gap-2">
+              <input
+                type="text"
+                maxLength={6}
+                placeholder="6-digit OTP code"
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value)}
+                className="min-h-[40px] flex-1 rounded-xl border px-3 font-mono text-[0.875rem]"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+              />
+              <Button
+                type="button"
+                size="sm"
+                loading={otpPending}
+                onClick={async () => {
+                  setOtpPending(true);
+                  try {
+                    await api.auth.verifyOtp({ email: otpEmail.trim(), code: otpCode.trim() });
+                    await refreshCustomer();
+                    showToast('Signed in via Email OTP');
+                    navigate(redirectTo, { replace: true });
+                  } catch (err) {
+                    showToast(err instanceof ApiClientError ? err.message : 'Invalid OTP code.', 'error');
+                  } finally {
+                    setOtpPending(false);
+                  }
+                }}
+              >
+                Verify OTP
+              </Button>
+            </div>
+          )}
+
+          <Button
+            type="button"
+            variant="secondary"
+            className="w-full"
+            loading={guestPending}
+            onClick={async () => {
+              setGuestPending(true);
+              try {
+                await continueAsGuest({ displayName: 'Guest' });
+                showToast('Continuing as guest');
+                navigate(redirectTo, { replace: true });
+              } catch (err) {
+                showToast(err instanceof ApiClientError ? err.message : 'Unable to start guest session.', 'error');
+              } finally {
+                setGuestPending(false);
+              }
+            }}
+          >
+            Continue as Guest
+          </Button>
+        </div>
       </div>
 
       <p
@@ -1324,15 +1444,24 @@ export function AuthPage() {
         style={{ color: 'var(--text-secondary)' }}
       >
         By continuing, you agree to Kampot Coffee&rsquo;s{' '}
-        <Link to="/legal/terms" className="underline underline-offset-4">
+        <Link
+          to={toTenant('/legal/terms')}
+          className="underline underline-offset-4"
+        >
           Terms of Service
         </Link>
         ,{' '}
-        <Link to="/legal/privacy" className="underline underline-offset-4">
+        <Link
+          to={toTenant('/legal/privacy')}
+          className="underline underline-offset-4"
+        >
           Privacy Policy
         </Link>
         , and{' '}
-        <Link to="/legal/compliance" className="underline underline-offset-4">
+        <Link
+          to={toTenant('/legal/compliance')}
+          className="underline underline-offset-4"
+        >
           Compliance &amp; Allergens
         </Link>
         .

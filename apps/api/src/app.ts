@@ -14,12 +14,15 @@ import { createBetterAuth } from './lib/auth.js';
 import { DefaultEmailSender, type EmailSender } from './lib/email.js';
 import { AppError } from './lib/errors.js';
 import { registerAuthRoutes } from './modules/auth/routes.js';
+import { registerDomain1AuthRoutes } from './modules/auth/domain1Auth.js';
 import { registerCartRoutes } from './modules/cart/routes.js';
 import { registerCatalogRoutes } from './modules/catalog/routes.js';
 import { registerOrderRoutes } from './modules/orders/routes.js';
 import { RealCutluyGateway, type CutluyGateway } from './modules/payments/cutluyGateway.js';
 import { RealStripeGateway, type StripeGateway } from './modules/payments/gateway.js';
 import { registerPaymentRoutes } from './modules/payments/routes.js';
+import { registerPlatformRoutes } from './modules/platform/routes.js';
+import { registerPrivacyRoutes } from './modules/privacy/routes.js';
 import { OrderRealtimeHub } from './modules/realtime/hub.js';
 import { registerRealtimeRoutes } from './modules/realtime/routes.js';
 import { registerStaffRoutes } from './modules/staff/routes.js';
@@ -46,6 +49,15 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const fastify = Fastify({
     trustProxy: true,
     bodyLimit: 4 * 1024 * 1024,
+    rewriteUrl(req) {
+      const rawUrl = req.url ?? '/';
+      const match = /^\/api\/m\/([a-z0-9-]+)((?:\/[^?]*)?)(\?.*)?$/.exec(rawUrl);
+      if (match) {
+        req.headers['x-merchant-slug'] = match[1]!;
+        return `/api${match[2] || ''}${match[3] || ''}`;
+      }
+      return rawUrl;
+    },
     logger:
       options.logger === false
         ? false
@@ -217,6 +229,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   registerAuthRoutes(fastify, db, env, betterAuth, {
     enableRateLimit: options.enableRateLimit !== false
   });
+  registerDomain1AuthRoutes(fastify, db, env, betterAuth, emailSender);
+  registerPlatformRoutes(fastify, db, env, betterAuth, emailSender);
+  registerPrivacyRoutes(fastify, db, env, betterAuth);
   registerStoreRoutes(fastify, db, env, betterAuth);
   registerCatalogRoutes(fastify, db, env, betterAuth);
   registerCartRoutes(fastify, db, env, betterAuth);

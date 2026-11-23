@@ -512,7 +512,7 @@ export function StaffSettingsPage() {
                   className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold uppercase"
                   style={{ backgroundColor: 'var(--bg-subtle)' }}
                 >
-                  {u.role}
+                  {u.roleName ?? (u.roleKey ? u.role : 'Unassigned')}
                 </span>
                 {!u.isActive ? (
                   <span className="text-[0.75rem] font-semibold" style={{ color: 'var(--signal-danger)' }}>

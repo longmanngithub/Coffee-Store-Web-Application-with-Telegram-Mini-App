@@ -32,6 +32,7 @@ import { OrderDetailSkeleton } from '../../design-system/PageSkeletons.js';
 import { ReceiptPrinter } from '../../design-system/ReceiptPrinter.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
@@ -165,7 +166,7 @@ export function OrderDetailPage() {
 
   const justPlaced = searchParams.get('placed') === '1';
 
-  usePlatformBackButton(true, () => navigate('/orders'));
+  usePlatformBackButton(true, () => navigate(buildMerchantPath('/orders', getActiveMerchantSlug())));
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -510,7 +511,7 @@ export function OrderDetailPage() {
           </div>
           <Button
             className="mt-3.5 w-full"
-            onClick={() => navigate(`/checkout?orderId=${order.id}`)}
+            onClick={() => navigate(buildMerchantPath(`/checkout?orderId=${order.id}`, getActiveMerchantSlug()))}
           >
             Complete Payment · {formatUsdCents(order.totalCents)}
           </Button>
@@ -703,7 +704,7 @@ export function OrderDetailPage() {
                           </a>
                         ) : null}
                         <Link
-                          to="/map"
+          to={buildMerchantPath('/map', getActiveMerchantSlug())}
                           className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3.5 py-1 text-[0.75rem] font-semibold transition-transform active:scale-95"
                           style={{
                             backgroundColor: 'var(--bg-surface)',
@@ -876,7 +877,7 @@ export function OrderDetailPage() {
       {/* Order Again CTA */}
       <div className="pt-1">
         <Link
-          to="/"
+          to={buildMerchantPath('/', getActiveMerchantSlug())}
           className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full border px-5 py-2.5 text-[0.9375rem] font-semibold transition-colors hover:opacity-90"
           style={{
             backgroundColor: 'var(--bg-surface)',
@@ -914,7 +915,7 @@ export function OrderDetailPage() {
               {/* Desktop Panel Top Bar */}
               <div className="mb-4 flex items-center justify-between gap-3">
                 <Link
-                  to="/orders"
+                  to={buildMerchantPath('/orders', getActiveMerchantSlug())}
                   className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[0.875rem] font-semibold transition-opacity hover:opacity-85"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
@@ -1070,7 +1071,7 @@ export function OrderDetailPage() {
                   </a>
                 ) : null}
                 <Link
-                  to="/map"
+                  to={buildMerchantPath('/map', getActiveMerchantSlug())}
                   className="inline-flex min-h-[34px] items-center gap-1 rounded-full border px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
@@ -1120,7 +1121,7 @@ export function OrderDetailPage() {
           <div className="pointer-events-none absolute inset-x-0 top-0 z-20 mx-auto flex max-w-xl items-center justify-between gap-3 px-4 pt-3.5">
             {!isTelegram ? (
               <Link
-                to="/orders"
+                to={buildMerchantPath('/orders', getActiveMerchantSlug())}
                 aria-label="Back to orders"
                 className="pointer-events-auto flex h-10 w-10 items-center justify-center rounded-full border shadow-md transition-transform active:scale-95"
                 style={{

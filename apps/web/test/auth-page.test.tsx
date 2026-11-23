@@ -29,6 +29,7 @@ function renderAuthPage(options: {
       resendVerificationEmail: vi.fn(),
       logout: vi.fn(),
       refreshCustomer: vi.fn(),
+      continueAsGuest: vi.fn(),
       applyLinkedCustomer: vi.fn(),
       updateProfile: vi.fn(),
       markWriteAccessGranted: vi.fn()

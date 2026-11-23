@@ -9,6 +9,7 @@ import { OrdersPageSkeleton } from '../../design-system/PageSkeletons.js';
 import { OrderStatusBadge } from '../../design-system/StatusBadge.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api } from '../../lib/apiClient.js';
+import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatform } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 
@@ -64,7 +65,15 @@ export function OrdersPage() {
       <EmptyState
         title="Sign in to track your orders"
         message="View live pickup status, digital receipts, and past coffee orders from your account."
-        action={<Button onClick={() => navigate('/auth?redirect=/orders')}>Sign In</Button>}
+        action={
+          <Button
+            onClick={() =>
+              navigate(buildMerchantPath('/auth?redirect=/orders', getActiveMerchantSlug()))
+            }
+          >
+            Sign In
+          </Button>
+        }
       />
     );
   }
@@ -87,7 +96,13 @@ export function OrdersPage() {
       <EmptyState
         title="No orders yet"
         message="Your confirmed pickup tickets and thermal receipts will appear here as soon as you place an order."
-        action={<Button onClick={() => navigate('/')}>Browse Menu</Button>}
+        action={
+          <Button
+            onClick={() => navigate(buildMerchantPath('/', getActiveMerchantSlug()))}
+          >
+            Browse Menu
+          </Button>
+        }
       />
     );
   }
@@ -156,7 +171,13 @@ export function OrdersPage() {
         <EmptyState
           title="No active pickup orders"
           message="Start a new coffee order and track it live right here."
-          action={<Button onClick={() => navigate('/')}>Order Coffee</Button>}
+          action={
+            <Button
+              onClick={() => navigate(buildMerchantPath('/', getActiveMerchantSlug()))}
+            >
+              Order Coffee
+            </Button>
+          }
         />
       ) : null}
 
@@ -203,7 +224,7 @@ function ActiveOrderCard({ order, index }: { order: OrderDto; index: number }) {
 
   return (
     <Link
-      to={`/orders/${order.id}`}
+      to={buildMerchantPath(`/orders/${order.id}`, getActiveMerchantSlug())}
       className="animate-card-reveal surface-card group block space-y-4 rounded-3xl p-5 transition-transform duration-200 hover:-translate-y-0.5 active:scale-[0.99]"
       style={{ animationDelay: `${Math.min(index, 6) * 45}ms` }}
     >
@@ -319,7 +340,7 @@ function PastOrderRow({ order }: { order: OrderDto }) {
 
   return (
     <Link
-      to={`/orders/${order.id}`}
+      to={buildMerchantPath(`/orders/${order.id}`, getActiveMerchantSlug())}
       className="flex items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"
       style={{ borderColor: 'var(--border-subtle)' }}
     >

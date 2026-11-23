@@ -27,20 +27,32 @@ export type DbOrTx = Pick<AppDb, 'select' | 'insert' | 'update' | 'delete' | 'ex
 export async function loadOrdersDtos(
   db: DbOrTx,
   filter: {
+    merchantId?: string;
     orderId?: string;
     customerId?: string;
+    branchIds?: string[];
     statuses?: OrderStatus[];
     limit?: number;
     includeEvents?: boolean;
     oldestFirst?: boolean;
   }
 ): Promise<OrderDto[]> {
+  if (filter.branchIds && filter.branchIds.length === 0) {
+    return [];
+  }
+
   const conditions = [];
+  if (filter.merchantId) {
+    conditions.push(eq(orders.merchantId, filter.merchantId));
+  }
   if (filter.orderId) {
     conditions.push(eq(orders.id, filter.orderId));
   }
   if (filter.customerId) {
     conditions.push(eq(orders.customerId, filter.customerId));
+  }
+  if (filter.branchIds && filter.branchIds.length > 0) {
+    conditions.push(inArray(orders.pickupLocationId, filter.branchIds));
   }
   if (filter.statuses && filter.statuses.length > 0) {
     conditions.push(inArray(orders.status, filter.statuses));
@@ -131,6 +143,17 @@ export async function loadOrdersDtos(
         status: p.status as PaymentSummaryDto['status'],
         lastErrorCode: p.lastErrorCode,
         lastErrorMessage: p.lastErrorMessage,
+        paymentClassification:
+          (p.paymentClassification as PaymentSummaryDto['paymentClassification']) ??
+          (p.provider === 'stripe' ? 'simulated_sandbox' : 'real_external'),
+        verificationStatus:
+          (p.verificationStatus as PaymentSummaryDto['verificationStatus']) ?? 'unverified',
+        providerEvidenceStatus:
+          (p.providerEvidenceStatus as PaymentSummaryDto['providerEvidenceStatus']) ?? 'none',
+        providerEvidenceAt: p.providerEvidenceAt ? p.providerEvidenceAt.toISOString() : null,
+        verifiedByUserId: p.verifiedByUserId ?? null,
+        verifiedAt: p.verifiedAt ? p.verifiedAt.toISOString() : null,
+        externalReference: p.externalReference ?? null,
         createdAt: p.createdAt.toISOString(),
         updatedAt: p.updatedAt.toISOString()
       });
@@ -188,16 +211,21 @@ export async function loadOrdersDtos(
     (o) => o.status === 'pending_payment' || o.status === 'paid' || o.status === 'preparing'
   );
 
-  const activeQueueRows = needsQueueEta
-    ? await db
-        .select({
-          id: orders.id,
-          pickupLocationId: orders.pickupLocationId,
-          createdAt: orders.createdAt
-        })
-        .from(orders)
-        .where(inArray(orders.status, ['paid', 'preparing']))
-    : [];
+  const merchantIds = Array.from(new Set(orderRows.map((o) => o.merchantId)));
+  const activeQueueRows =
+    needsQueueEta && merchantIds.length > 0
+      ? await db
+          .select({
+            id: orders.id,
+            merchantId: orders.merchantId,
+            pickupLocationId: orders.pickupLocationId,
+            createdAt: orders.createdAt
+          })
+          .from(orders)
+          .where(
+            and(inArray(orders.merchantId, merchantIds), inArray(orders.status, ['paid', 'preparing']))
+          )
+      : [];
 
   return orderRows.map((o) => {
     const orderItemsList = itemsByOrderId.get(o.id) ?? [];
@@ -213,6 +241,7 @@ export async function loadOrdersDtos(
       const aheadCount = activeQueueRows.filter(
         (q) =>
           q.id !== o.id &&
+          q.merchantId === o.merchantId &&
           (o.pickupLocationId ? q.pickupLocationId === o.pickupLocationId : true) &&
           q.createdAt.getTime() < o.createdAt.getTime()
       ).length;
@@ -230,6 +259,7 @@ export async function loadOrdersDtos(
 
     return {
       id: o.id,
+      merchantId: o.merchantId,
       orderNumber: o.orderNumber,
       customerId: o.customerId,
       sourcePlatform: o.sourcePlatform as Platform,
@@ -247,6 +277,19 @@ export async function loadOrdersDtos(
       totalCents: o.totalCents,
       currency: o.currency.trim(),
       paidAt: o.paidAt ? o.paidAt.toISOString() : null,
+      paymentClassification:
+        (o.paymentClassification as OrderDto['paymentClassification']) ?? 'real_external',
+      verificationStatus:
+        (o.verificationStatus as OrderDto['verificationStatus']) ?? 'unverified',
+      providerEvidenceStatus:
+        (o.providerEvidenceStatus as OrderDto['providerEvidenceStatus']) ?? 'none',
+      providerEvidenceAt: o.providerEvidenceAt ? o.providerEvidenceAt.toISOString() : null,
+      verifiedByUserId: o.verifiedByUserId ?? null,
+      verifiedAt: o.verifiedAt ? o.verifiedAt.toISOString() : null,
+      checkoutCurrency: o.checkoutCurrency.trim() === 'KHR' ? 'KHR' : 'USD',
+      checkoutTotalMinor: o.checkoutTotalMinor > 0 ? o.checkoutTotalMinor : o.totalCents,
+      exchangeRateKhrPerUsd: o.exchangeRateKhrPerUsd ?? null,
+      isGuestOrder: Boolean(o.isGuestOrder),
       estimatedPrepMinutes,
       estimatedReadyAt,
       createdAt: o.createdAt.toISOString(),
@@ -261,9 +304,10 @@ export async function loadOrdersDtos(
 export async function loadOrderDtoById(
   db: DbOrTx,
   orderId: string,
-  includeEvents = true
+  includeEvents = true,
+  merchantId?: string
 ): Promise<OrderDto | null> {
-  const rows = await loadOrdersDtos(db, { orderId, includeEvents, limit: 1 });
+  const rows = await loadOrdersDtos(db, { merchantId, orderId, includeEvents, limit: 1 });
   return rows[0] ?? null;
 }
 

@@ -407,6 +407,25 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
   beforeEach(async () => {
     await db.execute(sql`
       TRUNCATE TABLE
+        auth_rate_limits,
+        email_otp_tokens,
+        user_mfa_configs,
+        audit_logs,
+        notification_deliveries,
+        payment_verifications,
+        branch_product_overrides,
+        merchant_exchange_rates,
+        privacy_requests,
+        customer_consent_events,
+        merchant_customers,
+        membership_branch_scopes,
+        merchant_memberships,
+        merchant_roles,
+        merchant_subscriptions,
+        saas_plans,
+        platform_role_assignments,
+        merchant_applications,
+        merchants,
         account_link_tokens,
         order_status_events,
         cutluy_webhook_events,
@@ -523,8 +542,10 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     expect(providersRes.statusCode).toBe(200);
     expect(providersRes.json()).toEqual({
       emailPassword: true,
+      emailOtp: true,
       google: false,
       facebook: false,
+      apple: false,
       telegramBotUsername: 'KampotCoffeeTestBot'
     });
 
@@ -1659,8 +1680,8 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       hasWebAccount: true,
       hasTelegramAccount: true,
       ordersCount: 2,
-      paidOrdersCount: 1,
-      totalSpentCents: webOrder.totalCents
+      paidOrdersCount: 0,
+      totalSpentCents: 0
     });
 
     // Customer detail endpoint with full order history

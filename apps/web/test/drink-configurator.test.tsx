@@ -403,6 +403,72 @@ describe('DrinkDetailPage configurator', () => {
     expect(await screen.findByRole('heading', { name: 'Americano' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /No Milk/i })).toBeInTheDocument();
   });
+
+  it('automatically creates a guest session when an anonymous visitor adds a drink to bag', async () => {
+    const user = userEvent.setup();
+    const guestSpy = vi.spyOn(api.auth, 'guest').mockResolvedValue({
+      customer: {
+        id: 'guest-cust-1',
+        displayName: 'Guest',
+        email: null,
+        emailVerified: false,
+        image: null,
+        phone: null,
+        role: 'customer',
+        platform: 'web',
+        hasWebAccount: false,
+        hasTelegramAccount: false,
+        authMethods: [],
+        telegramUsername: null,
+        allowsWriteToPm: false,
+        isGuest: true,
+        preferredLocale: 'en',
+        marketingConsentStatus: 'not_asked'
+      }
+    });
+    const addItemSpy = vi.spyOn(api.cart, 'addItem').mockResolvedValue({
+      cart: {
+        id: 'cart-guest-1',
+        currency: 'USD',
+        items: [],
+        subtotalCents: 475,
+        totalItemsCount: 1
+      }
+    });
+
+    activeSpies.push(
+      vi.spyOn(api.auth, 'me').mockRejectedValue(new Error('not logged in')),
+      vi.spyOn(api.menu, 'detail').mockResolvedValue({ product: latteFixture }),
+      guestSpy,
+      addItemSpy
+    );
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <PlatformProvider overrideAdapter={createWebAdapter()}>
+          <ToastProvider>
+            <CustomerAuthProvider>
+              <MemoryRouter initialEntries={['/drink/cafe-latte']}>
+                <Routes>
+                  <Route path="/drink/:slug" element={<DrinkDetailPage />} />
+                  <Route path="/cart" element={<div>Guest Cart Ready</div>} />
+                </Routes>
+              </MemoryRouter>
+            </CustomerAuthProvider>
+          </ToastProvider>
+        </PlatformProvider>
+      </QueryClientProvider>
+    );
+
+    const addBtn = await screen.findByRole('button', { name: /Add to Cart/i });
+    await user.click(addBtn);
+
+    expect(await screen.findByText('Guest Cart Ready')).toBeInTheDocument();
+    expect(guestSpy).toHaveBeenCalledWith({ displayName: 'Guest' });
+    expect(addItemSpy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('StaffMenuPage real-world Add & Edit Drink configurator', () => {

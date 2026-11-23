@@ -27,13 +27,22 @@ import {
   loadOptionGroupsForProducts,
   loadProductDetailBySlugOrId
 } from '../catalog/queries.js';
+import { ensureMerchantCustomerRecord, requireActiveMerchant } from '../tenancy/resolver.js';
 
-async function getOrCreateCartId(db: AppDb, customerId: string): Promise<string> {
-  await db.insert(carts).values({ customerId }).onConflictDoNothing({ target: carts.customerId });
+async function getOrCreateCartId(
+  db: AppDb,
+  merchantId: string,
+  customerId: string
+): Promise<string> {
+  await ensureMerchantCustomerRecord(db, { merchantId, customerId });
+  await db
+    .insert(carts)
+    .values({ merchantId, customerId })
+    .onConflictDoNothing({ target: [carts.merchantId, carts.customerId] });
   const [cart] = await db
     .select({ id: carts.id })
     .from(carts)
-    .where(eq(carts.customerId, customerId))
+    .where(and(eq(carts.merchantId, merchantId), eq(carts.customerId, customerId)))
     .limit(1);
   if (!cart) {
     throw new Error('Failed to load customer cart.');
@@ -41,8 +50,12 @@ async function getOrCreateCartId(db: AppDb, customerId: string): Promise<string>
   return cart.id;
 }
 
-export async function buildCartDto(db: AppDb, customerId: string): Promise<CartDto> {
-  const cartId = await getOrCreateCartId(db, customerId);
+export async function buildCartDto(
+  db: AppDb,
+  merchantId: string,
+  customerId: string
+): Promise<CartDto> {
+  const cartId = await getOrCreateCartId(db, merchantId, customerId);
 
   const itemRows = await db
     .select({
@@ -186,17 +199,24 @@ export function registerCartRoutes(
 ): void {
   const { authenticateCustomer } = createAuthMiddleware(db, env, betterAuth);
 
-  fastify.get('/api/cart', async (request) => {
+  fastify.get('/api/cart', async (request, reply) => {
     const auth = await authenticateCustomer(request);
-    const cart = await buildCartDto(db, auth.customerId);
+    const merchant = await requireActiveMerchant(db, request, reply);
+    if (!merchant) return;
+    const cart = await buildCartDto(db, merchant.merchantId, auth.customerId);
     return { cart };
   });
 
   fastify.post('/api/cart/items', async (request, reply) => {
     const auth = await authenticateCustomer(request);
+    const merchant = await requireActiveMerchant(db, request, reply);
+    if (!merchant) return;
     const body = parseBody(addCartItemSchema, request.body);
 
-    const loaded = await loadProductDetailBySlugOrId(db, { id: body.productId });
+    const loaded = await loadProductDetailBySlugOrId(db, {
+      merchantId: merchant.merchantId,
+      id: body.productId
+    });
     if (!loaded) {
       throw notFound('PRODUCT_NOT_FOUND', 'Drink not found.');
     }
@@ -211,7 +231,7 @@ export function registerCartRoutes(
     const resolvedIds = pricing.selectedOptions.map((o) => o.optionValueId);
     const targetSig = optionSignature(resolvedIds);
     const targetNote = body.specialInstructions ?? null;
-    const cartId = await getOrCreateCartId(db, auth.customerId);
+    const cartId = await getOrCreateCartId(db, merchant.merchantId, auth.customerId);
 
     const existingItems = await db
       .select()
@@ -283,18 +303,20 @@ export function registerCartRoutes(
       await tx.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, cartId));
     });
 
-    const cart = await buildCartDto(db, auth.customerId);
+    const cart = await buildCartDto(db, merchant.merchantId, auth.customerId);
     return reply.status(201).send({ cart });
   });
 
   fastify.patch<{ Params: { itemId: string } }>(
     '/api/cart/items/:itemId',
-    async (request) => {
+    async (request, reply) => {
       const auth = await authenticateCustomer(request);
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
       const itemId = parseUuid(request.params.itemId, 'itemId');
       const body = parseBody(updateCartItemSchema, request.body);
 
-      const cartId = await getOrCreateCartId(db, auth.customerId);
+      const cartId = await getOrCreateCartId(db, merchant.merchantId, auth.customerId);
 
       const [existing] = await db
         .select()
@@ -306,7 +328,10 @@ export function registerCartRoutes(
         throw notFound('CART_ITEM_NOT_FOUND', 'Cart item not found.');
       }
 
-      const loaded = await loadProductDetailBySlugOrId(db, { id: existing.productId });
+      const loaded = await loadProductDetailBySlugOrId(db, {
+        merchantId: merchant.merchantId,
+        id: existing.productId
+      });
       if (!loaded) {
         throw notFound('PRODUCT_NOT_FOUND', 'Drink no longer exists.');
       }
@@ -357,17 +382,19 @@ export function registerCartRoutes(
         await tx.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, cartId));
       });
 
-      const cart = await buildCartDto(db, auth.customerId);
+      const cart = await buildCartDto(db, merchant.merchantId, auth.customerId);
       return { cart };
     }
   );
 
   fastify.delete<{ Params: { itemId: string } }>(
     '/api/cart/items/:itemId',
-    async (request) => {
+    async (request, reply) => {
       const auth = await authenticateCustomer(request);
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
       const itemId = parseUuid(request.params.itemId, 'itemId');
-      const cartId = await getOrCreateCartId(db, auth.customerId);
+      const cartId = await getOrCreateCartId(db, merchant.merchantId, auth.customerId);
 
       const deleted = await db
         .delete(cartItems)
@@ -380,7 +407,7 @@ export function registerCartRoutes(
 
       await db.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, cartId));
 
-      const cart = await buildCartDto(db, auth.customerId);
+      const cart = await buildCartDto(db, merchant.merchantId, auth.customerId);
       return { cart };
     }
   );

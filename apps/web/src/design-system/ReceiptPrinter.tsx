@@ -2,6 +2,7 @@ import { CheckCircle2, MapPin, Printer, RotateCcw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { formatUsdCents, type OrderDto, type StoreSettingsDto } from '@coffee/shared';
+import { buildMerchantPath, getActiveMerchantSlug } from '../lib/tenantPath.js';
 import { Button } from './Button.js';
 
 export function ReceiptPrinter({
@@ -154,9 +155,16 @@ export function ReceiptPrinter({
                       ? 'Pending'
                       : order.status === 'canceled'
                         ? 'Canceled'
-                        : order.latestPayment?.provider === 'cutluy'
-                          ? 'CutLuy KHQR · Paid'
-                          : 'Stripe Sandbox · Paid'}
+                        : order.paymentClassification === 'simulated_sandbox' ||
+                            order.latestPayment?.provider === 'stripe'
+                          ? 'Stripe Sandbox · Test Only'
+                          : order.verificationStatus === 'staff_verified'
+                            ? `${order.latestPayment?.provider === 'cash' ? 'Cash' : 'KHQR'} · Staff Verified`
+                            : order.verificationStatus === 'rejected'
+                              ? 'Verification Rejected'
+                              : order.verificationStatus === 'reversed'
+                                ? 'Reversed / Refunded'
+                                : 'CutLuy KHQR · Evidence Received'}
                   </span>
                 </div>
               </div>
@@ -208,7 +216,12 @@ export function ReceiptPrinter({
                 </div>
                 <div className="flex items-center justify-between border-t border-dashed border-[#D1D7D3] pt-2 text-[1rem] font-bold text-[#18201B]">
                   <span>TOTAL</span>
-                  <span style={{ color: '#D96B1B' }}>{formatUsdCents(order.totalCents)}</span>
+                  <span style={{ color: '#D96B1B' }}>
+                    {formatUsdCents(order.totalCents)}
+                    {order.checkoutCurrency === 'KHR' && order.checkoutTotalMinor
+                      ? ` (${order.checkoutTotalMinor.toLocaleString('en-US')} ៛)`
+                      : ''}
+                  </span>
                 </div>
               </div>
 
@@ -240,7 +253,7 @@ export function ReceiptPrinter({
             <span>Print / Save</span>
           </Button>
           <Link
-            to="/map"
+            to={buildMerchantPath('/map', getActiveMerchantSlug())}
             className="inline-flex min-h-[40px] sm:min-h-[36px] items-center justify-center gap-1.5 rounded-full border px-3.5 py-2 text-[0.875rem] font-semibold transition-opacity hover:opacity-90"
             style={{
               backgroundColor: 'var(--accent-tint)',

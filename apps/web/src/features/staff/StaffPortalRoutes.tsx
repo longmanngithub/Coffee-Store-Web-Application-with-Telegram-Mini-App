@@ -42,6 +42,11 @@ const LazyStaffUsersPage = lazy(async () => {
   return { default: mod.StaffUsersPage };
 });
 
+const LazyStaffRolesPage = lazy(async () => {
+  const mod = await import('./StaffRolesPage.js');
+  return { default: mod.StaffRolesPage };
+});
+
 const LazyStaffSettingsPage = lazy(async () => {
   const mod = await import('./StaffSettingsPage.js');
   return { default: mod.StaffSettingsPage };
@@ -63,6 +68,7 @@ export function StaffPortalRoutes() {
           <Route path="availability" element={withStaffLazy(<LazyStaffAvailabilityPage />, <StaffAvailabilitySkeleton />)} />
           <Route path="menu" element={withStaffLazy(<LazyStaffMenuPage />, <StaffMenuSkeleton />)} />
           <Route path="users" element={withStaffLazy(<LazyStaffUsersPage />, <StaffUsersSkeleton />)} />
+          <Route path="roles" element={withStaffLazy(<LazyStaffRolesPage />, <StaffUsersSkeleton />)} />
           <Route path="settings" element={withStaffLazy(<LazyStaffSettingsPage />, <StaffSettingsSkeleton />)} />
         </Route>
       </Routes>

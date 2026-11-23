@@ -5,56 +5,104 @@ export interface OrderRealtimeEvent {
   orderId: string;
   orderNumber: string;
   customerId: string;
+  merchantId?: string;
+  pickupLocationId?: string | null;
   status: OrderStatus;
   updatedAt: string;
 }
 
 type OrderEventListener = (event: OrderRealtimeEvent) => void;
 
-export class OrderRealtimeHub {
-  private readonly customerListeners = new Map<string, Set<OrderEventListener>>();
-  private readonly staffListeners = new Set<OrderEventListener>();
+export interface StaffRealtimeScope {
+  merchantId: string;
+  allowedBranchIds: string[] | null;
+}
 
-  subscribeCustomer(customerId: string, listener: OrderEventListener): () => void {
+interface StaffSubscriptionEntry {
+  scope: StaffRealtimeScope | null;
+  listener: OrderEventListener;
+}
+
+export class OrderRealtimeHub {
+  private readonly customerListeners = new Map<
+    string,
+    Set<{ merchantId?: string; listener: OrderEventListener }>
+  >();
+  private readonly staffListeners = new Set<StaffSubscriptionEntry>();
+
+  subscribeCustomer(
+    customerId: string,
+    listenerOrMerchantId: OrderEventListener | string,
+    maybeListener?: OrderEventListener
+  ): () => void {
+    const merchantId = typeof listenerOrMerchantId === 'string' ? listenerOrMerchantId : undefined;
+    const listener =
+      typeof listenerOrMerchantId === 'function' ? listenerOrMerchantId : maybeListener!;
+    const entry = { merchantId, listener };
+
     let listeners = this.customerListeners.get(customerId);
     if (!listeners) {
       listeners = new Set();
       this.customerListeners.set(customerId, listeners);
     }
-    listeners.add(listener);
+    listeners.add(entry);
 
     return () => {
       const current = this.customerListeners.get(customerId);
       if (!current) return;
-      current.delete(listener);
+      current.delete(entry);
       if (current.size === 0) {
         this.customerListeners.delete(customerId);
       }
     };
   }
 
-  subscribeStaff(listener: OrderEventListener): () => void {
-    this.staffListeners.add(listener);
+  subscribeStaff(
+    scopeOrListener: StaffRealtimeScope | OrderEventListener,
+    maybeListener?: OrderEventListener
+  ): () => void {
+    const entry: StaffSubscriptionEntry =
+      typeof scopeOrListener === 'function'
+        ? { scope: null, listener: scopeOrListener }
+        : { scope: scopeOrListener, listener: maybeListener! };
+
+    this.staffListeners.add(entry);
     return () => {
-      this.staffListeners.delete(listener);
+      this.staffListeners.delete(entry);
     };
   }
 
   publishOrderEvent(event: OrderRealtimeEvent): void {
     const customerSubs = this.customerListeners.get(event.customerId);
     if (customerSubs) {
-      for (const listener of customerSubs) {
+      for (const sub of customerSubs) {
+        if (sub.merchantId && event.merchantId && sub.merchantId !== event.merchantId) {
+          continue;
+        }
         try {
-          listener(event);
+          sub.listener(event);
         } catch {
           // Ignore broken subscriber callbacks; stream cleanup handles closed sockets.
         }
       }
     }
 
-    for (const listener of this.staffListeners) {
+    for (const entry of this.staffListeners) {
+      if (entry.scope) {
+        if (event.merchantId && entry.scope.merchantId !== event.merchantId) {
+          continue;
+        }
+        if (entry.scope.allowedBranchIds !== null) {
+          if (
+            !event.pickupLocationId ||
+            !entry.scope.allowedBranchIds.includes(event.pickupLocationId)
+          ) {
+            continue;
+          }
+        }
+      }
       try {
-        listener(event);
+        entry.listener(event);
       } catch {
         // Ignore broken subscriber callbacks; stream cleanup handles closed sockets.
       }

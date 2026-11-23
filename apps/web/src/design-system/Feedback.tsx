@@ -61,3 +61,12 @@ export function ErrorBanner({
     </div>
   );
 }
+
+export function SectionCard({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="surface-card rounded-3xl p-5 space-y-4">
+      <h2 className="text-[1.0625rem] font-semibold tracking-tight">{title}</h2>
+      {children}
+    </section>
+  );
+}

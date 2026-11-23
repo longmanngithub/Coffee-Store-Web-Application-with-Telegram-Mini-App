@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   ALLOWED_STAFF_ORDER_TRANSITIONS,
@@ -9,12 +9,20 @@ import {
   sendOrderIssueAlertSchema,
   updateOrderStatusSchema,
   updateStaffUserSchema,
+  type Domain1Permission,
   type OrderStatus,
   type StaffRole,
   type StaffUserDto
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
+import {
+  auditLogs,
+  membershipBranchScopes,
+  merchantMemberships,
+  merchantRoles,
+  notificationDeliveries
+} from '../../db/domain1Schema.js';
 import {
   authAccounts,
   authUsers,
@@ -27,9 +35,11 @@ import {
   type BetterAuthInstance
 } from '../../lib/auth.js';
 import type { EmailSender } from '../../lib/email.js';
-import { badRequest, conflict, notFound } from '../../lib/errors.js';
+import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
-import { createAuthMiddleware } from '../../middleware/auth.js';
+import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
+import { recordAuditLog } from '../audit/logger.js';
+import { assertWithinStaffLimit } from '../entitlements/guard.js';
 import { loadOrderDtoById, loadOrdersDtos } from '../orders/queries.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
@@ -38,6 +48,7 @@ import {
   notifyOrderIssueChannels
 } from '../telegram/orderReceipt.js';
 import { getAdminCustomerById, listAdminCustomers } from './customers.js';
+import { registerStaffRbacRoutes } from './rbacRoutes.js';
 
 const STAFF_USER_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
 
@@ -46,18 +57,6 @@ function parseStaffUserId(value: string): string {
     throw badRequest('INVALID_USER_ID', 'Invalid staff user ID format.');
   }
   return value;
-}
-
-function mapStaffDto(row: typeof authUsers.$inferSelect): StaffUserDto {
-  return {
-    id: row.id,
-    email: row.email,
-    displayName: row.name,
-    role: row.role as StaffRole,
-    isActive: !row.banned,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString()
-  };
 }
 
 const VALID_STATUS_SET = new Set<string>(ORDER_STATUSES);
@@ -72,12 +71,13 @@ export function registerStaffRoutes(
   emailSender?: EmailSender,
   appBaseUrl?: string
 ): void {
-  const { authenticateStaff, requireAdmin } = createAuthMiddleware(db, env, betterAuth);
-
   fastify.get<{ Querystring: { status?: string } }>(
     '/api/staff/orders',
-    async (request) => {
-      await authenticateStaff(request);
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'orders.read'
+      });
+      if (!scoped) return;
       const rawStatus = request.query.status?.trim();
 
       let statuses: OrderStatus[] | undefined;
@@ -105,6 +105,11 @@ export function registerStaffRoutes(
       }
 
       const list = await loadOrdersDtos(db, {
+        merchantId: scoped.merchant.merchantId,
+        branchIds:
+          scoped.access.branchScopeMode === 'selected_branches'
+            ? scoped.access.allowedBranchIds
+            : undefined,
         statuses,
         limit: 150,
         includeEvents: false,
@@ -117,19 +122,33 @@ export function registerStaffRoutes(
 
   fastify.patch<{ Params: { orderId: string } }>(
     '/api/staff/orders/:orderId/status',
-    async (request) => {
-      const staffAuth = await authenticateStaff(request);
+    async (request, reply) => {
       const orderId = parseUuid(request.params.orderId, 'orderId');
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['orders.fulfill', 'orders.cancel']
+      });
+      if (!scoped) return;
       const body = parseBody(updateOrderStatusSchema, request.body);
+
+      if (body.status === 'canceled' && !scoped.access.permissions.has('orders.cancel')) {
+        throw forbidden('PERMISSION_DENIED', 'Missing required permission: orders.cancel');
+      }
+      if (body.status !== 'canceled' && !scoped.access.permissions.has('orders.fulfill')) {
+        throw forbidden('PERMISSION_DENIED', 'Missing required permission: orders.fulfill');
+      }
 
       const [existing] = await db
         .select()
         .from(orders)
-        .where(eq(orders.id, orderId))
+        .where(and(eq(orders.id, orderId), eq(orders.merchantId, scoped.merchant.merchantId)))
         .limit(1);
 
       if (!existing) {
         throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+      }
+
+      if (!canAccessBranch(scoped.access, existing.pickupLocationId)) {
+        throw notFound('ORDER_NOT_FOUND', 'Order is outside your authorized branch scope.');
       }
 
       const currentStatus = existing.status as OrderStatus;
@@ -156,7 +175,13 @@ export function registerStaffRoutes(
             ...(body.status === 'canceled' ? { cancelReason: body.cancelReason! } : {}),
             updatedAt: new Date()
           })
-          .where(and(eq(orders.id, orderId), eq(orders.status, currentStatus)))
+          .where(
+            and(
+              eq(orders.id, orderId),
+              eq(orders.merchantId, scoped.merchant.merchantId),
+              eq(orders.status, currentStatus)
+            )
+          )
           .returning();
 
         if (!updated) {
@@ -167,24 +192,42 @@ export function registerStaffRoutes(
         }
 
         await tx.insert(orderStatusEvents).values({
+          merchantId: scoped.merchant.merchantId,
           orderId,
           fromStatus: currentStatus,
           toStatus: body.status,
           actorType: 'staff',
-          actorId: staffAuth.staffUserId,
+          actorId: scoped.staff.staffUserId,
           note:
             body.status === 'canceled'
               ? body.cancelReason!
-              : `Updated by ${staffAuth.displayName}`
+              : `Updated by ${scoped.staff.displayName}`
+        });
+
+        await recordAuditLog(tx as unknown as AppDb, {
+          merchantId: scoped.merchant.merchantId,
+          branchId: updated.pickupLocationId,
+          actorUserId: scoped.staff.staffUserId,
+          actorType: 'merchant_staff',
+          action: 'order.status.updated',
+          targetType: 'order',
+          targetId: orderId,
+          metadata: {
+            fromStatus: currentStatus,
+            toStatus: body.status,
+            cancelReason: body.cancelReason ?? null
+          }
         });
 
         return updated;
       });
 
-      const fullOrder = await loadOrderDtoById(db, orderId, true);
+      const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId);
 
       realtimeHub?.publishOrderEvent({
         type: 'order.updated',
+        merchantId: scoped.merchant.merchantId,
+        pickupLocationId: updatedOrder.pickupLocationId,
         orderId: updatedOrder.id,
         orderNumber: updatedOrder.orderNumber,
         customerId: updatedOrder.customerId,
@@ -214,27 +257,31 @@ export function registerStaffRoutes(
 
   fastify.post<{ Params: { orderId: string } }>(
     '/api/staff/orders/:orderId/alert',
-    async (request) => {
-      const staffAuth = await authenticateStaff(request);
+    async (request, reply) => {
       const orderId = parseUuid(request.params.orderId, 'orderId');
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['orders.issue_alert', 'orders.fulfill']
+      });
+      if (!scoped) return;
       const body = parseBody(sendOrderIssueAlertSchema, request.body);
 
       const [existing] = await db
         .select()
         .from(orders)
-        .where(eq(orders.id, orderId))
+        .where(and(eq(orders.id, orderId), eq(orders.merchantId, scoped.merchant.merchantId)))
         .limit(1);
 
-      if (!existing) {
+      if (!existing || !canAccessBranch(scoped.access, existing.pickupLocationId)) {
         throw notFound('ORDER_NOT_FOUND', 'Order not found.');
       }
 
       await db.insert(orderStatusEvents).values({
+        merchantId: scoped.merchant.merchantId,
         orderId,
         fromStatus: existing.status,
         toStatus: existing.status,
         actorType: 'staff',
-        actorId: staffAuth.staffUserId,
+        actorId: scoped.staff.staffUserId,
         note: `Barista Alert: ${body.message}`
       });
 
@@ -250,6 +297,8 @@ export function registerStaffRoutes(
       const nowIso = new Date().toISOString();
       realtimeHub?.publishOrderEvent({
         type: 'order.updated',
+        merchantId: scoped.merchant.merchantId,
+        pickupLocationId: existing.pickupLocationId,
         orderId: existing.id,
         orderNumber: existing.orderNumber,
         customerId: existing.customerId,
@@ -257,7 +306,7 @@ export function registerStaffRoutes(
         updatedAt: nowIso
       });
 
-      const fullOrder = await loadOrderDtoById(db, orderId, true);
+      const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId);
       return {
         ok: true,
         channels,
@@ -266,39 +315,118 @@ export function registerStaffRoutes(
     }
   );
 
-  fastify.get('/api/staff/users', async (request) => {
-    await requireAdmin(request);
-    const rows = await db
-      .select()
-      .from(authUsers)
-      .where(inArray(authUsers.role, ['staff', 'admin']))
-      .orderBy(asc(authUsers.createdAt));
+  registerStaffRbacRoutes(fastify, db, env, betterAuth);
 
-    return { users: rows.map(mapStaffDto) };
+  fastify.get('/api/staff/users', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['merchant.team.read', 'merchant.team.manage', 'merchant.roles.read'],
+      allowApprovedMerchant: true
+    });
+    if (!scoped) return;
+
+    const memberships = await db
+      .select({
+        membership: merchantMemberships,
+        role: merchantRoles
+      })
+      .from(merchantMemberships)
+      .leftJoin(merchantRoles, eq(merchantRoles.id, merchantMemberships.roleId))
+      .where(eq(merchantMemberships.merchantId, scoped.merchant.merchantId))
+      .orderBy(asc(merchantMemberships.createdAt));
+
+    const membershipIds = memberships.map((m) => m.membership.id);
+    const scopeRows =
+      membershipIds.length > 0
+        ? await db
+            .select()
+            .from(membershipBranchScopes)
+            .where(inArray(membershipBranchScopes.membershipId, membershipIds))
+        : [];
+
+    const users: StaffUserDto[] = memberships.map(({ membership, role }) => ({
+      id: membership.authUserId ?? membership.id,
+      email: membership.email,
+      displayName: membership.displayName,
+      role: (role?.roleKey === 'merchant_owner' || role?.roleKey === 'branch_manager'
+        ? 'admin'
+        : 'staff') as StaffRole,
+      isActive: membership.isActive,
+      createdAt: membership.createdAt.toISOString(),
+      updatedAt: membership.updatedAt.toISOString(),
+      merchantId: membership.merchantId,
+      roleKey: role?.roleKey ?? undefined,
+      roleName: role?.name ?? undefined,
+      branchScopeMode:
+        membership.branchScopeMode === 'selected_branches' ? 'selected_branches' : 'all_branches',
+      branchIds: scopeRows
+        .filter((s) => s.membershipId === membership.id)
+        .map((s) => s.branchId),
+      permissions: (role && Array.isArray(role.permissionsJson)
+        ? role.permissionsJson
+        : []) as Domain1Permission[]
+    }));
+
+    return { users };
   });
 
   fastify.post('/api/staff/users', async (request, reply) => {
-    await requireAdmin(request);
-    const body = parseBody(createStaffUserSchema, request.body);
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: 'merchant.team.manage',
+      allowApprovedMerchant: true
+    });
+    if (!scoped) return;
 
-    const [existing] = await db
-      .select({ id: authUsers.id })
+    const withinStaffLimit = await assertWithinStaffLimit(db, scoped.merchant.merchantId, reply);
+    if (!withinStaffLimit) return;
+
+    const body = parseBody(createStaffUserSchema, request.body);
+    const targetRoleKey = body.roleKey ?? (body.role === 'admin' ? 'merchant_owner' : 'barista');
+    const branchScopeMode = body.branchScopeMode ?? 'all_branches';
+
+    const [roleRow] = await db
+      .select()
+      .from(merchantRoles)
+      .where(
+        and(
+          eq(merchantRoles.merchantId, scoped.merchant.merchantId),
+          eq(merchantRoles.roleKey, targetRoleKey)
+        )
+      )
+      .limit(1);
+
+    if (!roleRow) {
+      throw badRequest('INVALID_MERCHANT_ROLE', `Unknown role "${targetRoleKey}".`);
+    }
+
+    const [existingMembership] = await db
+      .select({ id: merchantMemberships.id })
+      .from(merchantMemberships)
+      .where(
+        and(
+          eq(merchantMemberships.merchantId, scoped.merchant.merchantId),
+          eq(merchantMemberships.email, body.email)
+        )
+      )
+      .limit(1);
+
+    if (existingMembership) {
+      throw conflict('EMAIL_TAKEN', 'This email already has a membership for this merchant.');
+    }
+
+    const [existingUser] = await db
+      .select()
       .from(authUsers)
       .where(eq(authUsers.email, body.email))
       .limit(1);
 
-    if (existing) {
-      throw conflict('EMAIL_TAKEN', 'An account with this email already exists.');
-    }
-
     const passwordHash = await hashBetterAuthPassword(betterAuth, body.password);
-    const userId = crypto.randomBytes(16).toString('hex');
     const now = new Date();
 
-    const created = await db.transaction(async (tx) => {
-      const [insertedUser] = await tx
-        .insert(authUsers)
-        .values({
+    const result = await db.transaction(async (tx) => {
+      let userId = existingUser?.id;
+      if (!userId) {
+        userId = crypto.randomBytes(16).toString('hex');
+        await tx.insert(authUsers).values({
           id: userId,
           email: body.email,
           name: body.displayName,
@@ -308,41 +436,135 @@ export function registerStaffRoutes(
           banReason: body.isActive ? null : 'Deactivated by administrator',
           createdAt: now,
           updatedAt: now
+        });
+
+        await tx.insert(authAccounts).values({
+          id: crypto.randomBytes(16).toString('hex'),
+          accountId: userId,
+          providerId: 'credential',
+          userId,
+          password: passwordHash,
+          createdAt: now,
+          updatedAt: now
+        });
+      } else if (existingUser?.role === 'customer') {
+        await tx
+          .update(authUsers)
+          .set({ role: body.role, updatedAt: now })
+          .where(eq(authUsers.id, userId));
+      }
+
+      const [membership] = await tx
+        .insert(merchantMemberships)
+        .values({
+          merchantId: scoped.merchant.merchantId,
+          authUserId: userId,
+          email: body.email,
+          displayName: body.displayName,
+          roleId: roleRow.id,
+          branchScopeMode,
+          isActive: body.isActive,
+          invitedByUserId: scoped.staff.staffUserId
         })
         .returning();
 
-      if (!insertedUser) {
-        throw new Error('Failed to insert staff user.');
+      if (branchScopeMode === 'selected_branches' && body.branchIds && body.branchIds.length > 0) {
+        await tx.insert(membershipBranchScopes).values(
+          body.branchIds.map((branchId) => ({
+            membershipId: membership!.id,
+            branchId
+          }))
+        );
       }
 
-      await tx.insert(authAccounts).values({
-        id: crypto.randomBytes(16).toString('hex'),
-        accountId: userId,
-        providerId: 'credential',
-        userId,
-        password: passwordHash,
-        createdAt: now,
-        updatedAt: now
+      await recordAuditLog(tx as unknown as AppDb, {
+        merchantId: scoped.merchant.merchantId,
+        actorUserId: scoped.staff.staffUserId,
+        actorType: 'merchant_staff',
+        action: 'merchant.member.added',
+        targetType: 'merchant_membership',
+        targetId: membership!.id,
+        metadata: { email: body.email, roleKey: targetRoleKey, branchScopeMode }
       });
 
-      return insertedUser;
+      return { userId, membership: membership! };
     });
 
-    return reply.status(201).send({ user: mapStaffDto(created) });
+    return reply.status(201).send({
+      user: {
+        id: result.userId,
+        email: body.email,
+        displayName: body.displayName,
+        role: body.role,
+        isActive: body.isActive,
+        createdAt: result.membership.createdAt.toISOString(),
+        updatedAt: result.membership.updatedAt.toISOString(),
+        merchantId: scoped.merchant.merchantId,
+        roleKey: targetRoleKey,
+        branchScopeMode,
+        branchIds: body.branchIds ?? [],
+        permissions: (Array.isArray(roleRow.permissionsJson)
+          ? roleRow.permissionsJson
+          : []) as Domain1Permission[]
+      }
+    });
   });
 
   fastify.patch<{ Params: { userId: string } }>(
     '/api/staff/users/:userId',
-    async (request) => {
-      const adminAuth = await requireAdmin(request);
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'merchant.team.manage',
+        allowApprovedMerchant: true
+      });
+      if (!scoped) return;
       const userId = parseStaffUserId(request.params.userId);
       const body = parseBody(updateStaffUserSchema, request.body);
 
-      if (userId === adminAuth.staffUserId && (body.isActive === false || body.role === 'staff')) {
+      if (
+        userId === scoped.staff.staffUserId &&
+        (body.isActive === false || body.role === 'staff')
+      ) {
         throw badRequest(
           'CANNOT_SELF_DEMOTE_OR_DISABLE',
           'You cannot deactivate or demote your own admin account.'
         );
+      }
+
+      const [membership] = await db
+        .select()
+        .from(merchantMemberships)
+        .where(
+          and(
+            eq(merchantMemberships.merchantId, scoped.merchant.merchantId),
+            eq(merchantMemberships.authUserId, userId)
+          )
+        )
+        .limit(1);
+
+      if (!membership) {
+        throw notFound('STAFF_USER_NOT_FOUND', 'Staff account not found for this merchant.');
+      }
+
+      let nextRoleId = membership.roleId;
+      let nextRoleKey: string | undefined;
+      if (body.roleKey || body.role) {
+        const keyToFind = body.roleKey ?? (body.role === 'admin' ? 'merchant_owner' : 'barista');
+        const [r] = await db
+          .select()
+          .from(merchantRoles)
+          .where(
+            and(
+              eq(merchantRoles.merchantId, scoped.merchant.merchantId),
+              eq(merchantRoles.roleKey, keyToFind)
+            )
+          )
+          .limit(1);
+        if (!r) {
+          throw badRequest('INVALID_MERCHANT_ROLE', `Unknown role "${keyToFind}".`);
+        }
+        nextRoleId = r.id;
+        nextRoleKey = r.roleKey;
       }
 
       const passwordHash = body.password
@@ -351,6 +573,34 @@ export function registerStaffRoutes(
       const now = new Date();
 
       const updated = await db.transaction(async (tx) => {
+        const [updatedMembership] = await tx
+          .update(merchantMemberships)
+          .set({
+            ...(body.displayName !== undefined ? { displayName: body.displayName } : {}),
+            roleId: nextRoleId,
+            ...(body.branchScopeMode !== undefined
+              ? { branchScopeMode: body.branchScopeMode }
+              : {}),
+            ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
+            updatedAt: now
+          })
+          .where(eq(merchantMemberships.id, membership.id))
+          .returning();
+
+        if (body.branchIds !== undefined) {
+          await tx
+            .delete(membershipBranchScopes)
+            .where(eq(membershipBranchScopes.membershipId, membership.id));
+          if (body.branchIds.length > 0) {
+            await tx.insert(membershipBranchScopes).values(
+              body.branchIds.map((branchId) => ({
+                membershipId: membership.id,
+                branchId
+              }))
+            );
+          }
+        }
+
         const [updatedUser] = await tx
           .update(authUsers)
           .set({
@@ -364,12 +614,8 @@ export function registerStaffRoutes(
               : {}),
             updatedAt: now
           })
-          .where(and(eq(authUsers.id, userId), inArray(authUsers.role, ['staff', 'admin'])))
+          .where(eq(authUsers.id, userId))
           .returning();
-
-        if (!updatedUser) {
-          throw notFound('STAFF_USER_NOT_FOUND', 'Staff account not found.');
-        }
 
         if (passwordHash !== undefined) {
           const [existingCred] = await tx
@@ -396,34 +642,66 @@ export function registerStaffRoutes(
           }
         }
 
-        return updatedUser;
+        await recordAuditLog(tx as unknown as AppDb, {
+          merchantId: scoped.merchant.merchantId,
+          actorUserId: scoped.staff.staffUserId,
+          actorType: 'merchant_staff',
+          action: 'merchant.member.updated',
+          targetType: 'merchant_membership',
+          targetId: membership.id,
+          metadata: { userId, roleKey: nextRoleKey, isActive: body.isActive }
+        });
+
+        return { updatedMembership: updatedMembership!, updatedUser: updatedUser! };
       });
 
       if (body.isActive === false || body.password !== undefined || body.role !== undefined) {
         await deleteBetterAuthSessionsForUser(db, userId);
       }
 
-      return { user: mapStaffDto(updated) };
+      return {
+        user: {
+          id: updated.updatedUser.id,
+          email: updated.updatedMembership.email,
+          displayName: updated.updatedMembership.displayName,
+          role: updated.updatedUser.role as StaffRole,
+          isActive: updated.updatedMembership.isActive,
+          createdAt: updated.updatedMembership.createdAt.toISOString(),
+          updatedAt: updated.updatedMembership.updatedAt.toISOString(),
+          merchantId: scoped.merchant.merchantId,
+          roleKey: nextRoleKey
+        }
+      };
     }
   );
 
   fastify.get<{
     Querystring: { search?: string; platform?: string; limit?: string; offset?: string };
-  }>('/api/staff/customers', async (request) => {
-    await requireAdmin(request);
+  }>('/api/staff/customers', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: 'customers.read'
+    });
+    if (!scoped) return;
     const query = parseBody(adminCustomersQuerySchema, request.query ?? {});
-    return listAdminCustomers(db, query);
+    return listAdminCustomers(db, {
+      ...query,
+      merchantId: scoped.merchant.merchantId
+    });
   });
 
   fastify.get<{ Params: { customerId: string } }>(
     '/api/staff/customers/:customerId',
-    async (request) => {
-      await requireAdmin(request);
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'customers.read'
+      });
+      if (!scoped) return;
       const customerId = parseUuid(request.params.customerId, 'customerId');
 
       const [user, customerOrders] = await Promise.all([
-        getAdminCustomerById(db, customerId),
+        getAdminCustomerById(db, customerId, scoped.merchant.merchantId),
         loadOrdersDtos(db, {
+          merchantId: scoped.merchant.merchantId,
           customerId,
           includeEvents: false,
           limit: 50
@@ -440,4 +718,66 @@ export function registerStaffRoutes(
       };
     }
   );
+
+  fastify.get('/api/staff/audit-logs', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: 'audit.read',
+      allowApprovedMerchant: true
+    });
+    if (!scoped) return;
+
+    const rows = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.merchantId, scoped.merchant.merchantId))
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(100);
+
+    return {
+      logs: rows.map((r) => ({
+        id: r.id,
+        merchantId: r.merchantId,
+        branchId: r.branchId,
+        actorUserId: r.actorUserId,
+        actorType: r.actorType,
+        action: r.action,
+        targetType: r.targetType,
+        targetId: r.targetId,
+        metadata: r.metadataJson ?? {},
+        createdAt: r.createdAt.toISOString()
+      }))
+    };
+  });
+
+  fastify.get('/api/staff/notifications', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['notifications.read', 'orders.read'],
+      allowApprovedMerchant: true
+    });
+    if (!scoped) return;
+
+    const rows = await db
+      .select()
+      .from(notificationDeliveries)
+      .where(eq(notificationDeliveries.merchantId, scoped.merchant.merchantId))
+      .orderBy(desc(notificationDeliveries.createdAt))
+      .limit(100);
+
+    return {
+      deliveries: rows.map((r) => ({
+        id: r.id,
+        merchantId: r.merchantId,
+        orderId: r.orderId,
+        customerId: r.customerId,
+        channel: r.channel,
+        templateKey: r.templateKey,
+        locale: r.locale,
+        status: r.status,
+        attemptCount: r.attemptCount,
+        lastError: r.lastError,
+        sentAt: r.sentAt ? r.sentAt.toISOString() : null,
+        createdAt: r.createdAt.toISOString()
+      }))
+    };
+  });
 }

@@ -5,6 +5,7 @@ import {
   createOptionGroupSchema,
   createOptionValueSchema,
   createProductSchema,
+  resolveLocalizedField,
   toggleAvailabilitySchema,
   updateCategorySchema,
   updateOptionGroupSchema,
@@ -23,10 +24,12 @@ import {
   products
 } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
-import { badRequest, conflict, notFound } from '../../lib/errors.js';
+import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
 import { resolveProductImagePath } from '../../lib/storage.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
-import { createAuthMiddleware } from '../../middleware/auth.js';
+import { requireScopedStaff } from '../access/guard.js';
+import { recordAuditLog } from '../audit/logger.js';
+import { requireActiveMerchant, resolveRequestLocale } from '../tenancy/resolver.js';
 import {
   loadOptionGroupsForProducts,
   loadPickupLocations,
@@ -35,6 +38,7 @@ import {
   loadPromoBanners,
   loadStoreSettings
 } from './queries.js';
+import { registerDomain2CatalogRoutes } from './domain2Routes.js';
 
 interface OptionGroupBindingInput {
   optionGroupId: string;
@@ -54,6 +58,7 @@ function toSlugCode(input: string, separator: '-' | '_'): string {
 
 async function resolveNormalizedBindings(
   db: AppDb,
+  merchantId: string,
   bindings: OptionGroupBindingInput[],
   temperatureMode: string
 ): Promise<OptionGroupBindingInput[]> {
@@ -64,7 +69,7 @@ async function resolveNormalizedBindings(
   const foundGroups = await db
     .select({ id: optionGroups.id, code: optionGroups.code })
     .from(optionGroups)
-    .where(inArray(optionGroups.id, groupIds));
+    .where(and(eq(optionGroups.merchantId, merchantId), inArray(optionGroups.id, groupIds)));
   if (foundGroups.length !== new Set(groupIds).size) {
     throw badRequest('INVALID_OPTION_GROUP', 'One or more optionGroupId values do not exist.');
   }
@@ -90,58 +95,99 @@ export function registerCatalogRoutes(
   env: AppEnv,
   betterAuth: BetterAuthInstance
 ): void {
-  const { authenticateStaff, requireAdmin } = createAuthMiddleware(db, env, betterAuth);
+  registerDomain2CatalogRoutes(fastify, db, env, betterAuth);
 
-  fastify.get('/api/menu', async (_request, reply): Promise<MenuResponseDto> => {
-    const [store, locations, banners, categoryRows, productRows] = await Promise.all([
-      loadStoreSettings(db),
-      loadPickupLocations(db),
-      loadPromoBanners(db),
-      db
-        .select()
-        .from(categories)
-        .where(eq(categories.isActive, true))
-        .orderBy(asc(categories.sortOrder), asc(categories.name)),
-      loadProductSummaries(db, { includeArchived: false })
-    ]);
+  fastify.get<{ Querystring: { branchId?: string; search?: string } }>(
+    '/api/menu',
+    async (request, reply) => {
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
+      const locale = resolveRequestLocale(request, merchant.defaultLocale);
+      const branchId = request.query?.branchId?.trim() || undefined;
+      const search = request.query?.search?.trim() || undefined;
+
+      const [store, locations, banners, categoryRows, productRows] = await Promise.all([
+        loadStoreSettings(db, merchant.merchantId, locale),
+        loadPickupLocations(db, merchant.merchantId, locale),
+        loadPromoBanners(db, merchant.merchantId, locale),
+        db
+          .select()
+          .from(categories)
+          .where(and(eq(categories.merchantId, merchant.merchantId), eq(categories.isActive, true)))
+          .orderBy(asc(categories.sortOrder), asc(categories.name)),
+        loadProductSummaries(db, {
+          merchantId: merchant.merchantId,
+          includeArchived: false,
+          locale,
+          branchId,
+          search
+        })
+      ]);
 
     reply.header('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
-    return {
+    const response: MenuResponseDto = {
       store,
       locations,
       banners,
       categories: categoryRows.map((c) => ({
         id: c.id,
+        merchantId: c.merchantId,
         slug: c.slug,
-        name: c.name,
-        sortOrder: c.sortOrder
+        name: resolveLocalizedField(c.name, c.translationsJson, locale, 'name'),
+        sortOrder: c.sortOrder,
+        translationsJson: c.translationsJson ?? null
       })),
       products: productRows
     };
+    return response;
   });
 
-  fastify.get<{ Params: { slug: string } }>('/api/menu/:slug', async (request, reply) => {
-    const slug = request.params.slug.trim();
-    const loaded = await loadProductDetailBySlugOrId(db, { slug });
-    if (!loaded) {
-      throw notFound('PRODUCT_NOT_FOUND', 'Drink not found.');
+  fastify.get<{ Params: { slug: string }; Querystring: { branchId?: string } }>(
+    '/api/menu/:slug',
+    async (request, reply) => {
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
+      const locale = resolveRequestLocale(request, merchant.defaultLocale);
+      const branchId = request.query?.branchId?.trim() || undefined;
+      const slug = request.params.slug.trim();
+      const loaded = await loadProductDetailBySlugOrId(db, {
+        merchantId: merchant.merchantId,
+        slug,
+        locale,
+        branchId
+      });
+      if (!loaded) {
+        throw notFound('PRODUCT_NOT_FOUND', 'Drink not found.');
+      }
+      reply.header('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+      return { product: loaded.detail };
     }
-    reply.header('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
-    return { product: loaded.detail };
-  });
+  );
 
-  fastify.get('/api/staff/menu', async (request) => {
-    await authenticateStaff(request);
+  fastify.get('/api/staff/menu', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: 'catalog.read'
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
 
     const [categoryRows, productRows, allGroups, allValues] = await Promise.all([
       db
         .select()
         .from(categories)
-        .where(eq(categories.isActive, true))
+        .where(and(eq(categories.merchantId, merchantId), eq(categories.isActive, true)))
         .orderBy(asc(categories.sortOrder), asc(categories.name)),
-      loadProductSummaries(db, { includeArchived: true }),
-      db.select().from(optionGroups).orderBy(asc(optionGroups.sortOrder)),
-      db.select().from(optionValues).orderBy(asc(optionValues.sortOrder), asc(optionValues.label))
+      loadProductSummaries(db, { merchantId, includeArchived: true }),
+      db
+        .select()
+        .from(optionGroups)
+        .where(eq(optionGroups.merchantId, merchantId))
+        .orderBy(asc(optionGroups.sortOrder)),
+      db
+        .select()
+        .from(optionValues)
+        .where(eq(optionValues.merchantId, merchantId))
+        .orderBy(asc(optionValues.sortOrder), asc(optionValues.label))
     ]);
 
     const valuesByGroupId = new Map<string, typeof allValues>();
@@ -159,9 +205,11 @@ export function registerCatalogRoutes(
     return {
       categories: categoryRows.map((c) => ({
         id: c.id,
+        merchantId: c.merchantId,
         slug: c.slug,
         name: c.name,
-        sortOrder: c.sortOrder
+        sortOrder: c.sortOrder,
+        translationsJson: c.translationsJson ?? null
       })),
       products: productRows.map((p) => ({
         ...p,
@@ -175,6 +223,7 @@ export function registerCatalogRoutes(
         isRequired: g.isRequired,
         onlyWhenIced: g.onlyWhenIced,
         sortOrder: g.sortOrder,
+        translationsJson: g.translationsJson ?? null,
         values: (valuesByGroupId.get(g.id) ?? []).map((v) => ({
           id: v.id,
           optionGroupId: v.optionGroupId,
@@ -183,17 +232,25 @@ export function registerCatalogRoutes(
           priceDeltaCents: v.priceDeltaCents,
           onlyWhenIced: v.onlyWhenIced,
           isAvailable: v.isAvailable,
-          sortOrder: v.sortOrder
+          sortOrder: v.sortOrder,
+          translationsJson: v.translationsJson ?? null
         }))
       }))
     };
   });
 
   fastify.post('/api/staff/categories', async (request, reply) => {
-    await requireAdmin(request);
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: 'catalog.write'
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
     const body = parseBody(createCategorySchema, request.body);
 
-    const existingRows = await db.select().from(categories);
+    const existingRows = await db
+      .select()
+      .from(categories)
+      .where(eq(categories.merchantId, merchantId));
     const existingSlugs = new Set(existingRows.map((c) => c.slug));
     const baseSlug = body.slug ?? toSlugCode(body.name, '-');
 
@@ -213,10 +270,12 @@ export function registerCatalogRoutes(
     const [created] = await db
       .insert(categories)
       .values({
+        merchantId,
         name: body.name,
         slug: finalSlug,
         sortOrder,
-        isActive: true
+        isActive: true,
+        translationsJson: body.translationsJson ?? null
       })
       .returning();
 
@@ -227,24 +286,30 @@ export function registerCatalogRoutes(
     return reply.status(201).send({
       category: {
         id: created.id,
+        merchantId: created.merchantId,
         slug: created.slug,
         name: created.name,
-        sortOrder: created.sortOrder
+        sortOrder: created.sortOrder,
+        translationsJson: created.translationsJson ?? null
       }
     });
   });
 
   fastify.patch<{ Params: { categoryId: string } }>(
     '/api/staff/categories/:categoryId',
-    async (request) => {
-      await requireAdmin(request);
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'catalog.write'
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
       const categoryId = parseUuid(request.params.categoryId, 'categoryId');
       const body = parseBody(updateCategorySchema, request.body);
 
       const [existing] = await db
         .select()
         .from(categories)
-        .where(eq(categories.id, categoryId))
+        .where(and(eq(categories.id, categoryId), eq(categories.merchantId, merchantId)))
         .limit(1);
 
       if (!existing) {
@@ -255,7 +320,7 @@ export function registerCatalogRoutes(
         const [dup] = await db
           .select({ id: categories.id })
           .from(categories)
-          .where(eq(categories.slug, body.slug))
+          .where(and(eq(categories.merchantId, merchantId), eq(categories.slug, body.slug)))
           .limit(1);
         if (dup) {
           throw conflict('CATEGORY_SLUG_EXISTS', 'A category with this slug already exists.');
@@ -268,17 +333,22 @@ export function registerCatalogRoutes(
           ...(body.name !== undefined ? { name: body.name } : {}),
           ...(body.slug !== undefined ? { slug: body.slug } : {}),
           ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}),
+          ...(body.translationsJson !== undefined
+            ? { translationsJson: body.translationsJson }
+            : {}),
           updatedAt: new Date()
         })
-        .where(eq(categories.id, categoryId))
+        .where(and(eq(categories.id, categoryId), eq(categories.merchantId, merchantId)))
         .returning();
 
       return {
         category: {
           id: updated!.id,
+          merchantId: updated!.merchantId,
           slug: updated!.slug,
           name: updated!.name,
-          sortOrder: updated!.sortOrder
+          sortOrder: updated!.sortOrder,
+          translationsJson: updated!.translationsJson ?? null
         }
       };
     }
@@ -286,14 +356,18 @@ export function registerCatalogRoutes(
 
   fastify.delete<{ Params: { categoryId: string } }>(
     '/api/staff/categories/:categoryId',
-    async (request) => {
-      await requireAdmin(request);
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'catalog.write'
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
       const categoryId = parseUuid(request.params.categoryId, 'categoryId');
 
       const [existing] = await db
         .select()
         .from(categories)
-        .where(eq(categories.id, categoryId))
+        .where(and(eq(categories.id, categoryId), eq(categories.merchantId, merchantId)))
         .limit(1);
 
       if (!existing) {
@@ -303,7 +377,13 @@ export function registerCatalogRoutes(
       const [activeProduct] = await db
         .select({ id: products.id })
         .from(products)
-        .where(and(eq(products.categoryId, categoryId), eq(products.isArchived, false)))
+        .where(
+          and(
+            eq(products.merchantId, merchantId),
+            eq(products.categoryId, categoryId),
+            eq(products.isArchived, false)
+          )
+        )
         .limit(1);
 
       if (activeProduct) {
@@ -316,16 +396,18 @@ export function registerCatalogRoutes(
       const [anyProduct] = await db
         .select({ id: products.id })
         .from(products)
-        .where(eq(products.categoryId, categoryId))
+        .where(and(eq(products.merchantId, merchantId), eq(products.categoryId, categoryId)))
         .limit(1);
 
       if (anyProduct) {
         await db
           .update(categories)
           .set({ isActive: false, updatedAt: new Date() })
-          .where(eq(categories.id, categoryId));
+          .where(and(eq(categories.id, categoryId), eq(categories.merchantId, merchantId)));
       } else {
-        await db.delete(categories).where(eq(categories.id, categoryId));
+        await db
+          .delete(categories)
+          .where(and(eq(categories.id, categoryId), eq(categories.merchantId, merchantId)));
       }
 
       return { ok: true };
@@ -333,10 +415,17 @@ export function registerCatalogRoutes(
   );
 
   fastify.post('/api/staff/option-groups', async (request, reply) => {
-    await requireAdmin(request);
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['catalog.modifiers.write', 'catalog.write']
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
     const body = parseBody(createOptionGroupSchema, request.body);
 
-    const existingRows = await db.select().from(optionGroups);
+    const existingRows = await db
+      .select()
+      .from(optionGroups)
+      .where(eq(optionGroups.merchantId, merchantId));
     const existingCodes = new Set(existingRows.map((g) => g.code));
     const baseCode = body.code ?? toSlugCode(body.name, '_');
 
@@ -356,6 +445,7 @@ export function registerCatalogRoutes(
     const [created] = await db
       .insert(optionGroups)
       .values({
+        merchantId,
         code: finalCode,
         name: body.name,
         selectionType: body.selectionType,
@@ -385,15 +475,19 @@ export function registerCatalogRoutes(
 
   fastify.patch<{ Params: { groupId: string } }>(
     '/api/staff/option-groups/:groupId',
-    async (request) => {
-      await requireAdmin(request);
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.modifiers.write', 'catalog.write']
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
       const groupId = parseUuid(request.params.groupId, 'groupId');
       const body = parseBody(updateOptionGroupSchema, request.body);
 
       const [existing] = await db
         .select()
         .from(optionGroups)
-        .where(eq(optionGroups.id, groupId))
+        .where(and(eq(optionGroups.id, groupId), eq(optionGroups.merchantId, merchantId)))
         .limit(1);
 
       if (!existing) {
@@ -409,13 +503,13 @@ export function registerCatalogRoutes(
           ...(body.onlyWhenIced !== undefined ? { onlyWhenIced: body.onlyWhenIced } : {}),
           ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {})
         })
-        .where(eq(optionGroups.id, groupId))
+        .where(and(eq(optionGroups.id, groupId), eq(optionGroups.merchantId, merchantId)))
         .returning();
 
       const values = await db
         .select()
         .from(optionValues)
-        .where(eq(optionValues.optionGroupId, groupId))
+        .where(and(eq(optionValues.optionGroupId, groupId), eq(optionValues.merchantId, merchantId)))
         .orderBy(asc(optionValues.sortOrder), asc(optionValues.label));
 
       return {
@@ -444,14 +538,18 @@ export function registerCatalogRoutes(
 
   fastify.delete<{ Params: { groupId: string } }>(
     '/api/staff/option-groups/:groupId',
-    async (request) => {
-      await requireAdmin(request);
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.modifiers.write', 'catalog.write']
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
       const groupId = parseUuid(request.params.groupId, 'groupId');
 
       const [existing] = await db
         .select()
         .from(optionGroups)
-        .where(eq(optionGroups.id, groupId))
+        .where(and(eq(optionGroups.id, groupId), eq(optionGroups.merchantId, merchantId)))
         .limit(1);
 
       if (!existing) {
@@ -465,7 +563,9 @@ export function registerCatalogRoutes(
         );
       }
 
-      await db.delete(optionGroups).where(eq(optionGroups.id, groupId));
+      await db
+        .delete(optionGroups)
+        .where(and(eq(optionGroups.id, groupId), eq(optionGroups.merchantId, merchantId)));
       return { ok: true };
     }
   );
@@ -473,14 +573,18 @@ export function registerCatalogRoutes(
   fastify.post<{ Params: { groupId: string } }>(
     '/api/staff/option-groups/:groupId/values',
     async (request, reply) => {
-      await requireAdmin(request);
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.modifiers.write', 'catalog.write']
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
       const groupId = parseUuid(request.params.groupId, 'groupId');
       const body = parseBody(createOptionValueSchema, request.body);
 
       const [group] = await db
         .select()
         .from(optionGroups)
-        .where(eq(optionGroups.id, groupId))
+        .where(and(eq(optionGroups.id, groupId), eq(optionGroups.merchantId, merchantId)))
         .limit(1);
 
       if (!group) {
@@ -514,6 +618,7 @@ export function registerCatalogRoutes(
       const [created] = await db
         .insert(optionValues)
         .values({
+          merchantId,
           optionGroupId: groupId,
           code: finalCode,
           label: body.label,
@@ -545,8 +650,12 @@ export function registerCatalogRoutes(
 
   fastify.patch<{ Params: { optionValueId: string } }>(
     '/api/staff/option-values/:optionValueId',
-    async (request) => {
-      await requireAdmin(request);
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.modifiers.write', 'catalog.write']
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
       const optionValueId = parseUuid(request.params.optionValueId, 'optionValueId');
       const body = parseBody(updateOptionValueSchema, request.body);
 
@@ -559,7 +668,7 @@ export function registerCatalogRoutes(
           ...(body.isAvailable !== undefined ? { isAvailable: body.isAvailable } : {}),
           ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {})
         })
-        .where(eq(optionValues.id, optionValueId))
+        .where(and(eq(optionValues.id, optionValueId), eq(optionValues.merchantId, merchantId)))
         .returning();
 
       if (!updated) {
@@ -583,14 +692,18 @@ export function registerCatalogRoutes(
 
   fastify.delete<{ Params: { optionValueId: string } }>(
     '/api/staff/option-values/:optionValueId',
-    async (request) => {
-      await requireAdmin(request);
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.modifiers.write', 'catalog.write']
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
       const optionValueId = parseUuid(request.params.optionValueId, 'optionValueId');
 
       const [existing] = await db
         .select()
         .from(optionValues)
-        .where(eq(optionValues.id, optionValueId))
+        .where(and(eq(optionValues.id, optionValueId), eq(optionValues.merchantId, merchantId)))
         .limit(1);
 
       if (!existing) {
@@ -615,7 +728,9 @@ export function registerCatalogRoutes(
           .set({ defaultOptionValueId: fallback?.id ?? null })
           .where(eq(productOptionGroups.defaultOptionValueId, optionValueId));
 
-        await tx.delete(optionValues).where(eq(optionValues.id, optionValueId));
+        await tx
+          .delete(optionValues)
+          .where(and(eq(optionValues.id, optionValueId), eq(optionValues.merchantId, merchantId)));
       });
 
       return { ok: true };
@@ -624,15 +739,24 @@ export function registerCatalogRoutes(
 
   fastify.patch<{ Params: { productId: string } }>(
     '/api/staff/products/:productId/availability',
-    async (request) => {
-      await authenticateStaff(request);
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply);
+      if (!scoped) return;
+      if (
+        !scoped.access.permissions.has('catalog.availability.toggle') &&
+        !scoped.access.permissions.has('orders.fulfill') &&
+        !scoped.access.permissions.has('catalog.write')
+      ) {
+        throw new AppError(403, 'PERMISSION_DENIED', 'Availability permission required.');
+      }
+      const merchantId = scoped.merchant.merchantId;
       const productId = parseUuid(request.params.productId, 'productId');
       const body = parseBody(toggleAvailabilitySchema, request.body);
 
       const [updated] = await db
         .update(products)
         .set({ isAvailable: body.isAvailable, updatedAt: new Date() })
-        .where(eq(products.id, productId))
+        .where(and(eq(products.id, productId), eq(products.merchantId, merchantId)))
         .returning();
 
       if (!updated) {
@@ -640,6 +764,7 @@ export function registerCatalogRoutes(
       }
 
       const loaded = await loadProductDetailBySlugOrId(db, {
+        merchantId,
         id: productId,
         includeArchived: true
       });
@@ -649,15 +774,24 @@ export function registerCatalogRoutes(
 
   fastify.patch<{ Params: { optionValueId: string } }>(
     '/api/staff/option-values/:optionValueId/availability',
-    async (request) => {
-      await authenticateStaff(request);
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply);
+      if (!scoped) return;
+      if (
+        !scoped.access.permissions.has('catalog.availability.toggle') &&
+        !scoped.access.permissions.has('orders.fulfill') &&
+        !scoped.access.permissions.has('catalog.write')
+      ) {
+        throw new AppError(403, 'PERMISSION_DENIED', 'Availability permission required.');
+      }
+      const merchantId = scoped.merchant.merchantId;
       const optionValueId = parseUuid(request.params.optionValueId, 'optionValueId');
       const body = parseBody(toggleAvailabilitySchema, request.body);
 
       const [updated] = await db
         .update(optionValues)
         .set({ isAvailable: body.isAvailable })
-        .where(eq(optionValues.id, optionValueId))
+        .where(and(eq(optionValues.id, optionValueId), eq(optionValues.merchantId, merchantId)))
         .returning();
 
       if (!updated) {
@@ -680,13 +814,17 @@ export function registerCatalogRoutes(
   );
 
   fastify.post('/api/staff/products', async (request, reply) => {
-    await requireAdmin(request);
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: 'catalog.write'
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
     const body = parseBody(createProductSchema, request.body);
 
     const [cat] = await db
       .select({ id: categories.id })
       .from(categories)
-      .where(eq(categories.id, body.categoryId))
+      .where(and(eq(categories.id, body.categoryId), eq(categories.merchantId, merchantId)))
       .limit(1);
 
     if (!cat) {
@@ -696,7 +834,7 @@ export function registerCatalogRoutes(
     const [existingSlug] = await db
       .select({ id: products.id })
       .from(products)
-      .where(eq(products.slug, body.slug))
+      .where(and(eq(products.merchantId, merchantId), eq(products.slug, body.slug)))
       .limit(1);
 
     if (existingSlug) {
@@ -704,10 +842,11 @@ export function registerCatalogRoutes(
     }
 
     const normalizedBindings = body.optionGroupBindings
-      ? await resolveNormalizedBindings(db, body.optionGroupBindings, body.temperatureMode)
+      ? await resolveNormalizedBindings(db, merchantId, body.optionGroupBindings, body.temperatureMode)
       : undefined;
 
     const resolvedImagePath = await resolveProductImagePath(env, {
+      merchantId,
       slug: body.slug,
       imagePath: body.imagePath || null
     });
@@ -716,6 +855,7 @@ export function registerCatalogRoutes(
       const [inserted] = await tx
         .insert(products)
         .values({
+          merchantId,
           categoryId: body.categoryId,
           slug: body.slug,
           name: body.name,
@@ -725,7 +865,8 @@ export function registerCatalogRoutes(
           currency: 'USD',
           temperatureMode: body.temperatureMode,
           isAvailable: body.isAvailable,
-          sortOrder: body.sortOrder
+          sortOrder: body.sortOrder,
+          translationsJson: body.translationsJson ?? null
         })
         .returning({ id: products.id });
 
@@ -745,10 +886,21 @@ export function registerCatalogRoutes(
         );
       }
 
+      await recordAuditLog(tx as unknown as AppDb, {
+        merchantId,
+        actorUserId: scoped.staff.staffUserId,
+        actorType: 'merchant_staff',
+        action: 'product.created',
+        targetType: 'product',
+        targetId: inserted.id,
+        metadata: { slug: body.slug, name: body.name }
+      });
+
       return inserted.id;
     });
 
     const loaded = await loadProductDetailBySlugOrId(db, {
+      merchantId,
       id: productId,
       includeArchived: true
     });
@@ -757,15 +909,19 @@ export function registerCatalogRoutes(
 
   fastify.patch<{ Params: { productId: string } }>(
     '/api/staff/products/:productId',
-    async (request) => {
-      await requireAdmin(request);
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'catalog.write'
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
       const productId = parseUuid(request.params.productId, 'productId');
       const body = parseBody(updateProductSchema, request.body);
 
       const [existing] = await db
         .select()
         .from(products)
-        .where(eq(products.id, productId))
+        .where(and(eq(products.id, productId), eq(products.merchantId, merchantId)))
         .limit(1);
 
       if (!existing) {
@@ -776,7 +932,7 @@ export function registerCatalogRoutes(
         const [cat] = await db
           .select({ id: categories.id })
           .from(categories)
-          .where(eq(categories.id, body.categoryId))
+          .where(and(eq(categories.id, body.categoryId), eq(categories.merchantId, merchantId)))
           .limit(1);
         if (!cat) {
           throw badRequest('INVALID_CATEGORY', 'Category does not exist.');
@@ -787,7 +943,7 @@ export function registerCatalogRoutes(
         const [dup] = await db
           .select({ id: products.id })
           .from(products)
-          .where(eq(products.slug, body.slug))
+          .where(and(eq(products.merchantId, merchantId), eq(products.slug, body.slug)))
           .limit(1);
         if (dup) {
           throw conflict('SLUG_EXISTS', 'A drink with this slug already exists.');
@@ -797,12 +953,18 @@ export function registerCatalogRoutes(
       const effectiveTempMode = body.temperatureMode ?? existing.temperatureMode;
       const normalizedBindings =
         body.optionGroupBindings !== undefined
-          ? await resolveNormalizedBindings(db, body.optionGroupBindings, effectiveTempMode)
+          ? await resolveNormalizedBindings(
+              db,
+              merchantId,
+              body.optionGroupBindings,
+              effectiveTempMode
+            )
           : undefined;
 
       const resolvedImagePath =
         body.imagePath !== undefined
           ? await resolveProductImagePath(env, {
+              merchantId,
               slug: body.slug ?? existing.slug,
               imagePath: body.imagePath || null
             })
@@ -826,9 +988,12 @@ export function registerCatalogRoutes(
             ...(body.isAvailable !== undefined ? { isAvailable: body.isAvailable } : {}),
             ...(body.isArchived !== undefined ? { isArchived: body.isArchived } : {}),
             ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}),
+            ...(body.translationsJson !== undefined
+              ? { translationsJson: body.translationsJson }
+              : {}),
             updatedAt: new Date()
           })
-          .where(eq(products.id, productId));
+          .where(and(eq(products.id, productId), eq(products.merchantId, merchantId)));
 
         if (normalizedBindings !== undefined) {
           await tx
@@ -849,6 +1014,7 @@ export function registerCatalogRoutes(
       });
 
       const loaded = await loadProductDetailBySlugOrId(db, {
+        merchantId,
         id: productId,
         includeArchived: true
       });
@@ -858,14 +1024,18 @@ export function registerCatalogRoutes(
 
   fastify.delete<{ Params: { productId: string } }>(
     '/api/staff/products/:productId',
-    async (request) => {
-      await requireAdmin(request);
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'catalog.write'
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
       const productId = parseUuid(request.params.productId, 'productId');
 
       const [updated] = await db
         .update(products)
         .set({ isArchived: true, isAvailable: false, updatedAt: new Date() })
-        .where(eq(products.id, productId))
+        .where(and(eq(products.id, productId), eq(products.merchantId, merchantId)))
         .returning({ id: products.id });
 
       if (!updated) {

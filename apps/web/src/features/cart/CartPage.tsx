@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MapPin, Pencil, Plus, ShoppingBag, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link, useNavigate, useParams } from 'react-router';
 import { estimateOrderPrepMinutes, formatEtaMinutesRange, formatUsdCents, type CartItemDto } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
@@ -11,6 +11,7 @@ import { CartPageSkeleton } from '../../design-system/PageSkeletons.js';
 import { QuantityStepper } from '../../design-system/QuantityStepper.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import { buildMerchantPath } from '../../lib/tenantPath.js';
 import { usePlatform } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
@@ -18,11 +19,14 @@ import { PickupLocationPickerModal } from '../map/PickupLocationPickerModal.js';
 
 export function CartPage() {
   const navigate = useNavigate();
+  const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
+  const toTenant = (p: string) => buildMerchantPath(p, merchantSlug);
   const qc = useQueryClient();
   const { isTelegram } = usePlatform();
-  const { customer, isLoading: authLoading } = useCustomerAuth();
+  const { customer, isLoading: authLoading, continueAsGuest } = useCustomerAuth();
   const { selectedLocation } = usePickupLocation();
   const { showToast } = useToast();
+  const [guestStarting, setGuestStarting] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<CartItemDto | null>(null);
   const [locationPickerOpen, setLocationPickerOpen] = useState(false);
 
@@ -74,14 +78,35 @@ export function CartPage() {
   if (!customer && !isTelegram) {
     return (
       <EmptyState
-        title="Sign in to view your bag"
-        message="Create an account or sign in to save customized drinks and place pickup orders."
+        title="Sign in or continue as guest"
+        message="Sign in to earn order history, or continue as a guest to customize drinks and check out."
         action={
           <div className="flex flex-wrap justify-center gap-3">
-            <Button className="rounded-full" onClick={() => navigate('/auth?redirect=/cart')}>
+            <Button className="rounded-full" onClick={() => navigate(toTenant('/auth?redirect=/cart'))}>
               Sign In
             </Button>
-            <Button variant="secondary" className="rounded-full" onClick={() => navigate('/')}>
+            <Button
+              variant="secondary"
+              className="rounded-full"
+              loading={guestStarting}
+              onClick={async () => {
+                setGuestStarting(true);
+                try {
+                  await continueAsGuest({ displayName: 'Guest' });
+                  showToast('Continuing as guest');
+                } catch (err) {
+                  showToast(
+                    err instanceof ApiClientError ? err.message : 'Unable to start guest session.',
+                    'error'
+                  );
+                } finally {
+                  setGuestStarting(false);
+                }
+              }}
+            >
+              Continue as Guest
+            </Button>
+            <Button variant="secondary" className="rounded-full" onClick={() => navigate(toTenant('/'))}>
               Browse Menu
             </Button>
           </div>
@@ -114,7 +139,7 @@ export function CartPage() {
         title="Your bag is empty"
         message="Choose an espresso classic or cold craft drink to begin your pickup order."
         action={
-          <Button className="rounded-full" onClick={() => navigate('/')}>
+          <Button className="rounded-full" onClick={() => navigate(toTenant('/'))}>
             Browse Menu
           </Button>
         }
@@ -138,7 +163,7 @@ export function CartPage() {
         </div>
 
         <Link
-          to="/"
+          to={toTenant('/')}
           className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[0.8125rem] font-semibold transition-opacity hover:opacity-90"
           style={{
             backgroundColor: 'var(--accent-tint)',
@@ -190,7 +215,7 @@ export function CartPage() {
                   Change
                 </button>
                 <Link
-                  to="/map"
+                  to={toTenant('/map')}
                   className="text-[0.8125rem] font-semibold hover:underline"
                   style={{ color: 'var(--text-secondary)' }}
                 >
@@ -267,7 +292,7 @@ export function CartPage() {
                         />
                         <div className="flex items-center gap-1.5">
                           <Link
-                            to={`/drink/${item.productSlug}?editItem=${item.id}`}
+                            to={toTenant(`/drink/${item.productSlug}?editItem=${item.id}`)}
                             aria-label={`Edit ${item.productName}`}
                             className="inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[0.8125rem] font-semibold transition-colors"
                             style={{
@@ -354,7 +379,7 @@ export function CartPage() {
             <Button
               className="w-full rounded-full py-3 text-[0.9375rem]"
               disabled={hasInvalidItems || storeClosed || branchClosed}
-              onClick={() => navigate('/checkout')}
+              onClick={() => navigate(toTenant('/checkout'))}
             >
               {hasInvalidItems
                 ? 'Remove Unavailable Items to Continue'

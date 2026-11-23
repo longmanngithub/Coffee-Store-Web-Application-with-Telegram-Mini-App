@@ -13,14 +13,17 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import {
+  convertUsdCentsToKhrRiel,
   estimateOrderPrepMinutes,
   formatEtaMinutesRange,
+  formatMoney,
   formatUsdCents,
   type CutluyPaymentResponseDto,
   type OrderDto,
-  type PaymentIntentResponseDto
+  type PaymentIntentResponseDto,
+  type SupportedCurrency
 } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { CupTicket } from '../../design-system/CupTicket.js';
@@ -32,6 +35,7 @@ import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { encodeQrMatrix } from '../../lib/qrcode.js';
 import { getStripeAppearance, getStripePromise } from '../../lib/stripe.js';
+import { buildMerchantPath } from '../../lib/tenantPath.js';
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
@@ -225,20 +229,22 @@ function KhqrCodeGraphic({ qrString }: { qrString: string }) {
 
 export function CheckoutPage() {
   const navigate = useNavigate();
+  const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
+  const toTenant = (p: string) => buildMerchantPath(p, merchantSlug);
   const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
   const { adapter, isTelegram, colorScheme } = usePlatform();
-  const { customer, isLoading: authLoading, refreshCustomer } = useCustomerAuth();
+  const { customer, isLoading: authLoading, continueAsGuest } = useCustomerAuth();
   const { selectedLocation } = usePickupLocation();
   const { showToast } = useToast();
   const [locationPickerOpen, setLocationPickerOpen] = useState(false);
 
-  usePlatformBackButton(true, () => navigate('/cart'));
+  usePlatformBackButton(true, () => navigate(toTenant('/cart')));
 
   const existingOrderId = searchParams.get('orderId');
 
   const storeQuery = useQuery({
-    queryKey: ['store'],
+    queryKey: ['store', merchantSlug ?? 'kampot-coffee'],
     queryFn: () => api.store.get(),
     select: (data) => data.store
   });
@@ -250,13 +256,15 @@ export function CheckoutPage() {
   });
 
   const cartQuery = useQuery({
-    queryKey: ['cart'],
+    queryKey: ['cart', merchantSlug ?? 'kampot-coffee'],
     queryFn: async () => (await api.cart.get()).cart,
     enabled: Boolean(customer) && !existingOrderId
   });
 
   const [pickupName, setPickupName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
+  const [checkoutCurrency, setCheckoutCurrency] = useState<SupportedCurrency>('USD');
+  const [guestStarting, setGuestStarting] = useState(false);
   const [importingPhone, setImportingPhone] = useState(false);
   const [activeOrder, setActiveOrder] = useState<OrderDto | null>(null);
   const [selectedMethod, setSelectedMethod] = useState<'cutluy' | 'stripe' | null>(null);
@@ -308,7 +316,7 @@ export function CheckoutPage() {
       if (existingOrderQuery.data.status === 'paid') {
         void qc.invalidateQueries({ queryKey: ['cart'] });
         void qc.invalidateQueries({ queryKey: ['orders'] });
-        navigate(`/orders/${existingOrderQuery.data.id}?placed=1`, { replace: true });
+        navigate(toTenant(`/orders/${existingOrderQuery.data.id}?placed=1`), { replace: true });
       }
     }
   }, [existingOrderQuery.data, navigate, qc]);
@@ -363,13 +371,13 @@ export function CheckoutPage() {
       api.orders.create({
         pickupName: pickupName.trim(),
         contactPhone: contactPhone.trim(),
-        ...(selectedLocation ? { pickupLocationId: selectedLocation.id } : {})
+        ...(selectedLocation ? { pickupLocationId: selectedLocation.id } : {}),
+        checkoutCurrency
       }),
     onSuccess: (res) => {
       setActiveOrder(res.order);
       setSearchParams({ orderId: res.order.id }, { replace: true });
       setCheckoutError(null);
-      void refreshCustomer();
     },
     onError: (err) => {
       setCheckoutError(
@@ -412,7 +420,7 @@ export function CheckoutPage() {
       setConfirmCancelOpen(false);
       showToast('Unpaid order canceled');
       void qc.invalidateQueries({ queryKey: ['orders'] });
-      navigate('/cart');
+      navigate(toTenant('/cart'));
     },
     onError: (err) => {
       setCheckoutError(
@@ -490,7 +498,7 @@ export function CheckoutPage() {
           await qc.invalidateQueries({ queryKey: ['cart'] });
           await qc.invalidateQueries({ queryKey: ['orders'] });
           qc.setQueryData(['order', activeOrder.id], res.order);
-          navigate(`/orders/${activeOrder.id}?placed=1`, { replace: true });
+          navigate(toTenant(`/orders/${activeOrder.id}?placed=1`), { replace: true });
         }
       } catch {
         // Keep polling gracefully on transient network hiccup.
@@ -514,10 +522,32 @@ export function CheckoutPage() {
   if (!customer && !isTelegram) {
     return (
       <EmptyState
-        title="Sign in to check out"
-        message="Please sign in to place your coffee pickup order."
+        title="Sign in or continue as guest"
+        message="Sign in to earn order history, or continue as a guest for fast pickup checkout."
         action={
-          <Button onClick={() => navigate('/auth?redirect=/checkout')}>Sign In</Button>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button onClick={() => navigate(toTenant('/auth?redirect=/checkout'))}>Sign In</Button>
+            <Button
+              variant="secondary"
+              loading={guestStarting}
+              onClick={async () => {
+                setGuestStarting(true);
+                try {
+                  await continueAsGuest({ displayName: 'Guest' });
+                  showToast('Guest checkout ready');
+                } catch (err) {
+                  showToast(
+                    err instanceof ApiClientError ? err.message : 'Unable to start guest session.',
+                    'error'
+                  );
+                } finally {
+                  setGuestStarting(false);
+                }
+              }}
+            >
+              Continue as Guest
+            </Button>
+          </div>
         }
       />
     );
@@ -546,7 +576,7 @@ export function CheckoutPage() {
             </p>
             <Button
               variant="secondary"
-              onClick={() => navigate(`/orders/${activeOrder.id}`)}
+              onClick={() => navigate(toTenant(`/orders/${activeOrder.id}`))}
             >
               View Order Status
             </Button>
@@ -564,7 +594,7 @@ export function CheckoutPage() {
       <EmptyState
         title="Nothing to check out yet"
         message="Add a coffee to your cart before starting checkout."
-        action={<Button onClick={() => navigate('/')}>Browse Menu</Button>}
+        action={<Button onClick={() => navigate(toTenant('/'))}>Browse Menu</Button>}
       />
     );
   }
@@ -604,7 +634,7 @@ export function CheckoutPage() {
     <div className="w-full space-y-6">
       {!isTelegram ? (
         <Link
-          to="/cart"
+          to={toTenant('/cart')}
           className="inline-flex min-h-[36px] items-center gap-1.5 text-[0.9375rem] font-medium hover:underline"
           style={{ color: 'var(--text-secondary)' }}
         >
@@ -708,7 +738,7 @@ export function CheckoutPage() {
                     </button>
                   ) : null}
                   <Link
-                    to="/map"
+                    to={toTenant('/map')}
                     className="rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90"
                     style={{
                       backgroundColor: 'var(--accent-tint)',
@@ -745,6 +775,50 @@ export function CheckoutPage() {
                     color: 'var(--text-primary)'
                   }}
                 />
+              </div>
+
+              <div className="space-y-2 border-t pt-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[0.875rem] font-semibold">Checkout Currency</span>
+                  <div className="flex gap-2">
+                    {(store?.checkoutCurrencies ?? ['USD', 'KHR']).map((curr) => (
+                      <button
+                        key={curr}
+                        type="button"
+                        onClick={() => setCheckoutCurrency(curr)}
+                        className="rounded-full border px-3 py-1 text-[0.75rem] font-semibold transition-colors"
+                        style={{
+                          borderColor:
+                            checkoutCurrency === curr
+                              ? 'var(--accent-primary)'
+                              : 'var(--border-subtle)',
+                          backgroundColor:
+                            checkoutCurrency === curr ? 'var(--accent-primary)' : 'var(--bg-subtle)',
+                          color:
+                            checkoutCurrency === curr ? 'var(--on-accent)' : 'var(--text-primary)'
+                        }}
+                      >
+                        {curr === 'KHR' ? 'KHR (៛)' : 'USD ($)'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {checkoutCurrency === 'KHR' ? (
+                  <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                    Estimated KHR total:{' '}
+                    <strong className="tabular-nums">
+                      {formatMoney(
+                        convertUsdCentsToKhrRiel(
+                          cart.subtotalCents,
+                          store?.exchangeRateKhrPerUsd ?? 4100,
+                          store?.khrRoundingStep ?? 100
+                        ),
+                        'KHR'
+                      )}
+                    </strong>{' '}
+                    (1 USD = {(store?.exchangeRateKhrPerUsd ?? 4100).toLocaleString()} ៛)
+                  </p>
+                ) : null}
               </div>
 
               <div className="space-y-1.5 border-t pt-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -1160,15 +1234,24 @@ export function CheckoutPage() {
               style={{ color: 'var(--text-secondary)' }}
             >
               By placing an order, you agree to our{' '}
-              <Link to="/legal/terms" className="font-semibold underline underline-offset-4">
+              <Link
+                to={toTenant('/legal/terms')}
+                className="font-semibold underline underline-offset-4"
+              >
                 Terms of Service
               </Link>
               ,{' '}
-              <Link to="/legal/privacy" className="font-semibold underline underline-offset-4">
+              <Link
+                to={toTenant('/legal/privacy')}
+                className="font-semibold underline underline-offset-4"
+              >
                 Privacy Policy
               </Link>
               , and{' '}
-              <Link to="/legal/compliance" className="font-semibold underline underline-offset-4">
+              <Link
+                to={toTenant('/legal/compliance')}
+                className="font-semibold underline underline-offset-4"
+              >
                 Allergen Notice
               </Link>
               .

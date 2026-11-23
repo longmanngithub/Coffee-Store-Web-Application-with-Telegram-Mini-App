@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import sharp from 'sharp';
 import type { AppEnv } from '../config/env.js';
 import { AppError } from './errors.js';
 
@@ -48,6 +49,37 @@ export function bufferToImageDataUrl(buffer: Buffer, mimeType: string): string {
   return `data:${normalized};base64,${buffer.toString('base64')}`;
 }
 
+/**
+ * Normalizes real uploaded image buffers (> 256 bytes) using sharp:
+ * auto-rotates via EXIF orientation (and strips EXIF GPS/metadata), constrains
+ * to <= 1200x1200, and encodes to compact WebP for web & Telegram Mini App loads.
+ */
+export async function optimizeParsedImage(parsed: ParsedImageDataUrl): Promise<ParsedImageDataUrl> {
+  if (parsed.buffer.length <= 256) {
+    return parsed;
+  }
+  try {
+    const webpBuffer = await sharp(parsed.buffer)
+      .rotate()
+      .resize({
+        width: 1200,
+        height: 1200,
+        fit: 'inside',
+        withoutEnlargement: true
+      })
+      .webp({ quality: 84 })
+      .toBuffer();
+
+    return {
+      mimeType: 'image/webp',
+      extension: 'webp',
+      buffer: webpBuffer
+    };
+  } catch {
+    return parsed;
+  }
+}
+
 export type StorageFolder = 'drinks' | 'foods' | 'banners';
 
 /**
@@ -59,6 +91,7 @@ export async function resolveStorageImagePath(
   env: Pick<AppEnv, 'SUPABASE_URL' | 'SUPABASE_SERVICE_ROLE_KEY' | 'SUPABASE_STORAGE_BUCKET'>,
   input: {
     folder?: StorageFolder;
+    merchantId?: string;
     slug: string;
     imagePath: string | null | undefined;
     skipUpload?: boolean;
@@ -94,14 +127,26 @@ export async function resolveStorageImagePath(
     return raw;
   }
 
-  if (input.skipUpload || !env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+  if (input.skipUpload) {
     return raw;
   }
 
-  const parsed = parseImageDataUrl(raw);
-  if (!parsed) {
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+    const parsedLocal = parseImageDataUrl(raw);
+    if (!parsedLocal) {
+      return raw;
+    }
+    const optimizedLocal = await optimizeParsedImage(parsedLocal);
+    return optimizedLocal === parsedLocal
+      ? raw
+      : bufferToImageDataUrl(optimizedLocal.buffer, optimizedLocal.mimeType);
+  }
+
+  const rawParsed = parseImageDataUrl(raw);
+  if (!rawParsed) {
     throw new AppError(400, 'INVALID_IMAGE_DATA_URL', 'Uploaded image is not a valid image.');
   }
+  const parsed = await optimizeParsedImage(rawParsed);
 
   const folder = input.folder ?? 'drinks';
   const safeSlug =
@@ -109,7 +154,11 @@ export async function resolveStorageImagePath(
       .toLowerCase()
       .replace(/[^a-z0-9-]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'asset';
-  const objectKey = `${folder}/${safeSlug}-${Date.now()}-${randomUUID().slice(0, 8)}.${parsed.extension}`;
+  const safeMerchantId = input.merchantId
+    ?.toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '');
+  const prefix = safeMerchantId ? `merchants/${safeMerchantId}/${folder}` : folder;
+  const objectKey = `${prefix}/${safeSlug}-${Date.now()}-${randomUUID().slice(0, 8)}.${parsed.extension}`;
   const baseUrl = env.SUPABASE_URL.replace(/\/+$/, '');
   const bucket = encodeURIComponent(env.SUPABASE_STORAGE_BUCKET || 'drink-images');
   const uploadUrl = `${baseUrl}/storage/v1/object/${bucket}/${objectKey}`;
@@ -145,6 +194,7 @@ export async function resolveStorageImagePath(
 export async function resolveProductImagePath(
   env: Pick<AppEnv, 'SUPABASE_URL' | 'SUPABASE_SERVICE_ROLE_KEY' | 'SUPABASE_STORAGE_BUCKET'>,
   input: {
+    merchantId?: string;
     slug: string;
     imagePath: string | null | undefined;
     folder?: 'drinks' | 'foods';
@@ -157,7 +207,12 @@ export async function resolveProductImagePath(
 
 export async function resolveBannerImagePath(
   env: Pick<AppEnv, 'SUPABASE_URL' | 'SUPABASE_SERVICE_ROLE_KEY' | 'SUPABASE_STORAGE_BUCKET'>,
-  input: { slug: string; imagePath: string | null | undefined; skipUpload?: boolean },
+  input: {
+    merchantId?: string;
+    slug: string;
+    imagePath: string | null | undefined;
+    skipUpload?: boolean;
+  },
   fetchImpl: typeof fetch = fetch
 ): Promise<string | null> {
   return resolveStorageImagePath(env, { ...input, folder: 'banners' }, fetchImpl);
