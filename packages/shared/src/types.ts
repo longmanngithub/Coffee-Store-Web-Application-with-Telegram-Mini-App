@@ -3,12 +3,17 @@ import type {
   AllergenTag,
   AuthMethodType,
   AvailabilityReasonCode,
+  BranchDisruptionMode,
   BranchScopeMode,
+  BranchThrottleStatus,
   BundleType,
+  CashMovementType,
   CmsPublishStatus,
   CustomDomainVerificationStatus,
   DietaryTag,
   Domain1Permission,
+  KdsStationCode,
+  KdsTicketStatus,
   ManualPaymentMethod,
   MarketingConsentStatus,
   MediaFolder,
@@ -18,19 +23,32 @@ import type {
   NotificationChannel,
   NotificationStatus,
   OptionSelectionType,
+  OrderAcceptanceStatus,
   OrderActorType,
+  OrderExceptionRecordStatus,
+  OrderExceptionStatus,
+  OrderExceptionType,
+  OrderHandoffStatus,
+  OrderPreparationStatus,
+  OrderPriorityLevel,
+  OrderRefundMethod,
+  OrderRefundStatus,
+  OrderSourcePlatform,
   OrderStatus,
+  PackagingItemStatus,
   PaymentClassification,
   PaymentProvider,
   PaymentStatus,
   PaymentVerificationAction,
   PaymentVerificationStatus,
+  PickupCredentialStatus,
   Platform,
   PlatformRole,
   PrivacyRequestStatus,
   PrivacyRequestType,
   ProviderEvidenceStatus,
   RecipeUnit,
+  RegisterSessionStatus,
   SaasSubscriptionStatus,
   StaffRole,
   SupportedCurrency,
@@ -314,7 +332,7 @@ export interface OrderDto {
   id: string;
   orderNumber: string;
   customerId: string;
-  sourcePlatform: Platform;
+  sourcePlatform: OrderSourcePlatform;
   pickupName: string;
   contactPhone: string | null;
   customerEmail?: string | null;
@@ -353,6 +371,27 @@ export interface OrderDto {
   tipCents?: number;
   pricingBreakdown?: CheckoutPricingBreakdownDto | null;
   isGuestOrder?: boolean;
+  acceptanceStatus?: OrderAcceptanceStatus;
+  preparationStatus?: OrderPreparationStatus;
+  handoffStatus?: OrderHandoffStatus;
+  exceptionStatus?: OrderExceptionStatus;
+  priorityLevel?: OrderPriorityLevel;
+  acceptedAt?: string | null;
+  readyAt?: string | null;
+  handoffCompletedAt?: string | null;
+  pickupDeadlineAt?: string | null;
+  noShowAt?: string | null;
+  version?: number;
+  pickupCredential?: OrderPickupCredentialDto | null;
+  stationTickets?: KdsStationTicketDto[];
+  packagingItems?: OrderPackagingItemDto[];
+  assemblyReady?: boolean;
+  packagingReady?: boolean;
+  receiptInvoice?: OrderReceiptInvoiceDto | null;
+  exceptions?: OrderExceptionDto[];
+  refunds?: OrderRefundDto[];
+  refundedAmountCents?: number;
+  remainingVerifiedAmountCents?: number;
 }
 
 export interface PaymentIntentResponseDto {
@@ -1136,4 +1175,201 @@ export interface ReorderResponseDto {
   previewItems: ReorderPreviewItemDto[];
   addedItemsCount: number;
   cart: CartDto;
+}
+
+// ---------------------------------------------------------------------------
+// Domain 3 — Orders, Payments & Store Operations DTOs
+// ---------------------------------------------------------------------------
+
+export interface OrderPickupCredentialDto {
+  id: string;
+  orderId: string;
+  branchId: string | null;
+  pinCode: string | null;
+  qrToken: string | null;
+  status: PickupCredentialStatus;
+  customerAcknowledgedAt: string | null;
+  expiresAt: string;
+  extendedUntilAt: string | null;
+  extensionReason: string | null;
+  reminderSentAt: string | null;
+  consumedAt: string | null;
+  consumedByUserId: string | null;
+}
+
+export interface KdsStationTicketDto {
+  id: string;
+  merchantId: string;
+  orderId: string;
+  orderNumber: string;
+  orderItemId: string;
+  branchId: string | null;
+  stationCode: KdsStationCode;
+  productName: string;
+  quantity: number;
+  bundleNameSnapshot: string | null;
+  bundleSlotNameSnapshot: string | null;
+  modifiers: string[];
+  specialInstructions: string | null;
+  status: KdsTicketStatus;
+  priorityLevel: OrderPriorityLevel;
+  version: number;
+  lastMutationKey: string | null;
+  slaTargetSeconds: number;
+  elapsedSeconds: number;
+  isOverdue: boolean;
+  startedAt: string | null;
+  readyAt: string | null;
+  packedAt: string | null;
+  createdAt: string;
+}
+
+export interface OrderPackagingItemDto {
+  id: string;
+  orderId: string;
+  packagingCode: string;
+  packagingName: string;
+  requiredQty: number;
+  packedQty: number;
+  status: PackagingItemStatus;
+  substitutePackagingCode: string | null;
+  substitutePackagingName: string | null;
+  stockAvailable: number | null;
+  note: string | null;
+  verifiedByUserId: string | null;
+  updatedAt: string;
+}
+
+export interface BranchCapacityStatusDto {
+  branchId: string;
+  branchName: string;
+  isOpen: boolean;
+  isPaused: boolean;
+  pauseReason: string | null;
+  pausedUntilAt: string | null;
+  disruptionMode: BranchDisruptionMode;
+  maxConcurrentOrders: number;
+  maxActiveCupsPerWindow: number;
+  windowMinutes: number;
+  activeOrdersCount: number;
+  activeCupsCount: number;
+  loadPct: number;
+  throttleStatus: BranchThrottleStatus;
+  baseLeadTimeMinutes: number;
+  throttleThresholdPct: number;
+  throttleExtraMinutes: number;
+  estimatedLeadTimeMinutes: number;
+  customerFeedbackEn: string;
+  customerFeedbackKm: string;
+}
+
+export interface PosCashMovementDto {
+  id: string;
+  sessionId: string;
+  branchId: string;
+  orderId: string | null;
+  paymentVerificationId: string | null;
+  refundId: string | null;
+  movementType: CashMovementType;
+  amountCents: number;
+  currency: SupportedCurrency;
+  reason: string | null;
+  actorUserId: string | null;
+  createdAt: string;
+}
+
+export interface PosRegisterSessionDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  branchName: string;
+  registerCode: string;
+  status: RegisterSessionStatus;
+  openedByUserId: string | null;
+  openedAt: string;
+  openingFloatCents: number;
+  expectedCashCents: number;
+  countedCashCents: number | null;
+  discrepancyCents: number | null;
+  closedByUserId: string | null;
+  closedAt: string | null;
+  closeNote: string | null;
+  approvedByUserId: string | null;
+  approvedAt: string | null;
+  approvalNote: string | null;
+  movements: PosCashMovementDto[];
+}
+
+export interface OrderReceiptInvoiceDto {
+  id: string;
+  merchantId: string;
+  orderId: string;
+  receiptNumber: string;
+  invoiceNumber: string;
+  documentType: 'receipt' | 'tax_invoice' | 'credit_note';
+  customerTaxName: string | null;
+  customerTaxId: string | null;
+  paymentClassification: PaymentClassification;
+  verificationStatus: PaymentVerificationStatus;
+  totalCents: number;
+  checkoutCurrency: SupportedCurrency;
+  checkoutTotalMinor: number;
+  snapshotJson: Record<string, unknown>;
+  issuedByUserId: string | null;
+  issuedAt: string;
+}
+
+export interface OrderExceptionDto {
+  id: string;
+  merchantId: string;
+  orderId: string;
+  branchId: string | null;
+  exceptionType: OrderExceptionType;
+  stageAtException: string;
+  status: OrderExceptionRecordStatus;
+  reason: string;
+  details: Record<string, unknown>;
+  requiresManagerApproval: boolean;
+  requestedByUserId: string | null;
+  approvedByUserId: string | null;
+  resolvedAt: string | null;
+  customerNotifiedAt: string | null;
+  createdAt: string;
+}
+
+export interface OrderRefundDto {
+  id: string;
+  merchantId: string;
+  orderId: string;
+  paymentId: string | null;
+  exceptionId: string | null;
+  refundNumber: string;
+  amountCents: number;
+  currency: SupportedCurrency;
+  refundMethod: OrderRefundMethod;
+  classification: PaymentClassification;
+  status: OrderRefundStatus;
+  externalReference: string | null;
+  reason: string;
+  requestedByUserId: string | null;
+  approvedByUserId: string | null;
+  verifiedByUserId: string | null;
+  completedAt: string | null;
+  createdAt: string;
+}
+
+export interface PaymentReconciliationSummaryDto {
+  branchId: string | null;
+  verifiedCashCents: number;
+  verifiedExternalKhqrCents: number;
+  verifiedCutluyKhqrCents: number;
+  totalVerifiedRealRevenueCents: number;
+  refundedRealCents: number;
+  netVerifiedRealRevenueCents: number;
+  awaitingVerificationCents: number;
+  excludedSandboxCount: number;
+  excludedSandboxCents: number;
+  verifiedLedgerEntryCount: number;
+  duplicateLedgerEntriesDetected: number;
+  invoicesIssuedCount: number;
 }

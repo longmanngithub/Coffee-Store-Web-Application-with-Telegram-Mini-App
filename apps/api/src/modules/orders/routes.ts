@@ -53,7 +53,14 @@ import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
 import { ensureMerchantCustomerRecord, requireActiveMerchant } from '../tenancy/resolver.js';
+import {
+  acknowledgePickupByCustomer,
+  assertBranchCanAcceptOrder,
+  ensureOrderOperationalArtifacts,
+  ensureOrderReceiptSnapshot
+} from './operations.js';
 import { loadOrderDtoById, loadOrdersDtos } from './queries.js';
+import { syncOrderBranchStockLifecycle } from './stockLedger.js';
 
 export function registerOrderRoutes(
   fastify: FastifyInstance,
@@ -179,6 +186,15 @@ export function registerOrderRoutes(
 
       if (itemRows.length === 0) {
         throw badRequest('EMPTY_CART', 'Your cart is empty.');
+      }
+
+      const incomingCupCount = itemRows.reduce((sum, i) => sum + i.quantity, 0);
+      if (selectedLocation) {
+        await assertBranchCanAcceptOrder(tx, {
+          merchantId: merchant.merchantId,
+          branchId: selectedLocation.id,
+          incomingCupCount
+        });
       }
 
       const now = new Date();
@@ -460,7 +476,13 @@ export function registerOrderRoutes(
           inclusiveTaxCents: breakdown.inclusiveTaxCents,
           tipCents: breakdown.tipCents,
           pricingBreakdownJson: breakdown,
-          isGuestOrder: Boolean(custRow?.isGuest)
+          isGuestOrder: Boolean(custRow?.isGuest),
+          acceptanceStatus: 'pending_acceptance',
+          preparationStatus: 'queued',
+          handoffStatus: 'not_ready',
+          exceptionStatus: 'none',
+          priorityLevel: 'standard',
+          version: 1
         })
         .returning();
 
@@ -546,7 +568,19 @@ export function registerOrderRoutes(
         note: 'Order created awaiting payment'
       });
 
-      return loadOrderDtoById(tx, insertedOrder.id, true, merchant.merchantId);
+      await ensureOrderOperationalArtifacts(tx, {
+        merchantId: merchant.merchantId,
+        orderId: insertedOrder.id
+      });
+
+      await syncOrderBranchStockLifecycle(tx, {
+        merchantId: merchant.merchantId,
+        orderId: insertedOrder.id,
+        phase: 'reserve',
+        actorUserId: null
+      });
+
+      return loadOrderDtoById(tx, insertedOrder.id, true, merchant.merchantId, true);
     });
 
     if (createdOrder) {
@@ -885,6 +919,7 @@ export function registerOrderRoutes(
       merchantId: merchant.merchantId,
       customerId: auth.customerId,
       includeEvents: false,
+      includePickupSecret: true,
       limit: 50
     });
     return { orders: list };
@@ -895,7 +930,7 @@ export function registerOrderRoutes(
     const merchant = await requireActiveMerchant(db, request, reply);
     if (!merchant) return;
     const orderId = parseUuid(request.params.orderId, 'orderId');
-    const order = await loadOrderDtoById(db, orderId, true, merchant.merchantId);
+    const order = await loadOrderDtoById(db, orderId, true, merchant.merchantId, true);
 
     if (!order || order.customerId !== auth.customerId) {
       throw notFound('ORDER_NOT_FOUND', 'Order not found.');
@@ -903,6 +938,48 @@ export function registerOrderRoutes(
 
     return { order };
   });
+
+  fastify.get<{ Params: { orderId: string } }>(
+    '/api/orders/:orderId/receipt',
+    async (request, reply) => {
+      const auth = await authenticateCustomer(request);
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+      const order = await loadOrderDtoById(db, orderId, false, merchant.merchantId, false);
+      if (!order || order.customerId !== auth.customerId) {
+        throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+      }
+
+      const receipt = await ensureOrderReceiptSnapshot(db, {
+        merchantId: merchant.merchantId,
+        orderId: order.id,
+        documentType: 'receipt'
+      });
+
+      return {
+        receipt: {
+          id: receipt.id,
+          merchantId: receipt.merchantId,
+          orderId: receipt.orderId,
+          receiptNumber: receipt.receiptNumber,
+          invoiceNumber: receipt.invoiceNumber,
+          documentType: receipt.documentType,
+          customerTaxName: receipt.customerTaxName,
+          customerTaxId: receipt.customerTaxId,
+          paymentClassification: receipt.paymentClassification,
+          verificationStatus: receipt.verificationStatus,
+          totalCents: receipt.totalCents,
+          checkoutCurrency: receipt.checkoutCurrency.trim() === 'KHR' ? 'KHR' : 'USD',
+          checkoutTotalMinor: receipt.checkoutTotalMinor,
+          snapshotJson: receipt.snapshotJson,
+          issuedByUserId: receipt.issuedByUserId,
+          issuedAt: receipt.issuedAt.toISOString()
+        },
+        order
+      };
+    }
+  );
 
   fastify.post<{ Params: { orderId: string } }>(
     '/api/orders/:orderId/confirm-pickup',
@@ -912,79 +989,27 @@ export function registerOrderRoutes(
       if (!merchant) return;
       const orderId = parseUuid(request.params.orderId, 'orderId');
 
-      const [existing] = await db
-        .select()
-        .from(orders)
-        .where(and(eq(orders.id, orderId), eq(orders.merchantId, merchant.merchantId)))
-        .limit(1);
-
-      if (!existing || existing.customerId !== auth.customerId) {
-        throw notFound('ORDER_NOT_FOUND', 'Order not found.');
-      }
-
-      if (existing.status !== 'ready_for_pickup') {
-        throw conflict(
-          'ORDER_NOT_READY_FOR_PICKUP',
-          `Order ${existing.orderNumber} is currently ${existing.status} and cannot be confirmed as picked up.`
-        );
-      }
-
-      const updatedOrder = await db.transaction(async (tx) => {
-        const now = new Date();
-        const [updated] = await tx
-          .update(orders)
-          .set({
-            status: 'completed',
-            updatedAt: now
-          })
-          .where(and(eq(orders.id, orderId), eq(orders.status, 'ready_for_pickup')))
-          .returning();
-
-        if (!updated) {
-          throw conflict(
-            'CONCURRENT_MODIFICATION',
-            'Order status was updated concurrently. Please refresh.'
-          );
-        }
-
-        await tx.insert(orderStatusEvents).values({
-          merchantId: merchant.merchantId,
-          orderId,
-          fromStatus: 'ready_for_pickup',
-          toStatus: 'completed',
-          actorType: 'customer',
-          actorId: auth.customerId,
-          note: 'Pickup confirmed by customer'
-        });
-
-        return updated;
-      });
-
-      const fullOrder = await loadOrderDtoById(db, orderId, true, merchant.merchantId);
-
-      realtimeHub?.publishOrderEvent({
-        type: 'order.updated',
+      await acknowledgePickupByCustomer(db, {
         merchantId: merchant.merchantId,
-        pickupLocationId: updatedOrder.pickupLocationId,
-        orderId: updatedOrder.id,
-        orderNumber: updatedOrder.orderNumber,
-        customerId: updatedOrder.customerId,
-        status: 'completed',
-        updatedAt: updatedOrder.updatedAt.toISOString()
+        orderId,
+        customerId: auth.customerId
       });
 
-      if (telegramNotifier) {
-        await notifyAndPersistOrderReceipt({
-          db,
-          telegramNotifier,
-          emailSender,
-          appBaseUrl: telegramAppBaseUrl,
-          orderId: updatedOrder.id,
-          status: 'completed'
+      const fullOrder = await loadOrderDtoById(db, orderId, true, merchant.merchantId, true);
+      if (fullOrder) {
+        realtimeHub?.publishOrderEvent({
+          type: 'order.updated',
+          merchantId: merchant.merchantId,
+          pickupLocationId: fullOrder.pickupLocationId,
+          orderId: fullOrder.id,
+          orderNumber: fullOrder.orderNumber,
+          customerId: fullOrder.customerId,
+          status: fullOrder.status,
+          updatedAt: fullOrder.updatedAt
         });
       }
 
-      return { order: fullOrder };
+      return { order: fullOrder, pickupAcknowledged: true };
     }
   );
 }

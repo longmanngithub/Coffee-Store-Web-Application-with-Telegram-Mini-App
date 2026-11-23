@@ -202,6 +202,9 @@ export type AdminCustomerPlatformFilter = (typeof ADMIN_CUSTOMER_PLATFORM_FILTER
 export const PLATFORMS = ['web', 'telegram'] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
+export const ORDER_SOURCE_PLATFORMS = ['web', 'telegram', 'pos'] as const;
+export type OrderSourcePlatform = (typeof ORDER_SOURCE_PLATFORMS)[number];
+
 export const AUTH_PROVIDERS = ['email_password', 'telegram'] as const;
 export type AuthProvider = (typeof AUTH_PROVIDERS)[number];
 
@@ -365,5 +368,139 @@ export const ALLOWED_STAFF_ORDER_TRANSITIONS: Readonly<
 > = {
   paid: ['preparing', 'canceled'],
   preparing: ['ready_for_pickup', 'canceled'],
-  ready_for_pickup: ['completed']
+  ready_for_pickup: ['completed', 'canceled']
 };
+
+// ---------------------------------------------------------------------------
+// Domain 3 — Orders, Payments & Store Operations Enums
+// ---------------------------------------------------------------------------
+
+export const ORDER_ACCEPTANCE_STATUSES = ['pending_acceptance', 'accepted', 'rejected'] as const;
+export type OrderAcceptanceStatus = (typeof ORDER_ACCEPTANCE_STATUSES)[number];
+
+export const ORDER_PREPARATION_STATUSES = [
+  'queued',
+  'accepted',
+  'preparing',
+  'ready_for_pickup',
+  'completed',
+  'canceled'
+] as const;
+export type OrderPreparationStatus = (typeof ORDER_PREPARATION_STATUSES)[number];
+
+export const ORDER_HANDOFF_STATUSES = [
+  'not_ready',
+  'awaiting_verification',
+  'customer_acknowledged',
+  'handed_off',
+  'expired',
+  'no_show'
+] as const;
+export type OrderHandoffStatus = (typeof ORDER_HANDOFF_STATUSES)[number];
+
+export const ORDER_EXCEPTION_STATUSES = [
+  'none',
+  'modified',
+  'disruption_flagged',
+  'cancel_requested',
+  'refund_pending',
+  'refunded',
+  'resolved'
+] as const;
+export type OrderExceptionStatus = (typeof ORDER_EXCEPTION_STATUSES)[number];
+
+export const KDS_STATION_CODES = [
+  'espresso_bar',
+  'cold_bar',
+  'bakery_kitchen',
+  'pack_handoff'
+] as const;
+export type KdsStationCode = (typeof KDS_STATION_CODES)[number];
+
+export const KDS_TICKET_STATUSES = [
+  'queued',
+  'in_progress',
+  'ready',
+  'packed',
+  'canceled'
+] as const;
+export type KdsTicketStatus = (typeof KDS_TICKET_STATUSES)[number];
+
+export const ORDER_PRIORITY_LEVELS = ['standard', 'rush', 'vip_recovery'] as const;
+export type OrderPriorityLevel = (typeof ORDER_PRIORITY_LEVELS)[number];
+
+export const PACKAGING_ITEM_STATUSES = ['pending', 'packed', 'shortage', 'substituted'] as const;
+export type PackagingItemStatus = (typeof PACKAGING_ITEM_STATUSES)[number];
+
+export const PICKUP_CREDENTIAL_STATUSES = [
+  'active',
+  'acknowledged',
+  'consumed',
+  'expired',
+  'superseded'
+] as const;
+export type PickupCredentialStatus = (typeof PICKUP_CREDENTIAL_STATUSES)[number];
+
+export const REGISTER_SESSION_STATUSES = [
+  'open',
+  'closed_balanced',
+  'closed_discrepancy_pending',
+  'closed_approved'
+] as const;
+export type RegisterSessionStatus = (typeof REGISTER_SESSION_STATUSES)[number];
+
+export const CASH_MOVEMENT_TYPES = [
+  'opening_float',
+  'cash_sale',
+  'cash_refund',
+  'paid_in',
+  'paid_out',
+  'drop_to_safe'
+] as const;
+export type CashMovementType = (typeof CASH_MOVEMENT_TYPES)[number];
+
+export const ORDER_EXCEPTION_TYPES = [
+  'modification',
+  'cancellation',
+  'no_show',
+  'branch_disruption',
+  'pickup_extension'
+] as const;
+export type OrderExceptionType = (typeof ORDER_EXCEPTION_TYPES)[number];
+
+export const ORDER_EXCEPTION_RECORD_STATUSES = [
+  'open',
+  'approved',
+  'resolved',
+  'rejected'
+] as const;
+export type OrderExceptionRecordStatus = (typeof ORDER_EXCEPTION_RECORD_STATUSES)[number];
+
+export const ORDER_REFUND_STATUSES = ['pending_approval', 'completed', 'rejected'] as const;
+export type OrderRefundStatus = (typeof ORDER_REFUND_STATUSES)[number];
+
+export const ORDER_REFUND_METHODS = [
+  'cash',
+  'external_khqr',
+  'cutluy_khqr',
+  'sandbox_reversal'
+] as const;
+export type OrderRefundMethod = (typeof ORDER_REFUND_METHODS)[number];
+
+export const BRANCH_DISRUPTION_MODES = [
+  'none',
+  'weather',
+  'equipment',
+  'power',
+  'staffing'
+] as const;
+export type BranchDisruptionMode = (typeof BRANCH_DISRUPTION_MODES)[number];
+
+export const BRANCH_THROTTLE_STATUSES = [
+  'normal',
+  'throttled',
+  'at_capacity',
+  'paused',
+  'closed'
+] as const;
+export type BranchThrottleStatus = (typeof BRANCH_THROTTLE_STATUSES)[number];

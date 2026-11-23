@@ -1,14 +1,17 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   ALLOWED_STAFF_ORDER_TRANSITIONS,
   ORDER_STATUSES,
   adminCustomersQuerySchema,
   createStaffUserSchema,
+  extendPickupDeadlineSchema,
+  markOrderNoShowSchema,
   sendOrderIssueAlertSchema,
   updateOrderStatusSchema,
   updateStaffUserSchema,
+  verifyPickupCodeSchema,
   type Domain1Permission,
   type OrderStatus,
   type StaffRole,
@@ -23,6 +26,11 @@ import {
   merchantRoles,
   notificationDeliveries
 } from '../../db/domain1Schema.js';
+import {
+  kdsOrderItemTickets,
+  orderExceptions,
+  orderPickupCredentials
+} from '../../db/domain3Schema.js';
 import {
   authAccounts,
   authUsers,
@@ -40,6 +48,15 @@ import { parseBody, parseUuid } from '../../lib/validation.js';
 import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { assertWithinStaffLimit } from '../entitlements/guard.js';
+import {
+  acceptOrderByStaff,
+  ensureOrderOperationalArtifacts,
+  ensureOrderReceiptSnapshot,
+  issuePickupCredentialForOrder,
+  verifyPickupHandoffByStaff
+} from '../orders/operations.js';
+import { executeStageGatedOrderCancellation } from '../orders/exceptions.js';
+import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
 import { loadOrderDtoById, loadOrdersDtos } from '../orders/queries.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
@@ -80,6 +97,35 @@ export function registerStaffRoutes(
       if (!scoped) return;
       const rawStatus = request.query.status?.trim();
 
+      if (rawStatus === 'exceptions') {
+        const branchIds =
+          scoped.access.branchScopeMode === 'selected_branches'
+            ? scoped.access.allowedBranchIds
+            : undefined;
+        if (branchIds && branchIds.length === 0) {
+          return { orders: [] };
+        }
+        const exceptionOrders = await db
+          .select({ id: orders.id })
+          .from(orders)
+          .where(
+            and(
+              eq(orders.merchantId, scoped.merchant.merchantId),
+              notInArray(orders.exceptionStatus, ['none', 'resolved', 'refunded']),
+              ...(branchIds ? [inArray(orders.pickupLocationId, branchIds)] : [])
+            )
+          )
+          .orderBy(desc(orders.updatedAt))
+          .limit(100);
+
+        const loaded = await Promise.all(
+          exceptionOrders.map((row) =>
+            loadOrderDtoById(db, row.id, false, scoped.merchant.merchantId, false)
+          )
+        );
+        return { orders: loaded.filter((o): o is NonNullable<typeof o> => Boolean(o)) };
+      }
+
       let statuses: OrderStatus[] | undefined;
       let oldestFirst = true;
 
@@ -113,10 +159,50 @@ export function registerStaffRoutes(
         statuses,
         limit: 150,
         includeEvents: false,
+        includePickupSecret: false,
         oldestFirst
       });
 
       return { orders: list };
+    }
+  );
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/staff/orders/:orderId/accept',
+    async (request, reply) => {
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'orders.fulfill'
+      });
+      if (!scoped) return;
+
+      const allowedBranchIds =
+        scoped.access.branchScopeMode === 'selected_branches'
+          ? scoped.access.allowedBranchIds
+          : null;
+
+      const result = await acceptOrderByStaff(db, {
+        merchantId: scoped.merchant.merchantId,
+        orderId,
+        staffUserId: scoped.staff.staffUserId,
+        allowedBranchIds
+      });
+
+      const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
+      if (!result.alreadyAccepted) {
+        realtimeHub?.publishOrderEvent({
+          type: 'order.updated',
+          merchantId: scoped.merchant.merchantId,
+          pickupLocationId: result.pickupLocationId,
+          orderId: result.orderId,
+          orderNumber: result.orderNumber,
+          customerId: result.customerId,
+          status: result.status,
+          updatedAt: new Date().toISOString()
+        });
+      }
+
+      return { order: fullOrder, alreadyAccepted: result.alreadyAccepted };
     }
   );
 
@@ -137,6 +223,26 @@ export function registerStaffRoutes(
         throw forbidden('PERMISSION_DENIED', 'Missing required permission: orders.fulfill');
       }
 
+      if (body.status === 'canceled') {
+        if (!body.cancelReason) {
+          throw badRequest(
+            'CANCEL_REASON_REQUIRED',
+            'Please provide a reason when canceling an order.'
+          );
+        }
+        const cancelResult = await executeStageGatedOrderCancellation(db, {
+          scoped,
+          orderId,
+          reason: body.cancelReason,
+          expectedVersion: body.expectedVersion,
+          realtimeHub,
+          telegramNotifier,
+          emailSender,
+          appBaseUrl
+        });
+        return { order: cancelResult.order };
+      }
+
       const [existing] = await db
         .select()
         .from(orders)
@@ -152,7 +258,24 @@ export function registerStaffRoutes(
       }
 
       const currentStatus = existing.status as OrderStatus;
-      const allowedTargets = ALLOWED_STAFF_ORDER_TRANSITIONS[currentStatus] ?? [];
+
+      // Idempotent / stale optimistic version guard
+      if (body.expectedVersion !== undefined && body.expectedVersion !== existing.version) {
+        if (currentStatus === body.status && body.expectedVersion < existing.version) {
+          const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
+          return { order: fullOrder, idempotentReplay: true };
+        }
+        throw conflict(
+          'CONCURRENT_MODIFICATION',
+          'Order status was updated by someone else. Please refresh.'
+        );
+      }
+
+      const allowedTargets =
+        currentStatus === 'pending_payment' && existing.acceptanceStatus === 'accepted'
+          ? (['preparing', 'canceled'] as const)
+          : (ALLOWED_STAFF_ORDER_TRANSITIONS[currentStatus] ?? []);
+
       if (!allowedTargets.includes(body.status)) {
         throw conflict(
           'INVALID_STATUS_TRANSITION',
@@ -160,26 +283,101 @@ export function registerStaffRoutes(
         );
       }
 
-      if (body.status === 'canceled' && !body.cancelReason) {
-        throw badRequest(
-          'CANCEL_REASON_REQUIRED',
-          'Please provide a reason when canceling an order.'
-        );
+      if (body.status === 'completed') {
+        if (
+          existing.paymentClassification === 'real_external' &&
+          existing.verificationStatus !== 'staff_verified'
+        ) {
+          throw conflict(
+            'PAYMENT_VERIFICATION_REQUIRED',
+            `Order ${existing.orderNumber} requires staff payment verification before completing pickup handoff.`
+          );
+        }
+
+        if (body.pickupCode) {
+          const allowedBranchIds =
+            scoped.access.branchScopeMode === 'selected_branches'
+              ? scoped.access.allowedBranchIds
+              : null;
+          const handoffResult = await verifyPickupHandoffByStaff(db, {
+            merchantId: scoped.merchant.merchantId,
+            orderId,
+            code: body.pickupCode,
+            staffUserId: scoped.staff.staffUserId,
+            allowedBranchIds
+          });
+          const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
+          realtimeHub?.publishOrderEvent({
+            type: 'order.updated',
+            merchantId: scoped.merchant.merchantId,
+            pickupLocationId: handoffResult.pickupLocationId,
+            orderId: handoffResult.orderId,
+            orderNumber: handoffResult.orderNumber,
+            customerId: handoffResult.customerId,
+            status: 'completed',
+            updatedAt: new Date().toISOString()
+          });
+          await notifyAndPersistOrderReceipt({
+            db,
+            telegramNotifier,
+            emailSender,
+            appBaseUrl,
+            orderId: handoffResult.orderId,
+            status: 'completed'
+          });
+          return { order: fullOrder };
+        }
+
+        if (existing.paymentClassification === 'real_external') {
+          throw conflict(
+            'PICKUP_CODE_REQUIRED',
+            'Real orders require customer pickup PIN/QR verification via /verify-pickup.'
+          );
+        }
       }
 
+      const now = new Date();
       const updatedOrder = await db.transaction(async (tx) => {
+        const nextPrepStatus =
+          body.status === 'preparing'
+            ? 'preparing'
+            : body.status === 'ready_for_pickup'
+              ? 'ready_for_pickup'
+              : body.status === 'completed'
+                ? 'completed'
+                : 'canceled';
+
         const [updated] = await tx
           .update(orders)
           .set({
             status: body.status,
+            acceptanceStatus:
+              existing.acceptanceStatus === 'pending_acceptance' && body.status !== 'canceled'
+                ? 'accepted'
+                : existing.acceptanceStatus,
+            acceptedAt:
+              existing.acceptedAt ?? (body.status !== 'canceled' ? now : null),
+            acceptedByUserId:
+              existing.acceptedByUserId ?? (body.status !== 'canceled' ? scoped.staff.staffUserId : null),
+            preparationStatus: nextPrepStatus,
+            ...(body.status === 'ready_for_pickup' ? { readyAt: now } : {}),
+            ...(body.status === 'completed'
+              ? {
+                  handoffStatus: 'handed_off',
+                  handoffCompletedAt: now,
+                  handoffVerifiedByUserId: scoped.staff.staffUserId
+                }
+              : {}),
             ...(body.status === 'canceled' ? { cancelReason: body.cancelReason! } : {}),
-            updatedAt: new Date()
+            version: existing.version + 1,
+            updatedAt: now
           })
           .where(
             and(
               eq(orders.id, orderId),
               eq(orders.merchantId, scoped.merchant.merchantId),
-              eq(orders.status, currentStatus)
+              eq(orders.status, currentStatus),
+              eq(orders.version, existing.version)
             )
           )
           .returning();
@@ -189,6 +387,58 @@ export function registerStaffRoutes(
             'CONCURRENT_MODIFICATION',
             'Order status was updated by someone else. Please refresh.'
           );
+        }
+
+        if (body.status === 'preparing' || body.status === 'ready_for_pickup') {
+          await ensureOrderOperationalArtifacts(tx, {
+            merchantId: scoped.merchant.merchantId,
+            orderId
+          });
+        }
+
+        if (body.status === 'preparing') {
+          await tx
+            .update(kdsOrderItemTickets)
+            .set({ status: 'in_progress', startedAt: now, updatedAt: now })
+            .where(and(eq(kdsOrderItemTickets.orderId, orderId), eq(kdsOrderItemTickets.status, 'queued')));
+          await syncOrderBranchStockLifecycle(tx, {
+            merchantId: scoped.merchant.merchantId,
+            orderId,
+            phase: 'consume_ingredients',
+            actorUserId: scoped.staff.staffUserId
+          });
+        } else if (body.status === 'ready_for_pickup') {
+          await tx
+            .update(kdsOrderItemTickets)
+            .set({ status: 'ready', readyAt: now, updatedAt: now })
+            .where(
+              and(
+                eq(kdsOrderItemTickets.orderId, orderId),
+                inArray(kdsOrderItemTickets.status, ['queued', 'in_progress'])
+              )
+            );
+          await issuePickupCredentialForOrder(tx, {
+            merchantId: scoped.merchant.merchantId,
+            orderId
+          });
+          await syncOrderBranchStockLifecycle(tx, {
+            merchantId: scoped.merchant.merchantId,
+            orderId,
+            phase: 'consume_all',
+            actorUserId: scoped.staff.staffUserId
+          });
+        } else if (body.status === 'completed') {
+          await syncOrderBranchStockLifecycle(tx, {
+            merchantId: scoped.merchant.merchantId,
+            orderId,
+            phase: 'consume_all',
+            actorUserId: scoped.staff.staffUserId
+          });
+        } else if (body.status === 'canceled') {
+          await tx
+            .update(kdsOrderItemTickets)
+            .set({ status: 'canceled', updatedAt: now })
+            .where(eq(kdsOrderItemTickets.orderId, orderId));
         }
 
         await tx.insert(orderStatusEvents).values({
@@ -222,7 +472,7 @@ export function registerStaffRoutes(
         return updated;
       });
 
-      const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId);
+      const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
 
       realtimeHub?.publishOrderEvent({
         type: 'order.updated',
@@ -250,6 +500,473 @@ export function registerStaffRoutes(
           status: body.status
         });
       }
+
+      return { order: fullOrder };
+    }
+  );
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/staff/orders/:orderId/verify-pickup',
+    async (request, reply) => {
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'orders.fulfill'
+      });
+      if (!scoped) return;
+      const body = parseBody(verifyPickupCodeSchema, request.body);
+
+      const allowedBranchIds =
+        scoped.access.branchScopeMode === 'selected_branches'
+          ? scoped.access.allowedBranchIds
+          : null;
+
+      const result = await verifyPickupHandoffByStaff(db, {
+        merchantId: scoped.merchant.merchantId,
+        orderId,
+        code: body.code,
+        staffUserId: scoped.staff.staffUserId,
+        staffBranchId: body.branchId,
+        allowedBranchIds,
+        note: body.note
+      });
+
+      await ensureOrderReceiptSnapshot(db, {
+        merchantId: scoped.merchant.merchantId,
+        orderId: result.orderId,
+        documentType: 'receipt',
+        issuedByUserId: scoped.staff.staffUserId
+      });
+
+      const fullOrder = await loadOrderDtoById(db, result.orderId, true, scoped.merchant.merchantId, false);
+
+      realtimeHub?.publishOrderEvent({
+        type: 'order.updated',
+        merchantId: scoped.merchant.merchantId,
+        pickupLocationId: result.pickupLocationId,
+        orderId: result.orderId,
+        orderNumber: result.orderNumber,
+        customerId: result.customerId,
+        status: 'completed',
+        updatedAt: new Date().toISOString()
+      });
+
+      await notifyAndPersistOrderReceipt({
+        db,
+        telegramNotifier,
+        emailSender,
+        appBaseUrl,
+        orderId: result.orderId,
+        status: 'completed'
+      });
+
+      return { order: fullOrder, isSimulatedHandoff: result.isSimulatedHandoff };
+    }
+  );
+
+  fastify.post('/api/staff/pickup/verify-code', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: 'orders.fulfill'
+    });
+    if (!scoped) return;
+    const body = parseBody(verifyPickupCodeSchema, request.body);
+
+    const allowedBranchIds =
+      scoped.access.branchScopeMode === 'selected_branches'
+        ? scoped.access.allowedBranchIds
+        : null;
+
+    const result = await verifyPickupHandoffByStaff(db, {
+      merchantId: scoped.merchant.merchantId,
+      code: body.code,
+      staffUserId: scoped.staff.staffUserId,
+      staffBranchId: body.branchId,
+      allowedBranchIds,
+      note: body.note
+    });
+
+    const fullOrder = await loadOrderDtoById(db, result.orderId, true, scoped.merchant.merchantId, false);
+
+    realtimeHub?.publishOrderEvent({
+      type: 'order.updated',
+      merchantId: scoped.merchant.merchantId,
+      pickupLocationId: result.pickupLocationId,
+      orderId: result.orderId,
+      orderNumber: result.orderNumber,
+      customerId: result.customerId,
+      status: 'completed',
+      updatedAt: new Date().toISOString()
+    });
+
+    await notifyAndPersistOrderReceipt({
+      db,
+      telegramNotifier,
+      emailSender,
+      appBaseUrl,
+      orderId: result.orderId,
+      status: 'completed'
+    });
+
+    return { order: fullOrder, isSimulatedHandoff: result.isSimulatedHandoff };
+  });
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/staff/orders/:orderId/pickup-reminder',
+    async (request, reply) => {
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['orders.issue_alert', 'orders.fulfill']
+      });
+      if (!scoped) return;
+
+      const [existing] = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.id, orderId), eq(orders.merchantId, scoped.merchant.merchantId)))
+        .limit(1);
+
+      if (!existing || !canAccessBranch(scoped.access, existing.pickupLocationId)) {
+        throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+      }
+      if (existing.status !== 'ready_for_pickup') {
+        throw conflict('ORDER_NOT_READY_FOR_PICKUP', 'Reminders apply only to orders ready for pickup.');
+      }
+
+      const now = new Date();
+      await db
+        .update(orderPickupCredentials)
+        .set({ reminderSentAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(orderPickupCredentials.orderId, orderId),
+            inArray(orderPickupCredentials.status, ['active', 'acknowledged'])
+          )
+        );
+
+      await db.insert(orderStatusEvents).values({
+        merchantId: scoped.merchant.merchantId,
+        orderId,
+        fromStatus: 'ready_for_pickup',
+        toStatus: 'ready_for_pickup',
+        actorType: 'staff',
+        actorId: scoped.staff.staffUserId,
+        note: `Pickup reminder sent for #${existing.orderNumber}`
+      });
+
+      const channels = await notifyOrderIssueChannels({
+        db,
+        telegramNotifier,
+        emailSender,
+        appBaseUrl,
+        orderId,
+        message: `Reminder: Your Kampot Coffee order #${existing.orderNumber} is waiting at the pickup counter. Please collect it before your pickup code expires.`
+      });
+
+      const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
+      return { ok: true, channels, order: fullOrder };
+    }
+  );
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/staff/orders/:orderId/extend-pickup',
+    async (request, reply) => {
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'orders.fulfill'
+      });
+      if (!scoped) return;
+      const body = parseBody(extendPickupDeadlineSchema, request.body);
+
+      const now = new Date();
+      const { existing, extendedUntil } = await db.transaction(async (tx) => {
+        const [lockedOrder] = await tx
+          .select()
+          .from(orders)
+          .where(and(eq(orders.id, orderId), eq(orders.merchantId, scoped.merchant.merchantId)))
+          .for('update')
+          .limit(1);
+
+        if (!lockedOrder || !canAccessBranch(scoped.access, lockedOrder.pickupLocationId)) {
+          throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+        }
+        if (lockedOrder.status === 'completed' || lockedOrder.handoffStatus === 'handed_off') {
+          throw conflict('ORDER_ALREADY_HANDED_OFF', 'Completed handoffs cannot be extended.');
+        }
+        if (lockedOrder.handoffStatus === 'no_show') {
+          throw conflict('ORDER_MARKED_NO_SHOW', 'Orders marked as no-show cannot be extended.');
+        }
+        if (lockedOrder.status !== 'ready_for_pickup') {
+          throw conflict(
+            'ORDER_NOT_READY_FOR_PICKUP',
+            'Pickup deadline can only be extended when order is ready for pickup.'
+          );
+        }
+
+        const creds = await tx
+          .select()
+          .from(orderPickupCredentials)
+          .where(eq(orderPickupCredentials.orderId, orderId))
+          .orderBy(desc(orderPickupCredentials.createdAt))
+          .for('update');
+        const latestCred = creds[0];
+
+        const credExpiryMs = latestCred
+          ? (latestCred.extendedUntilAt ?? latestCred.expiresAt).getTime()
+          : now.getTime();
+        const baseMs = Math.max(
+          now.getTime(),
+          lockedOrder.pickupDeadlineAt?.getTime() ?? now.getTime(),
+          credExpiryMs
+        );
+        const computedExtendedUntil = new Date(baseMs + body.additionalMinutes * 60_000);
+
+        if (!latestCred || (latestCred.status === 'expired' && body.reissueCode)) {
+          const fresh = await issuePickupCredentialForOrder(tx, {
+            merchantId: scoped.merchant.merchantId,
+            orderId,
+            ttlMinutes: body.additionalMinutes,
+            supersedeExisting: true
+          });
+          await tx
+            .update(orderPickupCredentials)
+            .set({
+              extendedUntilAt: computedExtendedUntil,
+              extensionReason: body.reason,
+              extendedByUserId: scoped.staff.staffUserId,
+              updatedAt: now
+            })
+            .where(eq(orderPickupCredentials.id, fresh.id));
+        } else {
+          await tx
+            .update(orderPickupCredentials)
+            .set({
+              status: latestCred.status === 'expired' ? 'active' : latestCred.status,
+              extendedUntilAt: computedExtendedUntil,
+              extensionReason: body.reason,
+              extendedByUserId: scoped.staff.staffUserId,
+              updatedAt: now
+            })
+            .where(eq(orderPickupCredentials.id, latestCred.id));
+        }
+
+        await tx
+          .update(orders)
+          .set({
+            pickupDeadlineAt: computedExtendedUntil,
+            handoffStatus: 'awaiting_verification',
+            version: lockedOrder.version + 1,
+            updatedAt: now
+          })
+          .where(eq(orders.id, orderId));
+
+        await tx.insert(orderExceptions).values({
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          branchId: lockedOrder.pickupLocationId,
+          exceptionType: 'pickup_extension',
+          stageAtException: lockedOrder.status,
+          status: 'resolved',
+          reason: body.reason,
+          detailsJson: {
+            additionalMinutes: body.additionalMinutes,
+            extendedUntilAt: computedExtendedUntil.toISOString()
+          },
+          requiresManagerApproval: false,
+          requestedByUserId: scoped.staff.staffUserId,
+          approvedByUserId: scoped.staff.staffUserId,
+          resolvedAt: now,
+          customerNotifiedAt: now
+        });
+
+        await tx.insert(orderStatusEvents).values({
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          fromStatus: lockedOrder.status,
+          toStatus: lockedOrder.status,
+          actorType: 'staff',
+          actorId: scoped.staff.staffUserId,
+          note: `Pickup deadline extended by ${body.additionalMinutes} min: ${body.reason}`
+        });
+
+        return { existing: lockedOrder, extendedUntil: computedExtendedUntil };
+      });
+
+      await notifyOrderIssueChannels({
+        db,
+        telegramNotifier,
+        emailSender,
+        appBaseUrl,
+        orderId,
+        message: `Pickup window for #${existing.orderNumber} extended by ${body.additionalMinutes} mins (${body.reason}; until ${extendedUntil.toISOString()}).`
+      });
+
+      const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
+      realtimeHub?.publishOrderEvent({
+        type: 'order.updated',
+        merchantId: scoped.merchant.merchantId,
+        pickupLocationId: existing.pickupLocationId,
+        orderId: existing.id,
+        orderNumber: existing.orderNumber,
+        customerId: existing.customerId,
+        status: existing.status as OrderStatus,
+        updatedAt: new Date().toISOString()
+      });
+
+      return { order: fullOrder };
+    }
+  );
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/staff/orders/:orderId/no-show',
+    async (request, reply) => {
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'orders.fulfill'
+      });
+      if (!scoped) return;
+      const body = parseBody(markOrderNoShowSchema, request.body ?? {});
+
+      const now = new Date();
+      const existing = await db.transaction(async (tx) => {
+        const [lockedOrder] = await tx
+          .select()
+          .from(orders)
+          .where(and(eq(orders.id, orderId), eq(orders.merchantId, scoped.merchant.merchantId)))
+          .for('update')
+          .limit(1);
+
+        if (!lockedOrder || !canAccessBranch(scoped.access, lockedOrder.pickupLocationId)) {
+          throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+        }
+        if (lockedOrder.status === 'completed' || lockedOrder.handoffStatus === 'handed_off') {
+          throw conflict(
+            'ORDER_ALREADY_HANDED_OFF',
+            `Order ${lockedOrder.orderNumber} has already completed pickup handoff.`
+          );
+        }
+        if (lockedOrder.handoffStatus === 'no_show') {
+          throw conflict(
+            'ORDER_ALREADY_NO_SHOW',
+            `Order ${lockedOrder.orderNumber} is already marked as no-show.`
+          );
+        }
+        if (lockedOrder.status !== 'ready_for_pickup') {
+          throw conflict(
+            'ORDER_NOT_READY_FOR_PICKUP',
+            'Only ready-for-pickup orders can be marked as no-show.'
+          );
+        }
+
+        const creds = await tx
+          .select()
+          .from(orderPickupCredentials)
+          .where(eq(orderPickupCredentials.orderId, orderId))
+          .orderBy(desc(orderPickupCredentials.createdAt))
+          .for('update');
+        const latestCred = creds[0];
+
+        const deadlineCandidates: number[] = [];
+        if (lockedOrder.pickupDeadlineAt) {
+          deadlineCandidates.push(lockedOrder.pickupDeadlineAt.getTime());
+        }
+        if (latestCred) {
+          deadlineCandidates.push((latestCred.extendedUntilAt ?? latestCred.expiresAt).getTime());
+        }
+        const effectiveDeadlineMs =
+          deadlineCandidates.length > 0 ? Math.max(...deadlineCandidates) : null;
+
+        if (effectiveDeadlineMs !== null && now.getTime() < effectiveDeadlineMs) {
+          throw conflict(
+            'PICKUP_DEADLINE_NOT_ELAPSED',
+            `Order ${lockedOrder.orderNumber} cannot be marked no-show before its effective pickup deadline (${new Date(effectiveDeadlineMs).toISOString()}).`
+          );
+        }
+
+        await tx
+          .update(orders)
+          .set({
+            handoffStatus: 'no_show',
+            exceptionStatus: 'disruption_flagged',
+            noShowAt: now,
+            version: lockedOrder.version + 1,
+            updatedAt: now
+          })
+          .where(eq(orders.id, orderId));
+
+        await tx
+          .update(orderPickupCredentials)
+          .set({ status: 'expired', updatedAt: now })
+          .where(
+            and(
+              eq(orderPickupCredentials.orderId, orderId),
+              inArray(orderPickupCredentials.status, ['active', 'acknowledged'])
+            )
+          );
+
+        await tx.insert(orderExceptions).values({
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          branchId: lockedOrder.pickupLocationId,
+          exceptionType: 'no_show',
+          stageAtException: lockedOrder.status,
+          status: 'open',
+          reason: body.note,
+          detailsJson: { markedAt: now.toISOString() },
+          requiresManagerApproval: false,
+          requestedByUserId: scoped.staff.staffUserId,
+          customerNotifiedAt: now
+        });
+
+        await tx.insert(orderStatusEvents).values({
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          fromStatus: lockedOrder.status,
+          toStatus: lockedOrder.status,
+          actorType: 'staff',
+          actorId: scoped.staff.staffUserId,
+          note: `Marked no-show: ${body.note}`
+        });
+
+        await recordAuditLog(tx as unknown as AppDb, {
+          merchantId: scoped.merchant.merchantId,
+          branchId: lockedOrder.pickupLocationId,
+          actorUserId: scoped.staff.staffUserId,
+          actorType: 'merchant_staff',
+          action: 'order.pickup.no_show',
+          targetType: 'order',
+          targetId: orderId,
+          metadata: { orderNumber: lockedOrder.orderNumber, note: body.note }
+        });
+
+        await syncOrderBranchStockLifecycle(tx, {
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          phase: 'waste_in_prep',
+          actorUserId: scoped.staff.staffUserId
+        });
+
+        return lockedOrder;
+      });
+
+      await notifyOrderIssueChannels({
+        db,
+        telegramNotifier,
+        emailSender,
+        appBaseUrl,
+        orderId,
+        message: `Order #${existing.orderNumber} was marked as uncollected (no-show). Please contact the store counter if you still need assistance.`
+      });
+
+      const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
+      realtimeHub?.publishOrderEvent({
+        type: 'order.updated',
+        merchantId: scoped.merchant.merchantId,
+        pickupLocationId: existing.pickupLocationId,
+        orderId: existing.id,
+        orderNumber: existing.orderNumber,
+        customerId: existing.customerId,
+        status: existing.status as OrderStatus,
+        updatedAt: now.toISOString()
+      });
 
       return { order: fullOrder };
     }

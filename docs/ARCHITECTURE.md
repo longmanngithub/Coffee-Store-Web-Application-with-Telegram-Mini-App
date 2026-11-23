@@ -1,6 +1,6 @@
 # System Architecture — Kampot Coffee
 
-> Status: **Single-Business Kampot Coffee Release (Domain 1 + Domain 2 Modules 1–7, 9 Complete; SaaS Onboarding & Shared Marketplace Deferred)**
+> Status: **Single-Business Kampot Coffee Release (Domain 1–3 Complete for Modules 1–9, 18–21, 23–26; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding & Shared Marketplace Deferred)**
 > Scale target: Kampot Coffee (multi-branch Phnom Penh pickup network across 55 locations) across a unified **Telegram Mini App**, **Standalone Web Storefront** (`/`, `/m/kampot-coffee/*`), **Telegram Bot**, and **Staff & Roles Portal** (`/staff/*`, `/m/kampot-coffee/staff/*`).
 > Deployment lock: `ACTIVE_MERCHANT_SLUG=kampot-coffee` resolves all storefront and staff requests strictly to Kampot Coffee (`00000000-0000-4000-8000-000000000001`), blocks foreign merchant selectors across paths/headers/queries/hosts (`404`), bypasses SaaS plan/renewal gating, and deactivates `/api/platform/*` and `/api/discovery/*` (`404 ENDPOINT_DISABLED`).
 
@@ -113,7 +113,8 @@ telegram-bot/
 │   │       │   ├── merchantsSchema.ts   # merchants table + KAMPOT_MERCHANT_ID constant
 │   │       │   ├── domain1Schema.ts     # Applications, SaaS plans/subscriptions, RBAC roles/memberships, verification ledger, MFA, privacy, audit
 │   │       │   ├── domain2Schema.ts     # Recipes (BOM), pricing policies/taxes/schedules/adjustments, bundles/slots, availability, media, CMS, favorites
-│   │       │   ├── migrations/          # SQL migrations 0000 through 0010
+│   │       │   ├── domain3Schema.ts     # Capacity configs, KDS station tickets, packaging items, pickup PIN/QR credentials, POS register sessions & cash movements, receipts/invoices, exceptions, refunds
+│   │       │   ├── migrations/          # SQL migrations 0000 through 0011
 │   │       │   ├── backfillDomain1.ts   # Idempotent Kampot Coffee backfill + reconciliation checks
 │   │       │   ├── grantPlatformOperator.ts # Explicit CLI grant tool for Platform Operators
 │   │       │   ├── drinksCatalog.ts     # 13 categories, 3 promo banners, 160 drink & food items
@@ -140,12 +141,12 @@ telegram-bot/
 │   │       │   ├── favorites/           # Saved custom drink favorites & 1-tap add-to-cart validation
 │   │       │   ├── media/               # Staff Media Library with sharp WebP variants & in-use checks
 │   │       │   ├── notifications/       # Localized outbox + delivery status persistence
-│   │       │   ├── orders/              # Order creation (KC-1001+), combo/tax checkout validation, reorder & confirm-pickup
-│   │       │   ├── payments/            # routes.ts + verification.ts ledger (Stripe Sandbox, CutLuy evidence, manual Cash/KHQR)
+│   │       │   ├── orders/              # Order creation (KC-1001+), operations.ts (capacity lock, KDS/packaging/PIN-QR, receipts), exceptions.ts (cancel/modify/refund/disruption), stockLedger.ts (Domain 4 single-branch stock lifecycle & ledger), queries.ts
+│   │       │   ├── payments/            # routes.ts, verification.ts ledger (Stripe Sandbox, CutLuy evidence, Cash/KHQR), posAndRegisters.ts (POS counter, sessions, invoices, reconciliation)
 │   │       │   ├── platform/            # Deferred Platform Operator routes (disabled under single-business Kampot mode)
 │   │       │   ├── privacy/             # Consent tracking, verified export & PII anonymization
 │   │       │   ├── realtime/            # OrderRealtimeHub + tenant/branch-scoped SSE routes
-│   │       │   ├── staff/               # routes.ts, rbacRoutes.ts, customers.ts (excluding platform owners & staff)
+│   │       │   ├── staff/               # routes.ts, capacityAndKds.ts (capacity, KDS bumps, packaging), rbacRoutes.ts, customers.ts
 │   │       │   ├── store/               # /api/store, /api/locations, branch settings & exchange rates
 │   │       │   ├── storefront/          # CMS collections, published pages, redirects, XML sitemap & custom domain DNS/HTTPS
 │   │       │   ├── telegram/            # initData/widget HMAC verify, bot webhook, editable receipt notifier, setupBot.ts
@@ -167,10 +168,10 @@ telegram-bot/
 │           │   ├── checkout/            # CheckoutPage (CutLuy KHQR + Stripe Sandbox + Cash/External KHQR + KHR conversion)
 │           │   ├── favorites/           # SavedFavoritesSection (used on Menu & User page Favorites tab)
 │           │   ├── menu/                # MenuPage (PromoBanner, Collections -> /drink/:slug, Bundles, Fuse.js), DrinkDetailPage, StorefrontCmsPage (/pages/:slug)
-│           │   ├── orders/              # OrdersPage, ReorderAction, OrderDetailPage (tracker, map sheet, SlideToConfirmPickup, ReceiptPrinter)
+│           │   ├── orders/              # OrdersPage, ReorderAction, OrderDetailPage (tracker, map sheet, Pickup PIN/QR card, non-completing Slide ack, ReceiptPrinter)
 │           │   ├── map/                 # StoreMapPage (OpenFreeMap + MapLibre GL JS + Nominatim + geo.ts)
 │           │   ├── legal/               # LegalPage (/legal/terms, /legal/privacy, /legal/compliance)
-│           │   └── staff/               # StaffDashboardPage, StaffOrdersPage, StaffAvailabilityPage, StaffMenuPage, StaffCatalogTools, StaffCommerceTools, StaffUsersPage, StaffRolesPage, StaffSettingsPage
+│           │   └── staff/               # StaffDashboardPage, StaffOrdersPage (combo slots, verify pickup, extend/no-show, refunds), StaffKdsPage (/staff/kds), StaffPosPage (/staff/pos), StaffAvailabilityPage, StaffMenuPage, StaffCatalogTools, StaffCommerceTools, StaffUsersPage, StaffRolesPage, StaffSettingsPage
 │           ├── layouts/                 # CustomerShell & StaffShell (formatted role badge beside logo)
 │           └── router.tsx               # Lazy-loaded routes supporting Kampot Coffee, /pages/:slug, /m/kampot-coffee/*, and deferred redirects
 ```
@@ -180,11 +181,12 @@ Only `apps/web/src/platform/telegram.ts` may access `window.Telegram.WebApp`. Al
 
 ---
 
-## 3. PostgreSQL Schema Specification (Migrations `0000`–`0010`, RLS Enabled)
+## 3. PostgreSQL Schema Specification (Migrations `0000`–`0011`, RLS Enabled)
 
 All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD` cents + converted `KHR` riel snapshots). All domain tables enable PostgreSQL Row-Level Security (`.enableRLS()`) to block unauthorized PostgREST/anon access on Supabase.
 
 ### Schema Highlights
+
 1. **Tenancy, Onboarding, SaaS & Exchange Rates (`0006`):**
    - `merchants` (anchored by Kampot Coffee UUID `00000000-0000-4000-8000-000000000001`), `merchant_applications`, `platform_role_assignments` (`platform_super_admin`, `platform_support`), `saas_plans`, `merchant_subscriptions` (manual activation/grace periods), and `merchant_exchange_rates` (`USD` ↔ `KHR`).
    - `store_settings` (`store_settings_merchant_uq`), `pickup_locations` (55 Kampot Coffee branches preserving legacy IDs), `branch_product_overrides`, and `promo_banners` (`subtitle`, `starts_at`, `ends_at`, `translations_json` in `0007`).
@@ -194,9 +196,11 @@ All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD
 3. **Auth, Linking, MFA & Privacy (`0000`–`0006`):**
    - `auth_users`, `auth_sessions`, `auth_accounts`, `auth_verifications`, `user_mfa_configs` (TOTP + recovery codes), `email_otp_tokens`, `auth_rate_limits`.
    - `customers` (`is_guest`, `preferred_locale`), `merchant_customers` (merchant-specific preferences and `marketing_consent_status` initialized to `'not_asked'`), `customer_consent_events`, `privacy_requests`, `auth_identities`, `account_link_tokens`, `telegram_login_tokens`, and `sessions`.
-4. **Bilingual Catalog (`pg_trgm`), Cart, Orders & Payment Verification Ledger (`0000`–`0007`):**
+4. **Bilingual Catalog (`pg_trgm`), Cart, Orders & Payment Verification Ledger (`0000`–`0007`, `0011`):**
    - `categories`, `products` (with `pg_trgm` GIN indexes), `option_groups`, `option_values`, `product_option_groups`, `carts`, `cart_items`, `cart_item_options`.
-   - `orders` (preserving `pickup_location_id = NULL` on historical rows), `order_items`, `order_item_options`, `payments` (`payment_classification`, `verification_status`), `payment_verifications` ledger, `stripe_webhook_events`, `cutluy_webhook_events`, `order_status_events`, `notification_deliveries`, and `audit_logs`.
+   - `orders` (preserving `pickup_location_id = NULL` on historical rows; Domain 3 orthogonal `acceptance_status`, `preparation_status`, `handoff_status`, `exception_status`, `priority_level`, `pickup_deadline_at`, `version`, `source_platform` in `0011`), `order_items`, `order_item_options`, `payments` (`payment_classification`, `verification_status`), `payment_verifications` ledger, `stripe_webhook_events`, `cutluy_webhook_events`, `order_status_events`, `notification_deliveries`, and `audit_logs`.
+5. **Domain 3 Store Operations, KDS, Pickup Credentials, POS Registers & Refunds (`0011`):**
+   - `branch_capacity_configs`, `kds_order_item_tickets` (station routing + `version`/`last_mutation_key` bump idempotency), `order_packaging_items` (derived pack checklist + substitutions), `order_pickup_credentials` (single-use expiring PIN/QR revealed only to owning customer), `pos_register_sessions` & `pos_cash_movements`, `order_receipts_invoices` (`RCP-*`, `INV-*`, `CN-*`), `order_exceptions`, and `order_refunds`.
 
 ---
 
@@ -213,23 +217,33 @@ All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD
 
 ---
 
-## 5. Ordering, Payment Verification Ledger & Fulfillment Lifecycle
+## 5. Ordering, Payment Verification Ledger, KDS, POS & Verified Handoff (Domains 1–3)
 
 ```mermaid
 stateDiagram-v2
-    [*] --> pending_payment : Create order from cart\n(calc USD cents + KHR snapshot, sync contact_phone)
+    [*] --> pending_payment : Create order from Web/Telegram cart or POS (/api/staff/pos/orders)\n(FOR UPDATE capacity lock, ASAP lead time, KDS & packaging derivation)
     pending_payment --> pending_payment : Payment failed/expired/scanned\n(retry Stripe Sandbox, CutLuy KHQR, or manual Cash/KHQR)
-    pending_payment --> paid : Verified Stripe Sandbox webhook (simulated_sandbox)\nor CutLuy payment.completed (provider_evidence_received)\nor Cash/External KHQR selection
-    paid --> preparing : Staff starts order (D1 immediate barista queue start)
-    preparing --> ready_for_pickup : Staff marks ready (Telegram receipt edit + SMTP email + SSE)
-    ready_for_pickup --> completed : Staff completes pickup OR Customer slides to confirm
-    paid --> canceled : Staff cancels with required reason
-    preparing --> canceled : Staff cancels with required reason
+    pending_payment --> paid : Verified Stripe Sandbox webhook (simulated_sandbox)\nor CutLuy payment.completed (provider_evidence_received)\nor Cash/External KHQR counter recording
+    paid --> preparing : Staff accepts & starts preparation (orthogonal to real payment verification)
+    preparing --> ready_for_pickup : All station KDS tickets bumped or staff marks ready\n(issues single-use expiring PIN + QR credential + RCP-* snapshot)
+    ready_for_pickup --> ready_for_pickup : Customer Slide acknowledges ready info (does NOT complete order)
+    ready_for_pickup --> completed : Staff verifies 6-digit PIN/QR (/verify-pickup or /pickup/verify-code)\n(real_external gated on staff_verified payment)
+    ready_for_pickup --> no_show : Deadline passed -> manager marks no-show (remains in exceptions queue)
+    paid --> canceled : Staff cancels (or POS/branch exception)
+    preparing --> canceled : Manager-approved cancel + verified refund / CN-* credit note
 ```
 
-- **D1 & D2 Payment Classification & Verification Ledger (`payments/verification.ts`):**
-  - **Stripe Sandbox (`simulated_sandbox`):** Drives test order fulfillment in the barista queue while strictly excluded from real revenue KPIs, customer verified spend, manual verification actions, and real-value entitlements (`assertRealVerifiedPaymentForEntitlement`).
+- **Orthogonal Order Axes & Verified Pickup (`orders/operations.ts`, `staff/routes.ts`):**
+  - Alongside compatibility `status`, `orders` tracks `acceptanceStatus` (`pending_acceptance`/`accepted`/`rejected`), `preparationStatus` (`awaiting_prep`/`preparing`/`ready_for_pickup`/`completed`/`canceled`), `handoffStatus` (`not_ready`/`awaiting_customer`/`customer_acknowledged`/`handed_off`/`no_show`), and `exceptionStatus`.
+  - `order_pickup_credentials` issues expiring, single-use 6-digit PINs and QR tokens revealed only to the owning customer (`pinCode`/`qrToken` masked on staff DTOs). Customer slide acknowledgment records `customer_acknowledged` without transitioning `status` to `completed`. Real cash/external KHQR orders require `staff_verified` payment before verified handoff.
+- **D1 & D2 Payment Classification, POS Registers & Financial Reconciliation (`payments/verification.ts`, `payments/posAndRegisters.ts`):**
+  - **Stripe Sandbox (`simulated_sandbox`):** Drives test order fulfillment in the barista queue while strictly excluded from cash drawer totals, real revenue KPIs, customer verified spend, and real-value entitlements (`assertRealVerifiedPaymentForEntitlement`).
   - **CutLuy KHQR, Cash & External KHQR (`real_external`):** CutLuy `payment.completed` marks provider evidence (`provider_evidence_received`), while authorized staff verify or record Cash / External KHQR / CutLuy payments (`staff_verified`, `rejected`, `reversed`) in `payment_verifications`.
+  - **POS & Cash Register Sessions:** `POST /api/staff/pos/orders` supports counter orders with cash/KHQR/sandbox modes; `pos_register_sessions` & `pos_cash_movements` track opening float, cash sales, cash refunds, paid-in/out/safe-drops, expected vs counted close, discrepancy pending, and manager approval; `GET /api/staff/payments/reconciliation` enforces single-counted totals.
+- **Station KDS, Derived Packaging & Exceptions (`staff/capacityAndKds.ts`, `orders/exceptions.ts`):**
+  - Multi-station routing (`espresso_bar`, `cold_bar`, `bakery_kitchen`, `pack_handoff`) with optimistic `expectedVersion`/`mutationKey` bump idempotency and SSE reconnect resync (`syncedAt`).
+  - Derived pickup packaging checklists (`order_packaging_items`) support packed/shortage/substitution states (authoritative inventory stock deductions deferred to Domain 4).
+  - Stage-gated modifications/cancellations, `order_refunds` + `CN-*` credit notes + register cash refund movements, pickup deadline extensions, no-shows, and branch disruptions.
 - **Single-Receipt Telegram Updates, Barista Alerts & SSE:**
   - `notifyAndPersistOrderReceipt` edits the persisted Telegram receipt (`editMessageText`) on transitions and records outbox deliveries in `notification_deliveries`.
   - `OrderRealtimeHub` enforces origin allowlists, per-principal stream caps (`5`), and tenant + branch scoping across `/api/orders/stream` and `/api/staff/orders/stream`.

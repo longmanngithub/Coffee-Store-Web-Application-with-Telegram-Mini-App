@@ -17,10 +17,13 @@ function useSseStream(
   path: string,
   enabled: boolean,
   includeBearer: boolean,
-  onOrderEvent: (payload: OrderRealtimePayload) => void
+  onOrderEvent: (payload: OrderRealtimePayload) => void,
+  onConnected?: () => void
 ): void {
   const onEventRef = useRef(onOrderEvent);
   onEventRef.current = onOrderEvent;
+  const onConnectedRef = useRef(onConnected);
+  onConnectedRef.current = onConnected;
 
   useEffect(() => {
     if (!enabled || typeof fetch !== 'function') {
@@ -73,8 +76,9 @@ function useSseStream(
           return;
         }
 
-        // Connected cleanly — reset backoff.
+        // Connected cleanly — reset backoff and resync from server.
         backoffMs = 1500;
+        onConnectedRef.current?.();
 
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -157,12 +161,18 @@ export function useStaffOrderStream(enabled: boolean): void {
   const queryClient = useQueryClient();
   const slug = resolveClientMerchantSlug();
 
+  const invalidateStaffQueries = () => {
+    void queryClient.invalidateQueries({ queryKey: ['staff-orders'] });
+    void queryClient.invalidateQueries({ queryKey: ['staff-kds'] });
+    void queryClient.invalidateQueries({ queryKey: ['staff-capacity'] });
+    void queryClient.invalidateQueries({ queryKey: ['staff-registers'] });
+  };
+
   useSseStream(
     `/api/staff/orders/stream?merchantSlug=${encodeURIComponent(slug)}`,
     enabled,
     false,
-    () => {
-      void queryClient.invalidateQueries({ queryKey: ['staff-orders'] });
-    }
+    invalidateStaffQueries,
+    invalidateStaffQueries
   );
 }

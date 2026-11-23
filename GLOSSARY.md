@@ -111,3 +111,41 @@ _Avoid_: Duplicated Client-Only Sold-Out Checks
 **Storefront Collection & Custom Domain**:
 Merchant-owned CMS content blocks with draft/scheduled/published status, XML sitemaps, URL redirects, and verified custom hostname mapping enforcing HTTPS in controlled hosting environments.
 _Avoid_: Unverified Host Header Spoofing
+
+## Orders, Payments & Store Operations (Domain 3)
+
+**Order Acceptance (`acceptance_status`)**:
+Explicit branch-level confirmation (`pending_acceptance` → `accepted` or `rejected`) guarded by live branch capacity and operating status before preparation begins.
+_Avoid_: Implicit Overbooked Auto-Accept
+
+**Preparation Station Ticket (`kds_order_item_tickets`)**:
+Per-item kitchen/barista display unit routed to a branch station (`espresso_bar`, `cold_bar`, `bakery_kitchen`, `pack_handoff`) with optimistic concurrency (`version`) and idempotent bump keys.
+_Avoid_: Whole-Order Blind Bump
+
+**Assembly Readiness**:
+State reached when every station ticket belonging to an order is `ready` (or `packed`) and derived packaging items are packed or authorized as substituted.
+_Avoid_: Partial Drink Counter Release
+
+**Packaging Checklist & Substitution (`order_packaging_items`)**:
+Derived pickup cups, lids, sleeves, carriers, and pastry bags tracked per order with shortage flags and staff-authorized substitutions, preserved on the order record.
+_Avoid_: Unrecorded Bag Improvisation
+
+**Pickup Verification Credential (`order_pickup_credentials`)**:
+Expiring, single-use 6-digit PIN and SHA-256 hashed QR token issued when an order is ready for pickup, verified by branch staff to complete handoff.
+_Avoid_: Customer-Only Self-Completion
+
+**Verified Handoff (`handoff_status`)**:
+Physical transfer of a prepared order completed by authorized branch staff after validating the single-use pickup credential at the correct branch and confirming real payment settlement (`staff_verified`).
+_Avoid_: Unsettled Counter Release
+
+**Register Session & Cash Close (`pos_register_sessions`, `pos_cash_movements`)**:
+Branch counter cash drawer lifecycle tracking opening float, single-recorded cash sales/refunds, paid-in/paid-out movements, expected vs counted cash close, and manager discrepancy approval.
+_Avoid_: Mixing Stripe Sandbox Into Cash Totals
+
+**Immutable Receipt & Tax Invoice Snapshot (`order_receipts_invoices`)**:
+Frozen post-order receipt (`RCP-KC-*`), tax invoice (`INV-KC-*`), and refund credit note (`CN-KC-*`) documents preserving exact amounts, currencies, synthetic-tax disclosure, and verification status.
+_Avoid_: Recomputing Past Receipts From Live Menu
+
+**Order Exception & Verified Refund (`order_exceptions`, `order_refunds`)**:
+Auditable operational recovery trail for stage-gated modifications/cancellations, branch disruptions, pickup extensions, no-show outcomes, and staff-verified real payment refunds/reversals.
+_Avoid_: Silent Order Mutation Or Unverified Refund

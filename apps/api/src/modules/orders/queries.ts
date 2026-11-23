@@ -1,16 +1,38 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import {
   estimateOrderPrepMinutes,
+  type KdsStationTicketDto,
+  type OrderAcceptanceStatus,
   type OrderActorType,
   type OrderDto,
+  type OrderExceptionDto,
+  type OrderExceptionStatus,
+  type OrderHandoffStatus,
   type OrderItemDto,
   type OrderItemOptionDto,
+  type OrderPackagingItemDto,
+  type OrderPickupCredentialDto,
+  type OrderPreparationStatus,
+  type OrderPriorityLevel,
+  type OrderReceiptInvoiceDto,
+  type OrderRefundDto,
+  type OrderSourcePlatform,
   type OrderStatus,
   type OrderStatusEventDto,
+  type PaymentClassification,
   type PaymentSummaryDto,
-  type Platform
+  type PaymentVerificationStatus
 } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
+import { branchIngredientStocks } from '../../db/domain2Schema.js';
+import {
+  kdsOrderItemTickets,
+  orderExceptions,
+  orderPackagingItems,
+  orderPickupCredentials,
+  orderReceiptsInvoices,
+  orderRefunds
+} from '../../db/domain3Schema.js';
 import {
   authIdentities,
   authUsers,
@@ -34,6 +56,7 @@ export async function loadOrdersDtos(
     statuses?: OrderStatus[];
     limit?: number;
     includeEvents?: boolean;
+    includePickupSecret?: boolean;
     oldestFirst?: boolean;
   }
 ): Promise<OrderDto[]> {
@@ -98,6 +121,60 @@ export async function loadOrdersDtos(
         .where(inArray(orderStatusEvents.orderId, orderIds))
         .orderBy(asc(orderStatusEvents.createdAt))
     : [];
+
+  const [
+    credentialRows,
+    ticketRows,
+    packagingRows,
+    receiptRows,
+    exceptionRows,
+    refundRows
+  ] = await Promise.all([
+    db
+      .select()
+      .from(orderPickupCredentials)
+      .where(inArray(orderPickupCredentials.orderId, orderIds))
+      .orderBy(desc(orderPickupCredentials.createdAt)),
+    db
+      .select()
+      .from(kdsOrderItemTickets)
+      .where(inArray(kdsOrderItemTickets.orderId, orderIds))
+      .orderBy(asc(kdsOrderItemTickets.sequenceNum), asc(kdsOrderItemTickets.createdAt)),
+    db
+      .select()
+      .from(orderPackagingItems)
+      .where(inArray(orderPackagingItems.orderId, orderIds))
+      .orderBy(asc(orderPackagingItems.createdAt)),
+    db
+      .select()
+      .from(orderReceiptsInvoices)
+      .where(inArray(orderReceiptsInvoices.orderId, orderIds))
+      .orderBy(desc(orderReceiptsInvoices.issuedAt)),
+    db
+      .select()
+      .from(orderExceptions)
+      .where(inArray(orderExceptions.orderId, orderIds))
+      .orderBy(desc(orderExceptions.createdAt)),
+    db
+      .select()
+      .from(orderRefunds)
+      .where(inArray(orderRefunds.orderId, orderIds))
+      .orderBy(desc(orderRefunds.createdAt))
+  ]);
+
+  const branchIdsForStocks = Array.from(
+    new Set(orderRows.map((o) => o.pickupLocationId).filter((v): v is string => Boolean(v)))
+  );
+  const stockRows =
+    branchIdsForStocks.length > 0 && packagingRows.length > 0
+      ? await db
+          .select()
+          .from(branchIngredientStocks)
+          .where(inArray(branchIngredientStocks.branchId, branchIdsForStocks))
+      : [];
+  const stockByBranchCode = new Map(
+    stockRows.map((s) => [`${s.branchId}:${s.ingredientCode}`, Math.max(0, s.onHandQuantity - s.reservedQuantity)])
+  );
 
   const optionsByItemId = new Map<string, OrderItemOptionDto[]>();
   for (const opt of optionRows) {
@@ -235,12 +312,187 @@ export async function loadOrdersDtos(
           )
       : [];
 
+  const orderNumberById = new Map(orderRows.map((o) => [o.id, o.orderNumber]));
+  const itemById = new Map(itemRows.map((i) => [i.id, i]));
+  const nowMs = Date.now();
+
+  const credentialByOrderId = new Map<string, OrderPickupCredentialDto>();
+  for (const cred of credentialRows) {
+    if (!credentialByOrderId.has(cred.orderId)) {
+      const revealSecret = Boolean(filter.includePickupSecret);
+      credentialByOrderId.set(cred.orderId, {
+        id: cred.id,
+        orderId: cred.orderId,
+        branchId: cred.branchId,
+        pinCode: revealSecret ? cred.pinCode : null,
+        qrToken: revealSecret ? cred.qrToken : null,
+        status: cred.status,
+        customerAcknowledgedAt: cred.customerAcknowledgedAt?.toISOString() ?? null,
+        expiresAt: cred.expiresAt.toISOString(),
+        extendedUntilAt: cred.extendedUntilAt?.toISOString() ?? null,
+        extensionReason: cred.extensionReason,
+        reminderSentAt: cred.reminderSentAt?.toISOString() ?? null,
+        consumedAt: cred.consumedAt?.toISOString() ?? null,
+        consumedByUserId: cred.consumedByUserId
+      });
+    }
+  }
+
+  const ticketsByOrderId = new Map<string, KdsStationTicketDto[]>();
+  for (const t of ticketRows) {
+    const item = itemById.get(t.orderItemId);
+    const opts = optionsByItemId.get(t.orderItemId) ?? [];
+    const elapsedSeconds = Math.max(0, Math.floor((nowMs - t.createdAt.getTime()) / 1000));
+    const list = ticketsByOrderId.get(t.orderId) ?? [];
+    list.push({
+      id: t.id,
+      merchantId: t.merchantId,
+      orderId: t.orderId,
+      orderNumber: orderNumberById.get(t.orderId) ?? '',
+      orderItemId: t.orderItemId,
+      branchId: t.branchId,
+      stationCode: t.stationCode,
+      productName: item?.productNameSnapshot ?? 'Item',
+      quantity: item?.quantity ?? 1,
+      bundleNameSnapshot: item?.bundleNameSnapshot ?? null,
+      bundleSlotNameSnapshot: item?.bundleSlotNameSnapshot ?? null,
+      modifiers: opts.map((o) => o.optionLabel),
+      specialInstructions: item?.specialInstructions ?? null,
+      status: t.status,
+      priorityLevel: t.priorityLevel,
+      version: t.version,
+      lastMutationKey: t.lastMutationKey,
+      slaTargetSeconds: t.slaTargetSeconds,
+      elapsedSeconds,
+      isOverdue:
+        (t.status === 'queued' || t.status === 'in_progress') && elapsedSeconds > t.slaTargetSeconds,
+      startedAt: t.startedAt?.toISOString() ?? null,
+      readyAt: t.readyAt?.toISOString() ?? null,
+      packedAt: t.packedAt?.toISOString() ?? null,
+      createdAt: t.createdAt.toISOString()
+    });
+    ticketsByOrderId.set(t.orderId, list);
+  }
+
+  const orderBranchById = new Map(orderRows.map((o) => [o.id, o.pickupLocationId]));
+  const packagingByOrderId = new Map<string, OrderPackagingItemDto[]>();
+  for (const p of packagingRows) {
+    const bId = orderBranchById.get(p.orderId);
+    const stockAvailable = bId ? (stockByBranchCode.get(`${bId}:${p.packagingCode}`) ?? null) : null;
+    const list = packagingByOrderId.get(p.orderId) ?? [];
+    list.push({
+      id: p.id,
+      orderId: p.orderId,
+      packagingCode: p.packagingCode,
+      packagingName: p.packagingName,
+      requiredQty: p.requiredQty,
+      packedQty: p.packedQty,
+      status: p.status,
+      substitutePackagingCode: p.substitutePackagingCode,
+      substitutePackagingName: p.substitutePackagingName,
+      stockAvailable,
+      note: p.note,
+      verifiedByUserId: p.verifiedByUserId,
+      updatedAt: p.updatedAt.toISOString()
+    });
+    packagingByOrderId.set(p.orderId, list);
+  }
+
+  const receiptByOrderId = new Map<string, OrderReceiptInvoiceDto>();
+  for (const r of receiptRows) {
+    if (!receiptByOrderId.has(r.orderId)) {
+      receiptByOrderId.set(r.orderId, {
+        id: r.id,
+        merchantId: r.merchantId,
+        orderId: r.orderId,
+        receiptNumber: r.receiptNumber,
+        invoiceNumber: r.invoiceNumber,
+        documentType: r.documentType,
+        customerTaxName: r.customerTaxName,
+        customerTaxId: r.customerTaxId,
+        paymentClassification: r.paymentClassification as PaymentClassification,
+        verificationStatus: r.verificationStatus as PaymentVerificationStatus,
+        totalCents: r.totalCents,
+        checkoutCurrency: r.checkoutCurrency.trim() === 'KHR' ? 'KHR' : 'USD',
+        checkoutTotalMinor: r.checkoutTotalMinor,
+        snapshotJson: r.snapshotJson ?? {},
+        issuedByUserId: r.issuedByUserId,
+        issuedAt: r.issuedAt.toISOString()
+      });
+    }
+  }
+
+  const exceptionsByOrderId = new Map<string, OrderExceptionDto[]>();
+  for (const ex of exceptionRows) {
+    const list = exceptionsByOrderId.get(ex.orderId) ?? [];
+    list.push({
+      id: ex.id,
+      merchantId: ex.merchantId,
+      orderId: ex.orderId,
+      branchId: ex.branchId,
+      exceptionType: ex.exceptionType,
+      stageAtException: ex.stageAtException,
+      status: ex.status,
+      reason: ex.reason,
+      details: ex.detailsJson ?? {},
+      requiresManagerApproval: ex.requiresManagerApproval,
+      requestedByUserId: ex.requestedByUserId,
+      approvedByUserId: ex.approvedByUserId,
+      resolvedAt: ex.resolvedAt?.toISOString() ?? null,
+      customerNotifiedAt: ex.customerNotifiedAt?.toISOString() ?? null,
+      createdAt: ex.createdAt.toISOString()
+    });
+    exceptionsByOrderId.set(ex.orderId, list);
+  }
+
+  const refundsByOrderId = new Map<string, OrderRefundDto[]>();
+  for (const rf of refundRows) {
+    const list = refundsByOrderId.get(rf.orderId) ?? [];
+    list.push({
+      id: rf.id,
+      merchantId: rf.merchantId,
+      orderId: rf.orderId,
+      paymentId: rf.paymentId,
+      exceptionId: rf.exceptionId,
+      refundNumber: rf.refundNumber,
+      amountCents: rf.amountCents,
+      currency: rf.currency.trim() === 'KHR' ? 'KHR' : 'USD',
+      refundMethod: rf.refundMethod,
+      classification: rf.classification,
+      status: rf.status,
+      externalReference: rf.externalReference,
+      reason: rf.reason,
+      requestedByUserId: rf.requestedByUserId,
+      approvedByUserId: rf.approvedByUserId,
+      verifiedByUserId: rf.verifiedByUserId,
+      completedAt: rf.completedAt?.toISOString() ?? null,
+      createdAt: rf.createdAt.toISOString()
+    });
+    refundsByOrderId.set(rf.orderId, list);
+  }
+
   return orderRows.map((o) => {
     const orderItemsList = itemsByOrderId.get(o.id) ?? [];
     const totalDrinks = orderItemsList.reduce((sum, item) => sum + item.quantity, 0);
     const status = o.status as OrderStatus;
     const customerContact = contactByCustomerId.get(o.customerId);
     const tgContact = tgByCustomerId.get(o.customerId);
+    const orderTickets = ticketsByOrderId.get(o.id) ?? [];
+    const orderPackaging = packagingByOrderId.get(o.id) ?? [];
+    const orderRefundsList = refundsByOrderId.get(o.id) ?? [];
+    const refundedAmountCents = orderRefundsList
+      .filter((r) => r.status === 'completed')
+      .reduce((sum, r) => sum + r.amountCents, 0);
+    const remainingVerifiedAmountCents =
+      o.paymentClassification === 'real_external' && o.verificationStatus === 'staff_verified'
+        ? Math.max(0, o.totalCents - refundedAmountCents)
+        : 0;
+    const assemblyReady =
+      orderTickets.length === 0 ||
+      orderTickets.every((t) => t.status === 'ready' || t.status === 'packed');
+    const packagingReady =
+      orderPackaging.length === 0 ||
+      orderPackaging.every((p) => p.status === 'packed' || p.status === 'substituted');
 
     let estimatedPrepMinutes: number | null = null;
     let estimatedReadyAt: string | null = null;
@@ -270,7 +522,7 @@ export async function loadOrdersDtos(
       merchantId: o.merchantId,
       orderNumber: o.orderNumber,
       customerId: o.customerId,
-      sourcePlatform: o.sourcePlatform as Platform,
+      sourcePlatform: o.sourcePlatform as OrderSourcePlatform,
       pickupName: o.pickupName,
       contactPhone: o.contactPhone ?? customerContact?.customerPhone ?? customerContact?.userPhone ?? null,
       customerEmail: customerContact?.userEmail ?? null,
@@ -304,6 +556,27 @@ export async function loadOrdersDtos(
       tipCents: o.tipCents ?? 0,
       pricingBreakdown: o.pricingBreakdownJson ?? null,
       isGuestOrder: Boolean(o.isGuestOrder),
+      acceptanceStatus: (o.acceptanceStatus as OrderAcceptanceStatus) ?? 'accepted',
+      preparationStatus: (o.preparationStatus as OrderPreparationStatus) ?? 'queued',
+      handoffStatus: (o.handoffStatus as OrderHandoffStatus) ?? 'not_ready',
+      exceptionStatus: (o.exceptionStatus as OrderExceptionStatus) ?? 'none',
+      priorityLevel: (o.priorityLevel as OrderPriorityLevel) ?? 'standard',
+      acceptedAt: o.acceptedAt ? o.acceptedAt.toISOString() : null,
+      readyAt: o.readyAt ? o.readyAt.toISOString() : null,
+      handoffCompletedAt: o.handoffCompletedAt ? o.handoffCompletedAt.toISOString() : null,
+      pickupDeadlineAt: o.pickupDeadlineAt ? o.pickupDeadlineAt.toISOString() : null,
+      noShowAt: o.noShowAt ? o.noShowAt.toISOString() : null,
+      version: o.version ?? 1,
+      pickupCredential: credentialByOrderId.get(o.id) ?? null,
+      stationTickets: orderTickets,
+      packagingItems: orderPackaging,
+      assemblyReady,
+      packagingReady,
+      receiptInvoice: receiptByOrderId.get(o.id) ?? null,
+      exceptions: exceptionsByOrderId.get(o.id) ?? [],
+      refunds: orderRefundsList,
+      refundedAmountCents,
+      remainingVerifiedAmountCents,
       estimatedPrepMinutes,
       estimatedReadyAt,
       createdAt: o.createdAt.toISOString(),
@@ -319,9 +592,16 @@ export async function loadOrderDtoById(
   db: DbOrTx,
   orderId: string,
   includeEvents = true,
-  merchantId?: string
+  merchantId?: string,
+  includePickupSecret = false
 ): Promise<OrderDto | null> {
-  const rows = await loadOrdersDtos(db, { merchantId, orderId, includeEvents, limit: 1 });
+  const rows = await loadOrdersDtos(db, {
+    merchantId,
+    orderId,
+    includeEvents,
+    includePickupSecret,
+    limit: 1
+  });
   return rows[0] ?? null;
 }
 

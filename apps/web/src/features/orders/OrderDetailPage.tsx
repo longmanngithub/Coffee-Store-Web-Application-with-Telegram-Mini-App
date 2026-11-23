@@ -13,12 +13,14 @@ import {
   ExternalLink,
   MapPin,
   Navigation,
+  QrCode,
   ReceiptText
 } from 'lucide-react';
 import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent
@@ -32,6 +34,7 @@ import { OrderDetailSkeleton } from '../../design-system/PageSkeletons.js';
 import { ReceiptPrinter } from '../../design-system/ReceiptPrinter.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import { encodeQrMatrix } from '../../lib/qrcode.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
@@ -196,12 +199,12 @@ export function OrderDetailPage() {
       adapter.triggerHaptic('success');
       qc.setQueryData(['order', orderId], res.order);
       void qc.invalidateQueries({ queryKey: ['orders'] });
-      showToast('Pickup confirmed — enjoy your coffee!');
+      showToast('Pickup code ready — show PIN or QR to your barista to complete pickup.');
     },
     onError: (err) => {
       adapter.triggerHaptic('error');
       showToast(
-        err instanceof ApiClientError ? err.message : 'Unable to confirm pickup.',
+        err instanceof ApiClientError ? err.message : 'Unable to confirm pickup readiness.',
         'error'
       );
     }
@@ -355,6 +358,16 @@ export function OrderDetailPage() {
     }
   }
 
+  const pickupQrToken = orderQuery.data?.pickupCredential?.qrToken ?? null;
+  const pickupQrMatrix = useMemo(() => {
+    if (!pickupQrToken) return null;
+    try {
+      return encodeQrMatrix(pickupQrToken);
+    } catch {
+      return null;
+    }
+  }, [pickupQrToken]);
+
   if (orderQuery.isLoading) {
     return <OrderDetailSkeleton />;
   }
@@ -423,7 +436,13 @@ export function OrderDetailPage() {
   const placedDateLabel = formatOrderDate(order.paidAt ?? order.createdAt);
 
   const paymentProviderLabel =
-    order.latestPayment?.provider === 'cutluy' ? 'CutLuy KHQR' : 'Stripe Sandbox';
+    order.latestPayment?.provider === 'cutluy'
+      ? 'CutLuy KHQR'
+      : order.latestPayment?.provider === 'cash'
+        ? 'Counter Cash'
+        : order.latestPayment?.provider === 'external_khqr'
+          ? 'External KHQR'
+          : 'Stripe Sandbox';
 
   const paymentStripLabel =
     order.status === 'pending_payment'
@@ -482,6 +501,76 @@ export function OrderDetailPage() {
 
   const orderDetailsContentNode = (
     <div className="space-y-4">
+      {/* Verified Pickup PIN & QR Card */}
+      {order.status === 'ready_for_pickup' && order.pickupCredential ? (
+        <section
+          aria-label="Pickup verification code"
+          className="surface-card rounded-[20px] border p-4 space-y-3"
+          style={{ borderColor: 'var(--accent-primary)' }}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-1.5 text-[0.75rem] font-bold uppercase tracking-wider" style={{ color: 'var(--accent-primary)' }}>
+                <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Counter Pickup Code</span>
+              </div>
+              <div className="mt-1 font-mono-ticket tabular-nums text-[1.75rem] font-extrabold tracking-[0.18em]">
+                {order.pickupCredential.pinCode ?? '------'}
+              </div>
+              <p className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                {order.handoffStatus === 'customer_acknowledged'
+                  ? 'Shown at counter — awaiting barista scan to complete handoff.'
+                  : 'Present this PIN or QR to staff at the pickup counter.'}
+              </p>
+              <p className="mt-1 tabular-nums text-[0.6875rem]" style={{ color: 'var(--text-secondary)' }}>
+                Valid until{' '}
+                {formatShortTime(
+                  order.pickupCredential.extendedUntilAt ?? order.pickupCredential.expiresAt
+                )}
+              </p>
+            </div>
+            {pickupQrMatrix ? (
+              <svg
+                viewBox={`0 0 ${pickupQrMatrix.length} ${pickupQrMatrix.length}`}
+                className="h-24 w-24 shrink-0 rounded-xl bg-white p-1.5 shadow-sm"
+                role="img"
+                aria-label={`Pickup QR code for order ${order.orderNumber}`}
+              >
+                {pickupQrMatrix.map((row, r) =>
+                  row.map((dark, c) =>
+                    dark ? (
+                      <rect key={`${r}-${c}`} x={c} y={r} width={1} height={1} fill="#141C17" />
+                    ) : null
+                  )
+                )}
+              </svg>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
+      {/* Active Order Exception / Refund Notice */}
+      {order.exceptionStatus && order.exceptionStatus !== 'none' ? (
+        <section
+          role="status"
+          aria-label="Order operational status notice"
+          className="rounded-[20px] border p-3.5 text-[0.8125rem]"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-subtle)'
+          }}
+        >
+          <div className="font-bold capitalize">
+            Order Update: {order.exceptionStatus.replace(/_/g, ' ')}
+          </div>
+          {order.exceptions && order.exceptions[0] ? (
+            <p className="mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+              {order.exceptions[0].reason}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
       {/* Pending Payment Action Card */}
       {order.status === 'pending_payment' ? (
         <section className="surface-card rounded-[20px] p-4 sm:p-5">

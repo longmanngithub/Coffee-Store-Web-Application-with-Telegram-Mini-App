@@ -1,4 +1,9 @@
-import type { Domain1Permission, StaffRole } from './enums.js';
+import type {
+  Domain1Permission,
+  OrderPreparationStatus,
+  OrderStatus,
+  StaffRole
+} from './enums.js';
 
 /** 17 role badge swatches matching the Roles & Permissions color picker. */
 export const ROLE_COLORS = [
@@ -533,5 +538,49 @@ export function inferLegacyStaffRole(
   }
   const effective = resolveEffectivePermissions(permissions, roleKey);
   return ADMIN_TIER_PERMISSIONS.some((p) => effective.has(p)) ? 'admin' : 'staff';
+}
+
+export interface OrderCancellationPolicyResult {
+  inPreparationOrReady: boolean;
+  requiresManagerApproval: boolean;
+  isManagerAuthorized: boolean;
+  hasCancelPermission: boolean;
+  canCancelDirectly: boolean;
+}
+
+/**
+ * Single authoritative stage-gated order cancellation policy shared across
+ * the staff queue UI, PATCH /api/staff/orders/:orderId/status, and POST /cancel.
+ */
+export function evaluateOrderCancellationPolicy(input: {
+  status: OrderStatus;
+  preparationStatus?: OrderPreparationStatus | null;
+  roleKey?: string | null;
+  permissions?: Iterable<string> | null;
+}): OrderCancellationPolicyResult {
+  const effective = resolveEffectivePermissions(
+    input.permissions,
+    input.roleKey ?? undefined
+  );
+  const inPreparationOrReady =
+    input.status === 'preparing' ||
+    input.status === 'ready_for_pickup' ||
+    input.preparationStatus === 'preparing' ||
+    input.preparationStatus === 'ready_for_pickup';
+  const isManagerAuthorized =
+    input.roleKey === 'merchant_owner' ||
+    input.roleKey === 'branch_manager' ||
+    effective.has('payments.correct') ||
+    effective.has('merchant.branches.manage');
+  const hasCancelPermission = isManagerAuthorized || effective.has('orders.cancel');
+  const canCancelDirectly = hasCancelPermission && (!inPreparationOrReady || isManagerAuthorized);
+
+  return {
+    inPreparationOrReady,
+    requiresManagerApproval: inPreparationOrReady,
+    isManagerAuthorized,
+    hasCancelPermission,
+    canCancelDirectly
+  };
 }
 

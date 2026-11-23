@@ -128,6 +128,14 @@ export function ReceiptPrinter({
                     {order.orderNumber}
                   </span>
                 </div>
+                {order.receiptInvoice ? (
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#626E66]">DOC #</span>
+                    <span className="text-[#18201B]">
+                      {order.receiptInvoice.invoiceNumber}
+                    </span>
+                  </div>
+                ) : null}
                 <div className="flex items-center justify-between">
                   <span className="text-[#626E66]">PICKUP FOR</span>
                   <span className="font-semibold text-[#18201B]">{order.pickupName}</span>

@@ -6,6 +6,8 @@ export interface CupTicketLine {
   quantity: number;
   unitTotalCents: number;
   lineTotalCents?: number;
+  bundleNameSnapshot?: string | null;
+  bundleSlotNameSnapshot?: string | null;
   modifiers: string[];
   specialInstructions?: string | null;
 }
@@ -59,6 +61,20 @@ export function CupTicket({
       <div className="space-y-2.5">
         {lines.map((line) => (
           <div key={line.id} className="space-y-1">
+            {line.bundleNameSnapshot ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className="inline-flex items-center rounded-md px-2 py-0.5 text-[0.6875rem] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--accent-tint)',
+                    color: 'var(--accent-primary)'
+                  }}
+                >
+                  {line.bundleNameSnapshot}
+                  {line.bundleSlotNameSnapshot ? ` · ${line.bundleSlotNameSnapshot}` : ''}
+                </span>
+              </div>
+            ) : null}
             <div className="flex items-baseline justify-between gap-2">
               <div className="text-[0.9375rem] font-semibold">
                 <span className="tabular-nums">{line.quantity}×</span> {line.name}

@@ -19,13 +19,17 @@ import { registerCartRoutes } from './modules/cart/routes.js';
 import { registerCatalogRoutes } from './modules/catalog/routes.js';
 import { registerFavoritesRoutes } from './modules/favorites/routes.js';
 import { registerMediaRoutes } from './modules/media/routes.js';
+import { registerOrderExceptionRoutes } from './modules/orders/exceptions.js';
 import { registerOrderRoutes } from './modules/orders/routes.js';
+import { registerBranchInventoryLedgerRoutes } from './modules/orders/stockLedger.js';
 import { RealCutluyGateway, type CutluyGateway } from './modules/payments/cutluyGateway.js';
 import { RealStripeGateway, type StripeGateway } from './modules/payments/gateway.js';
+import { registerPosAndRegisterRoutes } from './modules/payments/posAndRegisters.js';
 import { registerPaymentRoutes } from './modules/payments/routes.js';
 import { registerPrivacyRoutes } from './modules/privacy/routes.js';
 import { OrderRealtimeHub } from './modules/realtime/hub.js';
 import { registerRealtimeRoutes } from './modules/realtime/routes.js';
+import { registerCapacityAndKdsRoutes } from './modules/staff/capacityAndKds.js';
 import { registerStaffRoutes } from './modules/staff/routes.js';
 import { registerStoreRoutes } from './modules/store/routes.js';
 import { registerStorefrontCmsRoutes } from './modules/storefront/routes.js';
@@ -292,6 +296,28 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     emailSender,
     telegramAppBaseUrl
   );
+  registerPosAndRegisterRoutes(fastify, db, env, betterAuth, realtimeHub);
+  registerCapacityAndKdsRoutes(
+    fastify,
+    db,
+    env,
+    betterAuth,
+    telegramNotifier,
+    realtimeHub,
+    emailSender,
+    telegramAppBaseUrl
+  );
+  registerOrderExceptionRoutes(
+    fastify,
+    db,
+    env,
+    betterAuth,
+    telegramNotifier,
+    realtimeHub,
+    emailSender,
+    telegramAppBaseUrl
+  );
+  registerBranchInventoryLedgerRoutes(fastify, db, env, betterAuth);
   registerRealtimeRoutes(fastify, db, env, betterAuth, realtimeHub);
   registerTelegramRoutes(fastify, db, env, betterAuth, telegramBotClient, telegramAppBaseUrl);
 

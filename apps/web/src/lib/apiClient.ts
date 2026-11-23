@@ -8,6 +8,8 @@ import type {
   ApiErrorEnvelope,
   AuditLogEntryDto,
   AuthProvidersDto,
+  BranchCapacityStatusDto,
+  BranchDisruptionMode,
   BranchEquipmentStatusDto,
   BranchIngredientStockDto,
   BranchProductOverrideDto,
@@ -20,6 +22,9 @@ import type {
   DietaryTag,
   DiscoveryMerchantDto,
   DiscoveryProductDto,
+  KdsStationCode,
+  KdsStationTicketDto,
+  KdsTicketStatus,
   ManualPaymentMethod,
   MarketingConsentStatus,
   MediaAssetDto,
@@ -40,13 +45,21 @@ import type {
   OpaEvaluateDecisionDto,
   OpaPolicyMetadataDto,
   OrderDto,
+  OrderPackagingItemDto,
+  OrderPriorityLevel,
+  OrderReceiptInvoiceDto,
+  OrderRefundDto,
+  OrderRefundMethod,
   OrderStatus,
+  PackagingItemStatus,
   PaymentIntentResponseDto,
   PaymentProvidersConfigDto,
+  PaymentReconciliationSummaryDto,
   PaymentVerificationRecordDto,
   PickupLocationDto,
   PilotAvailabilityOverviewDto,
   PlatformRole,
+  PosRegisterSessionDto,
   PricingAdjustmentApprovalDto,
   PrivacyExportDto,
   PrivacyOverviewDto,
@@ -196,6 +209,8 @@ export const api = {
 
   locations: {
     list: () => request<{ locations: PickupLocationDto[] }>('/api/locations'),
+    capacity: (locationId: string) =>
+      request<{ capacity: BranchCapacityStatusDto }>(`/api/locations/${locationId}/capacity`),
     update: (
       locationId: string,
       payload: Partial<
@@ -488,9 +503,16 @@ export const api = {
         method: 'POST'
       }),
     confirmPickup: (orderId: string) =>
-      request<{ order: OrderDto }>(`/api/orders/${orderId}/confirm-pickup`, {
-        method: 'POST'
-      })
+      request<{ order: OrderDto; pickupAcknowledged?: boolean }>(
+        `/api/orders/${orderId}/confirm-pickup`,
+        {
+          method: 'POST'
+        }
+      ),
+    getReceipt: (orderId: string) =>
+      request<{ receipt: OrderReceiptInvoiceDto; order: OrderDto }>(
+        `/api/orders/${orderId}/receipt`
+      )
   },
 
   bundles: {
@@ -677,6 +699,287 @@ export const api = {
     ) =>
       request<{ verification: PaymentVerificationRecordDto; order: OrderDto }>(
         `/api/staff/orders/${orderId}/correct-payment`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    accept: (orderId: string) =>
+      request<{ order: OrderDto; alreadyAccepted: boolean }>(
+        `/api/staff/orders/${orderId}/accept`,
+        { method: 'POST' }
+      ),
+    verifyPickup: (
+      orderId: string,
+      payload: { code: string; branchId?: string; note?: string }
+    ) =>
+      request<{ order: OrderDto; isSimulatedHandoff: boolean }>(
+        `/api/staff/orders/${orderId}/verify-pickup`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    verifyPickupByCode: (payload: { code: string; branchId?: string; note?: string }) =>
+      request<{ order: OrderDto; isSimulatedHandoff: boolean }>('/api/staff/pickup/verify-code', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    sendPickupReminder: (orderId: string) =>
+      request<{ ok: boolean; channels: { telegramSent: boolean; emailSent: boolean }; order: OrderDto }>(
+        `/api/staff/orders/${orderId}/pickup-reminder`,
+        { method: 'POST' }
+      ),
+    extendPickup: (
+      orderId: string,
+      payload: { additionalMinutes?: number; reason: string; reissueCode?: boolean }
+    ) =>
+      request<{ order: OrderDto }>(`/api/staff/orders/${orderId}/extend-pickup`, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    markNoShow: (orderId: string, payload?: { note?: string }) =>
+      request<{ order: OrderDto }>(`/api/staff/orders/${orderId}/no-show`, {
+        method: 'POST',
+        body: JSON.stringify(payload ?? {})
+      }),
+    updatePriority: (
+      orderId: string,
+      payload: { priorityLevel: OrderPriorityLevel; note?: string }
+    ) =>
+      request<{ order: OrderDto }>(`/api/staff/orders/${orderId}/priority`, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    getPackaging: (orderId: string) =>
+      request<{ packagingItems: OrderPackagingItemDto[]; packagingReady: boolean }>(
+        `/api/staff/orders/${orderId}/packaging`
+      ),
+    updatePackaging: (
+      orderId: string,
+      payload: {
+        items: Array<{
+          packagingCode: string;
+          status: PackagingItemStatus;
+          packedQty: number;
+          substitutePackagingCode?: string | null;
+          substitutePackagingName?: string | null;
+          note?: string | null;
+        }>;
+      }
+    ) =>
+      request<{ packagingItems: OrderPackagingItemDto[]; order: OrderDto }>(
+        `/api/staff/orders/${orderId}/packaging`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    modify: (
+      orderId: string,
+      payload: {
+        pickupName?: string;
+        contactPhone?: string;
+        itemUpdates?: Array<{ orderItemId: string; specialInstructions?: string | null }>;
+        reason: string;
+      }
+    ) =>
+      request<{ order: OrderDto }>(`/api/staff/orders/${orderId}/modify`, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    cancelWithStage: (
+      orderId: string,
+      payload: { reason: string; requestApprovalOnly?: boolean }
+    ) =>
+      request<{ order: OrderDto; approvalPending: boolean; needsRefund?: boolean }>(
+        `/api/staff/orders/${orderId}/cancel`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    createRefund: (
+      orderId: string,
+      payload: {
+        amountCents: number;
+        refundMethod: OrderRefundMethod;
+        externalReference?: string;
+        idempotencyKey?: string;
+        reason: string;
+        verifyImmediately?: boolean;
+      }
+    ) =>
+      request<{ refund: OrderRefundDto; order: OrderDto }>(
+        `/api/staff/orders/${orderId}/refunds`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    verifyRefund: (
+      orderId: string,
+      refundId: string,
+      payload?: { externalReference?: string; note?: string }
+    ) =>
+      request<{ refund: OrderRefundDto; order: OrderDto }>(
+        `/api/staff/orders/${orderId}/refunds/${refundId}/verify`,
+        { method: 'POST', body: JSON.stringify(payload ?? {}) }
+      ),
+    resolveException: (
+      orderId: string,
+      exceptionId: string,
+      payload: { resolutionNote: string }
+    ) =>
+      request<{ order: OrderDto }>(
+        `/api/staff/orders/${orderId}/exceptions/${exceptionId}/resolve`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    generateInvoice: (
+      orderId: string,
+      payload: {
+        documentType?: 'receipt' | 'tax_invoice';
+        customerTaxName?: string | null;
+        customerTaxId?: string | null;
+      }
+    ) =>
+      request<{ invoice: OrderReceiptInvoiceDto }>(`/api/staff/orders/${orderId}/invoice`, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      })
+  },
+
+  staffKds: {
+    tickets: (params?: { branchId?: string; station?: KdsStationCode; includeCompleted?: boolean }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.station) qs.set('station', params.station);
+      if (params?.includeCompleted) qs.set('includeCompleted', 'true');
+      const q = qs.toString();
+      return request<{ tickets: KdsStationTicketDto[]; syncedAt: string }>(
+        q ? `/api/staff/kds/tickets?${q}` : '/api/staff/kds/tickets'
+      );
+    },
+    bumpTicket: (
+      ticketId: string,
+      payload?: {
+        targetStatus?: KdsTicketStatus;
+        expectedVersion?: number;
+        mutationKey?: string;
+      }
+    ) =>
+      request<{ ticket: KdsStationTicketDto; order: OrderDto; idempotentReplay: boolean }>(
+        `/api/staff/kds/tickets/${ticketId}/bump`,
+        { method: 'POST', body: JSON.stringify(payload ?? {}) }
+      )
+  },
+
+  staffCapacity: {
+    get: (branchId: string) =>
+      request<{ capacity: BranchCapacityStatusDto }>(
+        `/api/staff/capacity?branchId=${encodeURIComponent(branchId)}`
+      ),
+    update: (
+      branchId: string,
+      payload: Partial<{
+        maxConcurrentOrders: number;
+        maxActiveCupsPerWindow: number;
+        windowMinutes: number;
+        baseLeadTimeMinutes: number;
+        throttleThresholdPct: number;
+        throttleExtraMinutes: number;
+        isPaused: boolean;
+        pauseReason: string | null;
+        pausedUntilAt: string | null;
+        disruptionMode: BranchDisruptionMode;
+      }>
+    ) =>
+      request<{ capacity: BranchCapacityStatusDto }>(`/api/staff/capacity/${branchId}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }),
+    triggerDisruption: (
+      branchId: string,
+      payload: {
+        disruptionMode: BranchDisruptionMode;
+        pauseOrdering: boolean;
+        reason: string;
+        notifyActiveCustomers?: boolean;
+      }
+    ) =>
+      request<{ ok: boolean; affectedOrdersCount: number }>(
+        `/api/staff/branches/${branchId}/disruption`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+  },
+
+  staffPos: {
+    createOrder: (payload: {
+      branchId: string;
+      pickupName?: string;
+      contactPhone?: string;
+      checkoutCurrency?: SupportedCurrency;
+      paymentMethod?: 'cash' | 'external_khqr' | 'cutluy_khqr' | 'unpaid_hold' | 'sandbox_test';
+      externalReference?: string;
+      registerSessionId?: string;
+      tipCents?: number;
+      adjustmentCode?: string;
+      items?: Array<{
+        productId: string;
+        quantity: number;
+        optionValueIds?: string[];
+        optionQuantities?: Record<string, number>;
+        specialInstructions?: string | null;
+      }>;
+      bundles?: Array<{
+        bundleId: string;
+        quantity?: number;
+        selections: Array<{
+          slotId: string;
+          productId: string;
+          optionValueIds?: string[];
+          optionQuantities?: Record<string, number>;
+          specialInstructions?: string | null;
+        }>;
+      }>;
+    }) =>
+      request<{ order: OrderDto; receipt: OrderReceiptInvoiceDto }>('/api/staff/pos/orders', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    reconciliation: (branchId?: string) =>
+      request<{ reconciliation: PaymentReconciliationSummaryDto }>(
+        branchId
+          ? `/api/staff/payments/reconciliation?branchId=${encodeURIComponent(branchId)}`
+          : '/api/staff/payments/reconciliation'
+      )
+  },
+
+  staffRegisters: {
+    listSessions: (branchId?: string) =>
+      request<{ sessions: PosRegisterSessionDto[] }>(
+        branchId
+          ? `/api/staff/registers/sessions?branchId=${encodeURIComponent(branchId)}`
+          : '/api/staff/registers/sessions'
+      ),
+    openSession: (payload: {
+      branchId: string;
+      registerCode?: string;
+      openingFloatCents: number;
+      note?: string;
+    }) =>
+      request<{ session: PosRegisterSessionDto }>('/api/staff/registers/sessions', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    addMovement: (
+      sessionId: string,
+      payload: {
+        movementType: 'paid_in' | 'paid_out' | 'drop_to_safe';
+        amountCents: number;
+        reason: string;
+      }
+    ) =>
+      request<{ session: PosRegisterSessionDto }>(
+        `/api/staff/registers/sessions/${sessionId}/movements`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    closeSession: (
+      sessionId: string,
+      payload: { countedCashCents: number; closeNote?: string }
+    ) =>
+      request<{ session: PosRegisterSessionDto }>(
+        `/api/staff/registers/sessions/${sessionId}/close`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    approveDiscrepancy: (sessionId: string, payload: { approvalNote: string }) =>
+      request<{ session: PosRegisterSessionDto }>(
+        `/api/staff/registers/sessions/${sessionId}/approve-discrepancy`,
         { method: 'POST', body: JSON.stringify(payload) }
       )
   },

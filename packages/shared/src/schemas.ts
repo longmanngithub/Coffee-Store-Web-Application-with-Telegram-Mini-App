@@ -2,14 +2,20 @@ import { z } from 'zod';
 import {
   ADMIN_CUSTOMER_PLATFORM_FILTERS,
   ALLERGEN_TAGS,
+  BRANCH_DISRUPTION_MODES,
   BRANCH_SCOPE_MODES,
   DIETARY_TAGS,
   DOMAIN1_PERMISSIONS,
+  KDS_STATION_CODES,
+  KDS_TICKET_STATUSES,
   MANUAL_PAYMENT_METHODS,
   MARKETING_CONSENT_STATUSES,
   MERCHANT_STATUSES,
   OPTION_SELECTION_TYPES,
+  ORDER_PRIORITY_LEVELS,
+  ORDER_REFUND_METHODS,
   ORDER_STATUSES,
+  PACKAGING_ITEM_STATUSES,
   RECIPE_UNITS,
   SAAS_SUBSCRIPTION_STATUSES,
   STAFF_ROLES,
@@ -146,7 +152,9 @@ export const updateOrderStatusSchema = z.object({
     ORDER_STATUSES[4], // completed
     ORDER_STATUSES[5] // canceled
   ]),
-  cancelReason: z.string().trim().min(1).max(300).optional()
+  cancelReason: z.string().trim().min(1).max(300).optional(),
+  expectedVersion: z.number().int().positive().optional(),
+  pickupCode: z.string().trim().min(4).max(128).optional()
 });
 
 export const updateStoreSettingsSchema = z
@@ -906,4 +914,188 @@ export const reorderSchema = z.object({
   branchId: z.string().uuid().optional(),
   confirmChanges: z.boolean().optional().default(false),
   previewOnly: z.boolean().optional().default(false)
+});
+
+// ---------------------------------------------------------------------------
+// Domain 3 — Orders, Payments & Store Operations Schemas
+// ---------------------------------------------------------------------------
+
+export const verifyPickupCodeSchema = z.object({
+  code: z.string().trim().min(4).max(256),
+  branchId: z.string().uuid().optional(),
+  note: z.string().trim().max(240).optional()
+});
+
+export const extendPickupDeadlineSchema = z.object({
+  additionalMinutes: z.number().int().min(5).max(120).default(20),
+  reason: z.string().trim().min(3).max(240),
+  reissueCode: z.boolean().optional().default(true)
+});
+
+export const markOrderNoShowSchema = z.object({
+  note: z.string().trim().min(3).max(300).optional().default('Customer did not collect order before deadline')
+});
+
+export const updateOrderPrioritySchema = z.object({
+  priorityLevel: z.enum(ORDER_PRIORITY_LEVELS),
+  note: z.string().trim().max(200).optional()
+});
+
+export const bumpKdsTicketSchema = z.object({
+  targetStatus: z.enum(KDS_TICKET_STATUSES).optional(),
+  expectedVersion: z.number().int().positive().optional(),
+  mutationKey: z.string().trim().min(4).max(120).optional()
+});
+
+export const updateOrderPackagingSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        packagingCode: z.string().trim().min(1).max(60),
+        status: z.enum(PACKAGING_ITEM_STATUSES),
+        packedQty: z.number().int().min(0).max(100),
+        substitutePackagingCode: z.string().trim().max(60).nullable().optional(),
+        substitutePackagingName: z.string().trim().max(120).nullable().optional(),
+        note: z.string().trim().max(240).nullable().optional()
+      })
+    )
+    .min(1)
+    .max(30)
+});
+
+export const updateBranchCapacitySchema = z.object({
+  maxConcurrentOrders: z.number().int().min(1).max(200).optional(),
+  maxActiveCupsPerWindow: z.number().int().min(1).max(1000).optional(),
+  windowMinutes: z.number().int().min(5).max(120).optional(),
+  baseLeadTimeMinutes: z.number().int().min(1).max(120).optional(),
+  throttleThresholdPct: z.number().int().min(10).max(100).optional(),
+  throttleExtraMinutes: z.number().int().min(0).max(60).optional(),
+  isPaused: z.boolean().optional(),
+  pauseReason: z.string().trim().max(240).nullable().optional(),
+  pausedUntilAt: z.string().datetime().nullable().optional(),
+  disruptionMode: z.enum(BRANCH_DISRUPTION_MODES).optional()
+});
+
+export const createPosOrderSchema = z.object({
+  branchId: z.string().uuid(),
+  pickupName: z.string().trim().min(1).max(80).default('Walk-in Guest'),
+  contactPhone: phoneSchema.optional(),
+  checkoutCurrency: z.enum(SUPPORTED_CURRENCIES).optional().default('USD'),
+  paymentMethod: z.enum(['cash', 'external_khqr', 'cutluy_khqr', 'unpaid_hold', 'sandbox_test']).default('cash'),
+  externalReference: z.string().trim().max(120).optional(),
+  registerSessionId: z.string().uuid().optional(),
+  tipCents: z.number().int().min(0).max(50000).optional().default(0),
+  adjustmentCode: z.string().trim().min(1).max(40).optional(),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().uuid(),
+        quantity: z.number().int().min(1).max(20),
+        optionValueIds: z.array(z.string().uuid()).max(30).default([]),
+        optionQuantities: z.record(z.string().uuid(), z.number().int().min(1).max(10)).optional(),
+        specialInstructions: z.string().trim().max(200).nullable().optional()
+      })
+    )
+    .max(30)
+    .default([]),
+  bundles: z
+    .array(
+      z.object({
+        bundleId: z.string().uuid(),
+        quantity: z.number().int().min(1).max(10).default(1),
+        selections: z
+          .array(
+            z.object({
+              slotId: z.string().uuid(),
+              productId: z.string().uuid(),
+              optionValueIds: z.array(z.string().uuid()).max(30).default([]),
+              optionQuantities: z.record(z.string().uuid(), z.number().int().min(1).max(10)).optional(),
+              specialInstructions: z.string().trim().max(200).nullable().optional()
+            })
+          )
+          .min(1)
+          .max(20)
+      })
+    )
+    .max(10)
+    .default([])
+});
+
+export const openRegisterSessionSchema = z.object({
+  branchId: z.string().uuid(),
+  registerCode: z.string().trim().min(1).max(32).default('REG-1'),
+  openingFloatCents: z.number().int().min(0).max(10_000_000),
+  note: z.string().trim().max(240).optional()
+});
+
+export const addRegisterMovementSchema = z.object({
+  movementType: z.enum(['paid_in', 'paid_out', 'drop_to_safe']),
+  amountCents: z.number().int().min(1).max(10_000_000),
+  reason: z.string().trim().min(3).max(240)
+});
+
+export const closeRegisterSessionSchema = z.object({
+  countedCashCents: z.number().int().min(0).max(100_000_000),
+  closeNote: z.string().trim().max(300).optional()
+});
+
+export const approveRegisterDiscrepancySchema = z.object({
+  approvalNote: z.string().trim().min(3).max(300)
+});
+
+export const generateOrderInvoiceSchema = z.object({
+  documentType: z.enum(['receipt', 'tax_invoice']).optional().default('tax_invoice'),
+  customerTaxName: z.string().trim().max(120).nullable().optional(),
+  customerTaxId: z.string().trim().max(60).nullable().optional()
+});
+
+export const modifyOrderExceptionSchema = z.object({
+  pickupName: z.string().trim().min(1).max(80).optional(),
+  contactPhone: phoneSchema.optional(),
+  itemUpdates: z
+    .array(
+      z.object({
+        orderItemId: z.string().uuid(),
+        specialInstructions: z.string().trim().max(200).nullable().optional()
+      })
+    )
+    .max(30)
+    .optional(),
+  reason: z.string().trim().min(3).max(240)
+});
+
+export const stageCancelOrderSchema = z.object({
+  reason: z.string().trim().min(3).max(300),
+  requestApprovalOnly: z.boolean().optional().default(false)
+});
+
+export const createOrderRefundSchema = z.object({
+  amountCents: z.number().int().min(1).max(100_000_000),
+  refundMethod: z.enum(ORDER_REFUND_METHODS),
+  externalReference: z.string().trim().max(120).optional(),
+  idempotencyKey: z.string().trim().min(1).max(120).optional(),
+  reason: z.string().trim().min(3).max(300),
+  verifyImmediately: z.boolean().optional().default(false)
+});
+
+export const verifyOrderRefundSchema = z.object({
+  externalReference: z.string().trim().max(120).optional(),
+  note: z.string().trim().max(300).optional()
+});
+
+export const triggerBranchDisruptionSchema = z.object({
+  disruptionMode: z.enum(BRANCH_DISRUPTION_MODES),
+  pauseOrdering: z.boolean().default(true),
+  reason: z.string().trim().min(3).max(300),
+  notifyActiveCustomers: z.boolean().optional().default(true)
+});
+
+export const resolveOrderExceptionSchema = z.object({
+  resolutionNote: z.string().trim().min(3).max(300)
+});
+
+export const kdsQuerySchema = z.object({
+  branchId: z.string().uuid().optional(),
+  station: z.enum(KDS_STATION_CODES).optional(),
+  includeCompleted: z.coerce.boolean().optional().default(false)
 });

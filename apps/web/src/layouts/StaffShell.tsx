@@ -1,5 +1,7 @@
 import {
+  Calculator,
   ClipboardList,
+  Flame,
   LayoutDashboard,
   LogOut,
   Settings,
@@ -101,6 +103,8 @@ export function StaffShell() {
   const navItems = [
     { to: toStaff('/dashboard'), label: 'Dashboard', icon: LayoutDashboard },
     { to: toStaff('/orders'), label: 'Live Orders', icon: ClipboardList },
+    { to: toStaff('/kds'), label: 'Barista KDS', icon: Flame },
+    { to: toStaff('/pos'), label: 'Counter POS', icon: Calculator },
     { to: toStaff('/availability'), label: 'Availability', icon: SlidersHorizontal },
     ...(canViewMenu ? [{ to: toStaff('/menu'), label: 'Menu & Pricing', icon: UtensilsCrossed }] : []),
     ...(canViewUsers ? [{ to: toStaff('/users'), label: 'Users', icon: Users }] : []),

@@ -1,7 +1,27 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, CheckCircle2, ChevronDown, LayoutGrid, List, Phone, RefreshCw, Send, ShieldAlert } from 'lucide-react';
+import {
+  Bell,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  FileText,
+  KeyRound,
+  LayoutGrid,
+  List,
+  Phone,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  ShieldAlert
+} from 'lucide-react';
 import { useState } from 'react';
-import { formatMoney, formatUsdCents, type OrderDto, type OrderStatus } from '@coffee/shared';
+import {
+  evaluateOrderCancellationPolicy,
+  formatMoney,
+  formatUsdCents,
+  type OrderDto,
+  type OrderStatus
+} from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { CupTicket } from '../../design-system/CupTicket.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
@@ -47,7 +67,7 @@ const COLUMNS: Array<{
     title: 'Ready for Pickup',
     nextStatus: 'completed',
     actionLabel: 'Complete Pickup',
-    canCancel: false
+    canCancel: true
   }
 ];
 
@@ -174,7 +194,7 @@ export function StaffOrdersPage() {
   const qc = useQueryClient();
   const { showToast } = useToast();
 
-  const [viewMode, setViewMode] = useState<'active' | 'pending' | 'history'>('active');
+  const [viewMode, setViewMode] = useState<'active' | 'pending' | 'exceptions' | 'history'>('active');
   const [historyLayout, setHistoryLayout] = useState<'list' | 'cards'>('list');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [mobileColumn, setMobileColumn] = useState<ActiveColumn>('paid');
@@ -182,13 +202,22 @@ export function StaffOrdersPage() {
   const [cancelReason, setCancelReason] = useState('');
   const [alertTarget, setAlertTarget] = useState<OrderDto | null>(null);
   const [alertMessage, setAlertMessage] = useState('');
+  const [verifyPickupTarget, setVerifyPickupTarget] = useState<OrderDto | null>(null);
+  const [pickupCodeInput, setPickupCodeInput] = useState('');
+  const [refundTarget, setRefundTarget] = useState<OrderDto | null>(null);
+  const [refundAmountUsd, setRefundAmountUsd] = useState('');
+  const [refundMethod, setRefundMethod] = useState<'cash' | 'external_khqr' | 'cutluy_khqr'>('cash');
+  const [refundReason, setRefundReason] = useState('');
+  const [refundRef, setRefundRef] = useState('');
 
   const statusFilter =
     viewMode === 'active'
       ? undefined
       : viewMode === 'pending'
         ? 'pending_payment'
-        : 'completed,canceled';
+        : viewMode === 'exceptions'
+          ? 'exceptions'
+          : 'completed,canceled';
 
   const ordersQuery = useQuery({
     queryKey: ['staff-orders', viewMode],
@@ -256,6 +285,115 @@ export function StaffOrdersPage() {
         err instanceof ApiClientError ? err.message : 'Unable to update order status.',
         'error'
       );
+    }
+  });
+
+  const acceptMutation = useMutation({
+    mutationFn: (orderId: string) => api.staffOrders.accept(orderId),
+    onSuccess: (res) => {
+      showToast(`Order ${res.order.orderNumber} accepted for preparation`);
+      void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+      void qc.invalidateQueries({ queryKey: ['staff-kds'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to accept order.', 'error');
+    }
+  });
+
+  const verifyPickupMutation = useMutation({
+    mutationFn: ({ orderId, code }: { orderId: string; code: string }) =>
+      api.staffOrders.verifyPickup(orderId, { code }),
+    onSuccess: (res) => {
+      showToast(`Order ${res.order.orderNumber} pickup verified and completed`);
+      setVerifyPickupTarget(null);
+      setPickupCodeInput('');
+      void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+      void qc.invalidateQueries({ queryKey: ['staff-kds'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Pickup code verification failed.', 'error');
+    }
+  });
+
+  const extendPickupMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      api.staffOrders.extendPickup(orderId, {
+        additionalMinutes: 20,
+        reason: 'Staff extended pickup window (+20 min)',
+        reissueCode: true
+      }),
+    onSuccess: (res) => {
+      showToast(`Pickup window extended for ${res.order.orderNumber}`);
+      void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to extend deadline.', 'error');
+    }
+  });
+
+  const noShowMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      api.staffOrders.markNoShow(orderId, { note: 'Uncollected past pickup deadline' }),
+    onSuccess: (res) => {
+      showToast(`Order ${res.order.orderNumber} flagged as no-show`);
+      void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to mark no-show.', 'error');
+    }
+  });
+
+  const refundMutation = useMutation({
+    mutationFn: (payload: {
+      orderId: string;
+      amountCents: number;
+      refundMethod: 'cash' | 'external_khqr' | 'cutluy_khqr';
+      externalReference?: string;
+      reason: string;
+    }) =>
+      api.staffOrders.createRefund(payload.orderId, {
+        amountCents: payload.amountCents,
+        refundMethod: payload.refundMethod,
+        externalReference: payload.externalReference,
+        reason: payload.reason,
+        verifyImmediately: true
+      }),
+    onSuccess: (res) => {
+      showToast(`Refund ${res.refund.refundNumber} verified and recorded`);
+      setRefundTarget(null);
+      setRefundReason('');
+      setRefundRef('');
+      void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+      void qc.invalidateQueries({ queryKey: ['staff-reconciliation'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to record refund.', 'error');
+    }
+  });
+
+  const resolveExceptionMutation = useMutation({
+    mutationFn: ({ orderId, exceptionId }: { orderId: string; exceptionId: string }) =>
+      api.staffOrders.resolveException(orderId, exceptionId, {
+        resolutionNote: 'Resolved on staff operations board'
+      }),
+    onSuccess: () => {
+      showToast('Exception marked resolved');
+      void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to resolve exception.', 'error');
+    }
+  });
+
+  const invoiceMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      api.staffOrders.generateInvoice(orderId, { documentType: 'tax_invoice' }),
+    onSuccess: (res) => {
+      showToast(`Invoice ${res.invoice.invoiceNumber} issued`);
+      void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to issue invoice.', 'error');
     }
   });
 
@@ -333,6 +471,18 @@ export function StaffOrdersPage() {
               }}
             >
               Cash / Unpaid
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'exceptions'}
+              onClick={() => setViewMode('exceptions')}
+              className="min-h-[36px] rounded-full px-3.5 text-[0.875rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
+              style={{
+                backgroundColor: viewMode === 'exceptions' ? 'var(--bg-surface)' : 'transparent'
+              }}
+            >
+              Exceptions
             </button>
             <button
               type="button"
@@ -488,7 +638,25 @@ export function StaffOrdersPage() {
                           <CustomerContactChips order={order} />
 
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <PaymentClassificationBadge order={order} />
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <PaymentClassificationBadge order={order} />
+                              {order.handoffStatus === 'customer_acknowledged' ? (
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                                  style={{ backgroundColor: 'var(--accent-tint)', color: 'var(--accent-primary)' }}
+                                >
+                                  Customer at Counter
+                                </span>
+                              ) : null}
+                              {order.handoffStatus === 'no_show' ? (
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                                  style={{ backgroundColor: 'var(--signal-danger-bg)', color: 'var(--signal-danger)' }}
+                                >
+                                  No-Show
+                                </span>
+                              ) : null}
+                            </div>
                             {order.checkoutCurrency === 'KHR' && order.checkoutTotalMinor ? (
                               <span className="tabular-nums text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                                 {formatMoney(order.checkoutTotalMinor, 'KHR')}
@@ -505,12 +673,26 @@ export function StaffOrdersPage() {
                               name: item.productName,
                               quantity: item.quantity,
                               unitTotalCents: item.unitTotalCents,
+                              bundleNameSnapshot: item.bundleNameSnapshot ?? null,
+                              bundleSlotNameSnapshot: item.bundleSlotNameSnapshot ?? null,
                               modifiers: item.options.map((o) => o.optionLabel),
                               specialInstructions: item.specialInstructions
                             }))}
                           />
 
                           <div className="flex flex-col gap-2">
+                            {order.acceptanceStatus === 'pending_acceptance' ? (
+                              <Button
+                                size="sm"
+                                className="w-full"
+                                loading={acceptMutation.isPending && acceptMutation.variables === order.id}
+                                onClick={() => acceptMutation.mutate(order.id)}
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Accept Order</span>
+                              </Button>
+                            ) : null}
+
                             {order.paymentClassification !== 'simulated_sandbox' &&
                             order.latestPayment?.provider !== 'stripe' &&
                             order.verificationStatus !== 'staff_verified' ? (
@@ -529,21 +711,55 @@ export function StaffOrdersPage() {
                               </Button>
                             ) : null}
 
-                            <Button
-                              className="w-full"
-                              loading={
-                                transitionMutation.isPending &&
-                                transitionMutation.variables?.orderId === order.id
-                              }
-                              onClick={() =>
-                                transitionMutation.mutate({
-                                  orderId: order.id,
-                                  status: col.nextStatus
-                                })
-                              }
-                            >
-                              {col.actionLabel}
-                            </Button>
+                            {col.status === 'ready_for_pickup' ? (
+                              <>
+                                <Button
+                                  className="w-full"
+                                  onClick={() => {
+                                    setVerifyPickupTarget(order);
+                                    setPickupCodeInput('');
+                                  }}
+                                >
+                                  <KeyRound className="h-4 w-4" aria-hidden="true" />
+                                  <span>Verify Pickup Code…</span>
+                                </Button>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    loading={extendPickupMutation.isPending && extendPickupMutation.variables === order.id}
+                                    onClick={() => extendPickupMutation.mutate(order.id)}
+                                  >
+                                    <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Extend +20m</span>
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    loading={noShowMutation.isPending && noShowMutation.variables === order.id}
+                                    onClick={() => noShowMutation.mutate(order.id)}
+                                  >
+                                    <span>Mark No-Show</span>
+                                  </Button>
+                                </div>
+                              </>
+                            ) : (
+                              <Button
+                                className="w-full"
+                                loading={
+                                  transitionMutation.isPending &&
+                                  transitionMutation.variables?.orderId === order.id
+                                }
+                                onClick={() =>
+                                  transitionMutation.mutate({
+                                    orderId: order.id,
+                                    status: col.nextStatus
+                                  })
+                                }
+                              >
+                                {col.actionLabel}
+                              </Button>
+                            )}
 
                             <Button
                               variant="secondary"
@@ -581,6 +797,81 @@ export function StaffOrdersPage() {
             })}
           </div>
         </>
+      ) : viewMode === 'exceptions' ? (
+        orders.length === 0 ? (
+          <EmptyState
+            title="No unresolved exceptions"
+            message="Modified orders, branch disruptions, no-shows, and pending refunds appear here until resolved."
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {orders.map((order) => (
+              <div key={order.id} className="surface-card space-y-3 rounded-2xl border p-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-mono-ticket text-[1rem] font-bold">{order.orderNumber}</div>
+                    <div className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                      {order.pickupName} · {order.pickupLocationName ?? 'Main Branch'} · Exception:{' '}
+                      <strong>{order.exceptionStatus?.replace(/_/g, ' ')}</strong>
+                    </div>
+                  </div>
+                  <OrderStatusBadge status={order.status} />
+                </div>
+
+                {(order.exceptions ?? []).map((ex) => (
+                  <div
+                    key={ex.id}
+                    className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[0.8125rem]"
+                    style={{ backgroundColor: 'var(--bg-subtle)' }}
+                  >
+                    <div>
+                      <span className="font-semibold uppercase">{ex.exceptionType.replace('_', ' ')}:</span>{' '}
+                      {ex.reason} ({ex.status})
+                    </div>
+                    {ex.status === 'open' ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          resolveExceptionMutation.mutate({ orderId: order.id, exceptionId: ex.id })
+                        }
+                      >
+                        Resolve
+                      </Button>
+                    ) : null}
+                  </div>
+                ))}
+
+                <div className="flex flex-wrap gap-2">
+                  {order.paymentClassification === 'real_external' &&
+                  order.verificationStatus === 'staff_verified' ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setRefundTarget(order);
+                        setRefundAmountUsd(
+                          (((order.remainingVerifiedAmountCents ?? order.totalCents) / 100)).toFixed(2)
+                        );
+                      }}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Verify Refund…</span>
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => invoiceMutation.mutate(order.id)}
+                  >
+                    <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Issue Tax Invoice</span>
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )
       ) : viewMode === 'pending' ? (
         orders.length === 0 ? (
           <EmptyState
@@ -615,6 +906,16 @@ export function StaffOrdersPage() {
                 <PaymentClassificationBadge order={order} />
                 {order.paymentClassification !== 'simulated_sandbox' ? (
                   <div className="flex flex-wrap gap-2">
+                    {order.acceptanceStatus === 'pending_acceptance' ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => acceptMutation.mutate(order.id)}
+                        loading={acceptMutation.isPending && acceptMutation.variables === order.id}
+                      >
+                        Accept for Prep
+                      </Button>
+                    ) : null}
                     <Button
                       size="sm"
                       onClick={() =>
@@ -971,8 +1272,25 @@ export function StaffOrdersPage() {
           }}
           className="space-y-4"
         >
-          <div className="space-y-1.5">
-            <label htmlFor="cancel-reason-input" className="block text-[0.875rem] font-semibold">
+            {cancelTarget &&
+            evaluateOrderCancellationPolicy({
+              status: cancelTarget.status,
+              preparationStatus: cancelTarget.preparationStatus
+            }).requiresManagerApproval ? (
+              <div
+                className="rounded-xl border p-3 text-[0.8125rem] font-medium"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              >
+                Manager approval required once preparation has started. Staff without approval cannot bypass this policy.
+              </div>
+            ) : null}
+
+            <div className="space-y-1.5">
+              <label htmlFor="cancel-reason-input" className="block text-[0.875rem] font-semibold">
               Reason for Cancellation
             </label>
             <input
@@ -1137,6 +1455,172 @@ export function StaffOrdersPage() {
                 loadingLabel="Sending Alert…"
               >
                 Send Alert
+              </Button>
+            </div>
+          </form>
+        ) : null}
+      </ModalDialog>
+
+      {/* Verify Pickup Code Modal */}
+      <ModalDialog
+        open={Boolean(verifyPickupTarget)}
+        onOpenChange={(open) => {
+          if (!open) setVerifyPickupTarget(null);
+        }}
+        title={
+          verifyPickupTarget
+            ? `Verify Pickup — ${verifyPickupTarget.orderNumber}`
+            : 'Verify Pickup'
+        }
+        description="Enter the customer's 6-digit Pickup PIN or scan their Pickup QR token to complete handoff."
+      >
+        {verifyPickupTarget ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!pickupCodeInput.trim()) return;
+              verifyPickupMutation.mutate({
+                orderId: verifyPickupTarget.id,
+                code: pickupCodeInput.trim()
+              });
+            }}
+            className="space-y-4"
+          >
+            {verifyPickupTarget.paymentClassification === 'real_external' &&
+            verifyPickupTarget.verificationStatus !== 'staff_verified' ? (
+              <div
+                className="rounded-xl border p-3 text-[0.8125rem] font-medium"
+                style={{
+                  backgroundColor: 'var(--signal-danger-bg)',
+                  borderColor: 'var(--signal-danger)',
+                  color: 'var(--signal-danger)'
+                }}
+              >
+                Real payment is not yet staff-verified. Verify cash or KHQR settlement before completing handoff.
+              </div>
+            ) : null}
+
+            <div className="space-y-1.5">
+              <label htmlFor="verify-pickup-code-input" className="block text-[0.875rem] font-semibold">
+                Pickup PIN or QR Code
+              </label>
+              <input
+                id="verify-pickup-code-input"
+                type="text"
+                required
+                value={pickupCodeInput}
+                onChange={(e) => setPickupCodeInput(e.target.value)}
+                placeholder="e.g. 482910 or KC-PICKUP:..."
+                className="min-h-[44px] w-full rounded-xl border px-3.5 font-mono-ticket text-[1rem]"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              />
+            </div>
+
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <Button type="button" variant="secondary" onClick={() => setVerifyPickupTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={!pickupCodeInput.trim()}
+                loading={verifyPickupMutation.isPending}
+              >
+                Confirm Handoff
+              </Button>
+            </div>
+          </form>
+        ) : null}
+      </ModalDialog>
+
+      {/* Verify Refund Modal */}
+      <ModalDialog
+        open={Boolean(refundTarget)}
+        onOpenChange={(open) => {
+          if (!open) setRefundTarget(null);
+        }}
+        title={refundTarget ? `Record Verified Refund — ${refundTarget.orderNumber}` : 'Record Refund'}
+        description="Log and verify a real refund or external reversal against this order."
+      >
+        {refundTarget ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const cents = Math.round(Number(refundAmountUsd || '0') * 100);
+              if (!refundReason.trim() || cents <= 0) return;
+              refundMutation.mutate({
+                orderId: refundTarget.id,
+                amountCents: cents,
+                refundMethod,
+                externalReference: refundRef.trim() || undefined,
+                reason: refundReason.trim()
+              });
+            }}
+            className="space-y-4"
+          >
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="block text-[0.8125rem] font-semibold" htmlFor="refund-method-select">
+                  Refund Method
+                </label>
+                <select
+                  id="refund-method-select"
+                  value={refundMethod}
+                  onChange={(e) =>
+                    setRefundMethod(e.target.value as 'cash' | 'external_khqr' | 'cutluy_khqr')
+                  }
+                  className="mt-1 min-h-[42px] w-full rounded-xl border px-3 text-[0.875rem]"
+                  style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <option value="cash">Cash Drawer Refund</option>
+                  <option value="external_khqr">External KHQR Transfer</option>
+                  <option value="cutluy_khqr">CutLuy KHQR Reversal</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[0.8125rem] font-semibold" htmlFor="refund-amount-input">
+                  Amount (USD)
+                </label>
+                <input
+                  id="refund-amount-input"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  value={refundAmountUsd}
+                  onChange={(e) => setRefundAmountUsd(e.target.value)}
+                  className="mt-1 min-h-[42px] w-full rounded-xl border px-3 text-[0.875rem]"
+                  style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
+                />
+              </div>
+            </div>
+            <input
+              type="text"
+              placeholder="External bank/KHQR reference (optional)"
+              value={refundRef}
+              onChange={(e) => setRefundRef(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border px-3 text-[0.875rem]"
+              style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
+            />
+            <input
+              type="text"
+              required
+              minLength={3}
+              placeholder="Refund reason (e.g. customer canceled during prep)"
+              value={refundReason}
+              onChange={(e) => setRefundReason(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border px-3 text-[0.875rem]"
+              style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
+            />
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setRefundTarget(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={refundReason.trim().length < 3} loading={refundMutation.isPending}>
+                Verify & Complete Refund
               </Button>
             </div>
           </form>

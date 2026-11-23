@@ -7,8 +7,10 @@ import type {
 import type { AppDb } from '../../db/client.js';
 import { KAMPOT_MERCHANT_ID } from '../../db/merchantsSchema.js';
 import { paymentVerifications } from '../../db/domain1Schema.js';
+import { posCashMovements, posRegisterSessions } from '../../db/domain3Schema.js';
 import { orderStatusEvents, orders, payments } from '../../db/schema.js';
 import { recordAuditLog } from '../audit/logger.js';
+import { ensureOrderReceiptSnapshot } from '../orders/operations.js';
 
 export class PaymentVerificationError extends Error {
   readonly statusCode: number;
@@ -206,6 +208,13 @@ export async function verifyOrderPayment(
       });
     }
 
+    await ensureOrderReceiptSnapshot(tx, {
+      merchantId: input.merchantId,
+      orderId: order.id,
+      documentType: 'receipt',
+      issuedByUserId: input.actorUserId
+    });
+
     await recordAuditLog(tx as unknown as AppDb, {
       merchantId: input.merchantId,
       branchId: order.pickupLocationId,
@@ -367,6 +376,47 @@ export async function recordManualOrderPayment(
         note: input.note ?? `Manual ${input.method} payment received and verified.`
       });
     }
+
+    if (input.method === 'cash' && order.pickupLocationId && verification) {
+      const [openReg] = await tx
+        .select()
+        .from(posRegisterSessions)
+        .where(
+          and(
+            eq(posRegisterSessions.merchantId, input.merchantId),
+            eq(posRegisterSessions.branchId, order.pickupLocationId),
+            eq(posRegisterSessions.status, 'open')
+          )
+        )
+        .orderBy(desc(posRegisterSessions.openedAt))
+        .for('update')
+        .limit(1);
+
+      if (openReg) {
+        await tx
+          .insert(posCashMovements)
+          .values({
+            merchantId: input.merchantId,
+            sessionId: openReg.id,
+            branchId: order.pickupLocationId,
+            orderId: order.id,
+            paymentVerificationId: verification.id,
+            movementType: 'cash_sale',
+            amountCents: amount,
+            currency: order.currency,
+            reason: `Cash sale for ${order.orderNumber}`,
+            actorUserId: input.actorUserId
+          })
+          .onConflictDoNothing();
+      }
+    }
+
+    await ensureOrderReceiptSnapshot(tx, {
+      merchantId: input.merchantId,
+      orderId: order.id,
+      documentType: 'receipt',
+      issuedByUserId: input.actorUserId
+    });
 
     await recordAuditLog(tx as unknown as AppDb, {
       merchantId: input.merchantId,
