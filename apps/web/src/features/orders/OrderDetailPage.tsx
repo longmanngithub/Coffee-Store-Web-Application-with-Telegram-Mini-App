@@ -38,6 +38,7 @@ import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
 import { OrderPickupMap } from './OrderPickupMap.js';
 import { OrderStatusRing } from './OrderStatusArtwork.js';
+import { ReorderActionButton } from './ReorderAction.js';
 import { SlideToConfirmPickup } from './SlideToConfirmPickup.js';
 
 function formatShortTime(iso: string): string {
@@ -875,7 +876,8 @@ export function OrderDetailPage() {
       </section>
 
       {/* Order Again CTA */}
-      <div className="pt-1">
+      <div className="space-y-2.5 pt-1">
+        <ReorderActionButton order={order} />
         <Link
           to={buildMerchantPath('/', getActiveMerchantSlug())}
           className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full border px-5 py-2.5 text-[0.9375rem] font-semibold transition-colors hover:opacity-90"

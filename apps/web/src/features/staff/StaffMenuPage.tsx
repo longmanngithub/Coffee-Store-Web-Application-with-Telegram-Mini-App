@@ -1,12 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pencil, Plus, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { ChevronDown, Pencil, Plus, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
+  ALLERGEN_TAGS,
+  ALLERGEN_TAG_LABELS,
+  DIETARY_TAGS,
+  DIETARY_TAG_LABELS,
+  RECIPE_UNITS,
   formatUsdCents,
   hasPermission,
   TEMPERATURE_MODES,
+  type AllergenTag,
   type CategoryDto,
+  type DietaryTag,
   type OptionGroupDto,
+  type RecipeUnit,
   type TemperatureMode
 } from '@coffee/shared';
 import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
@@ -19,8 +27,10 @@ import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api, ApiClientError, type StaffMenuResponse } from '../../lib/apiClient.js';
+import { useI18n } from '../../lib/i18n.js';
 import { ImageUploadField } from './ImageUploadField.js';
 import { StaffCatalogTools } from './StaffCatalogTools.js';
+import { StaffCommerceTools } from './StaffCommerceTools.js';
 import {
   getRealWorldDefaultValueId,
   isGroupLockedByTemp,
@@ -31,6 +41,13 @@ import {
 import { useStaffAuth } from './StaffAuthContext.js';
 
 type StaffMenuProduct = StaffMenuResponse['products'][number];
+
+interface RecipeItemDraft {
+  ingredientName: string;
+  ingredientCode: string;
+  quantityPerUnit: string;
+  unit: RecipeUnit;
+}
 
 interface RecipePreset {
   id: string;
@@ -223,6 +240,7 @@ function syncDraftsForTempMode(
 
 export function StaffMenuPage() {
   const { staff } = useStaffAuth();
+  const { locale } = useI18n();
   const qc = useQueryClient();
   const { showToast } = useToast();
 
@@ -255,9 +273,48 @@ export function StaffMenuPage() {
   const [imagePath, setImagePath] = useState('');
   const [groupConfigs, setGroupConfigs] = useState<Record<string, GroupBindingDraft>>({});
   const [activePresetId, setActivePresetId] = useState<string | null>('classic-milk');
+  const [hiddenBranchIds, setHiddenBranchIds] = useState<Set<string>>(() => new Set());
+  const [branchVisibilityOpen, setBranchVisibilityOpen] = useState(false);
+  const [branchFilter, setBranchFilter] = useState('');
+  const [allergens, setAllergens] = useState<AllergenTag[]>([]);
+  const [dietaryTags, setDietaryTags] = useState<DietaryTag[]>([]);
+  const [allergenClaimStatus, setAllergenClaimStatus] = useState<'unreviewed' | 'merchant_verified'>(
+    'unreviewed'
+  );
+  const [availableFromTime, setAvailableFromTime] = useState('');
+  const [availableUntilTime, setAvailableUntilTime] = useState('');
+  const [recipeItems, setRecipeItems] = useState<RecipeItemDraft[]>([]);
+  const [allergensWindowOpen, setAllergensWindowOpen] = useState(false);
+  const [recipeSectionOpen, setRecipeSectionOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   const data = staffMenuQuery.data;
+
+  const activeLocations = useMemo(
+    () => [...(data?.locations ?? [])].sort((a, b) => a.name.localeCompare(b.name)),
+    [data?.locations]
+  );
+
+  const hiddenBranchIdsByProductId = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (const ov of data?.branchOverrides ?? []) {
+      if (ov.isAvailable === false) {
+        let set = map.get(ov.productId);
+        if (!set) {
+          set = new Set<string>();
+          map.set(ov.productId, set);
+        }
+        set.add(ov.branchId);
+      }
+    }
+    return map;
+  }, [data?.branchOverrides]);
+
+  const canManageBranchOverrides =
+    staff?.role === 'admin' ||
+    hasPermission(staff?.permissions, 'merchant.branches.overrides', staff?.roleKey) ||
+    hasPermission(staff?.permissions, 'catalog.write', staff?.roleKey) ||
+    hasPermission(staff?.permissions, 'catalog.availability.toggle', staff?.roleKey);
 
   const filteredProducts = useMemo(() => {
     const list = data?.products ?? [];
@@ -422,21 +479,46 @@ export function StaffMenuPage() {
             };
           }) ?? [];
 
-      if (editing) {
-        return api.staffMenu.updateProduct(editing.id, {
-          categoryId,
-          slug: slug.trim(),
-          name: name.trim(),
-          description: description.trim(),
-          imagePath: sanitizedImagePath,
-          basePriceCents,
-          temperatureMode,
-          isAvailable,
-          optionGroupBindings
-        });
+      const trimmedFrom = availableFromTime.trim();
+      const trimmedUntil = availableUntilTime.trim();
+      if (Boolean(trimmedFrom) !== Boolean(trimmedUntil)) {
+        throw new Error(
+          'Provide both Available From and Available Until times (HH:MM), or leave both blank.'
+        );
       }
 
-      return api.staffMenu.createProduct({
+      const normalizedRecipeItems = recipeItems
+        .filter((r) => r.ingredientName.trim() && Number(r.quantityPerUnit) > 0)
+        .map((r, idx) => ({
+          ingredientCode:
+            r.ingredientCode.trim() ||
+            r.ingredientName
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '_')
+              .replace(/^_+|_+$/g, '') ||
+            `ingredient_${idx + 1}`,
+          ingredientName: r.ingredientName.trim(),
+          unit: r.unit,
+          quantityPerUnit: Number(r.quantityPerUnit),
+          sortOrder: idx + 1
+        }));
+
+      const shouldSendAllergens =
+        allergens.length > 0 || (editing?.allergens?.length ?? 0) > 0;
+      const shouldSendDietary =
+        dietaryTags.length > 0 || (editing?.dietaryTags?.length ?? 0) > 0;
+      const shouldSendWindow =
+        Boolean(trimmedFrom || trimmedUntil) ||
+        Boolean(editing?.availableFromTime || editing?.availableUntilTime);
+      const shouldSendRecipes =
+        normalizedRecipeItems.length > 0 || (editing?.recipeItems?.length ?? 0) > 0;
+
+      const shouldSendClaimStatus =
+        allergenClaimStatus === 'merchant_verified' ||
+        editing?.allergenClaimStatus === 'merchant_verified';
+
+      const payload = {
         categoryId,
         slug: slug.trim(),
         name: name.trim(),
@@ -445,14 +527,48 @@ export function StaffMenuPage() {
         basePriceCents,
         temperatureMode,
         isAvailable,
-        optionGroupBindings
-      });
+        optionGroupBindings,
+        ...(shouldSendAllergens ? { allergens } : {}),
+        ...(shouldSendDietary ? { dietaryTags } : {}),
+        ...(shouldSendClaimStatus ? { allergenClaimStatus } : {}),
+        ...(shouldSendWindow
+          ? {
+              availableFromTime: trimmedFrom || null,
+              availableUntilTime: trimmedUntil || null
+            }
+          : {}),
+        ...(shouldSendRecipes ? { recipeItems: normalizedRecipeItems } : {})
+      };
+
+      const saved = editing
+        ? await api.staffMenu.updateProduct(editing.id, payload)
+        : await api.staffMenu.createProduct(payload);
+
+      const initialHidden = editing
+        ? (hiddenBranchIdsByProductId.get(editing.id) ?? new Set<string>())
+        : new Set<string>();
+      const changedLocations = activeLocations.filter(
+        (loc) => hiddenBranchIds.has(loc.id) !== initialHidden.has(loc.id)
+      );
+      if (canManageBranchOverrides && changedLocations.length > 0) {
+        await Promise.all(
+          changedLocations.map((loc) =>
+            api.staffMenu.setBranchProductOverride(loc.id, saved.product.id, {
+              isAvailable: hiddenBranchIds.has(loc.id) ? false : null
+            })
+          )
+        );
+      }
+
+      return saved;
     },
     onSuccess: () => {
       showToast(editing ? 'Drink updated' : 'Drink created');
       setModalOpen(false);
       void qc.invalidateQueries({ queryKey: ['staff-menu'] });
       void qc.invalidateQueries({ queryKey: ['menu'] });
+      void qc.invalidateQueries({ queryKey: ['product'] });
+      void qc.invalidateQueries({ queryKey: ['cart'] });
     },
     onError: (err) => {
       setFormError(
@@ -504,6 +620,17 @@ export function StaffMenuPage() {
     setImagePath('');
     setGroupConfigs(buildPresetDrafts(data.optionGroups, defaultPreset));
     setActivePresetId(defaultPreset.id);
+    setHiddenBranchIds(new Set());
+    setBranchVisibilityOpen(false);
+    setBranchFilter('');
+    setAllergens([]);
+    setDietaryTags([]);
+    setAllergenClaimStatus('unreviewed');
+    setAvailableFromTime('');
+    setAvailableUntilTime('');
+    setRecipeItems([]);
+    setAllergensWindowOpen(false);
+    setRecipeSectionOpen(false);
     setActiveSheetTab('details');
     setSlugEditorOpen(false);
     setNewCategoryOpen(false);
@@ -524,6 +651,24 @@ export function StaffMenuPage() {
     setImagePath(product.imagePath ?? '');
     setGroupConfigs(buildProductDrafts(data.optionGroups, product));
     setActivePresetId(null);
+    setHiddenBranchIds(new Set(hiddenBranchIdsByProductId.get(product.id) ?? []));
+    setBranchVisibilityOpen(false);
+    setBranchFilter('');
+    setAllergens([...(product.allergens ?? [])]);
+    setDietaryTags([...(product.dietaryTags ?? [])]);
+    setAllergenClaimStatus(product.allergenClaimStatus ?? 'unreviewed');
+    setAvailableFromTime(product.availableFromTime ?? '');
+    setAvailableUntilTime(product.availableUntilTime ?? '');
+    setRecipeItems(
+      (product.recipeItems ?? []).map((item) => ({
+        ingredientName: item.ingredientName,
+        ingredientCode: item.ingredientCode,
+        quantityPerUnit: String(item.quantityPerUnit),
+        unit: item.unit
+      }))
+    );
+    setAllergensWindowOpen(false);
+    setRecipeSectionOpen(false);
     setActiveSheetTab('details');
     setSlugEditorOpen(false);
     setNewCategoryOpen(false);
@@ -562,6 +707,11 @@ export function StaffMenuPage() {
           <StaffCatalogTools
             categories={data?.categories ?? []}
             products={data?.products ?? []}
+            disabled={!data}
+          />
+          <StaffCommerceTools
+            products={data?.products ?? []}
+            locations={activeLocations}
             disabled={!data}
           />
           <Button
@@ -694,6 +844,7 @@ export function StaffMenuPage() {
               const boundGroups = product.optionGroups ?? [];
               const milkGrp = boundGroups.find((g) => g.code === 'milk');
               const defaultMilk = milkGrp?.values.find((v) => v.id === milkGrp.defaultOptionValueId);
+              const hiddenCount = hiddenBranchIdsByProductId.get(product.id)?.size ?? 0;
 
               return (
                 <div
@@ -711,6 +862,17 @@ export function StaffMenuPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-[0.9375rem] font-bold">{product.name}</span>
                         {!product.isAvailable ? <SoldOutBadge /> : null}
+                        {hiddenCount > 0 ? (
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[0.75rem] font-semibold"
+                            style={{
+                              backgroundColor: 'var(--bg-subtle)',
+                              color: 'var(--text-secondary)'
+                            }}
+                          >
+                            Hidden at {hiddenCount} {hiddenCount === 1 ? 'branch' : 'branches'}
+                          </span>
+                        ) : null}
                         {product.isArchived ? (
                           <span
                             className="rounded-full px-2 py-0.5 text-[0.75rem] font-semibold"
@@ -1148,6 +1310,518 @@ export function StaffMenuPage() {
                       );
                     })}
                   </div>
+                </div>
+
+                {activeLocations.length > 0 && canManageBranchOverrides ? (
+                  <div
+                    className="rounded-2xl border overflow-hidden"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-subtle)'
+                    }}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={branchVisibilityOpen}
+                      onClick={() => setBranchVisibilityOpen((prev) => !prev)}
+                      className="flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-black/[0.015] dark:hover:bg-white/[0.015] cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[0.875rem] font-semibold">
+                          Branch Menu Visibility
+                        </div>
+                        <div
+                          className="text-[0.75rem]"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {hiddenBranchIds.size === 0
+                            ? `Offered at all ${activeLocations.length} branches`
+                            : `Offered at ${activeLocations.length - hiddenBranchIds.size} of ${activeLocations.length} branches (${hiddenBranchIds.size} hidden)`}
+                        </div>
+                      </div>
+                      <ChevronDown
+                        className={`h-4 w-4 shrink-0 transition-transform duration-200 ${
+                          branchVisibilityOpen ? 'rotate-180' : ''
+                        }`}
+                        style={{ color: 'var(--text-secondary)' }}
+                        aria-hidden="true"
+                      />
+                    </button>
+
+                    {branchVisibilityOpen ? (
+                      <div
+                        className="space-y-3 border-t p-3.5"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      >
+                        <p
+                          className="text-[0.75rem]"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          Hide a drink at specific branches without duplicating the product row.
+                        </p>
+
+                        {activeLocations.length > 6 ? (
+                          <input
+                            type="search"
+                            value={branchFilter}
+                            onChange={(e) => setBranchFilter(e.target.value)}
+                            placeholder="Filter branches…"
+                            aria-label="Filter branches"
+                            className="min-h-[38px] w-full rounded-xl border px-3 text-[0.8125rem]"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)'
+                            }}
+                          />
+                        ) : null}
+
+                        <div
+                          className="max-h-52 divide-y overflow-y-auto rounded-xl border"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        >
+                          {activeLocations
+                            .filter((loc) => {
+                              const fq = branchFilter.trim().toLowerCase();
+                              return !fq || loc.name.toLowerCase().includes(fq);
+                            })
+                            .map((loc) => {
+                              const offered = !hiddenBranchIds.has(loc.id);
+                              return (
+                                <div
+                                  key={loc.id}
+                                  className="flex min-h-[44px] items-center justify-between gap-3 px-3 py-2"
+                                  style={{ borderColor: 'var(--border-subtle)' }}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="truncate text-[0.8125rem] font-semibold">
+                                      {loc.name}
+                                    </div>
+                                    <div
+                                      className="truncate text-[0.75rem]"
+                                      style={{ color: 'var(--text-secondary)' }}
+                                    >
+                                      {offered ? 'Offered' : 'Hidden at branch'}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={offered}
+                                    aria-label={`Offer drink at ${loc.name}`}
+                                    onClick={() =>
+                                      setHiddenBranchIds((prev) => {
+                                        const next = new Set(prev);
+                                        if (next.has(loc.id)) {
+                                          next.delete(loc.id);
+                                        } else {
+                                          next.add(loc.id);
+                                        }
+                                        return next;
+                                      })
+                                    }
+                                    className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full p-1 transition-colors cursor-pointer"
+                                    style={{
+                                      backgroundColor: offered
+                                        ? 'var(--accent-primary)'
+                                        : 'var(--bg-subtle)'
+                                    }}
+                                  >
+                                    <span
+                                      className={`h-5 w-5 rounded-full bg-white shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+                                        offered ? 'translate-x-5' : 'translate-x-0'
+                                      }`}
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {/* Allergens, Dietary & Serving Window */}
+                <div
+                  className="rounded-2xl border overflow-hidden"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-subtle)'
+                  }}
+                >
+                  <button
+                    type="button"
+                    aria-expanded={allergensWindowOpen}
+                    onClick={() => setAllergensWindowOpen((prev) => !prev)}
+                    className="flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-black/[0.015] dark:hover:bg-white/[0.015] cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[0.875rem] font-semibold">
+                        Allergens, Dietary &amp; Serving Window
+                      </div>
+                      <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                        {[
+                          allergens.length > 0 ? `${allergens.length} allergen(s)` : null,
+                          dietaryTags.length > 0 ? `${dietaryTags.length} dietary` : null,
+                          availableFromTime && availableUntilTime
+                            ? `${availableFromTime}–${availableUntilTime} ICT`
+                            : null
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || 'No allergens or daypart window restrictions'}
+                      </div>
+                    </div>
+                    <ChevronDown
+                      className={`h-4 w-4 shrink-0 transition-transform duration-200 ${
+                        allergensWindowOpen ? 'rotate-180' : ''
+                      }`}
+                      style={{ color: 'var(--text-secondary)' }}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {allergensWindowOpen ? (
+                    <div
+                      className="space-y-4 border-t p-3.5"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="text-[0.75rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                          Allergens
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {ALLERGEN_TAGS.map((tag) => {
+                            const selected = allergens.includes(tag);
+                            return (
+                              <button
+                                key={tag}
+                                type="button"
+                                aria-pressed={selected}
+                                onClick={() =>
+                                  setAllergens((prev) =>
+                                    prev.includes(tag)
+                                      ? prev.filter((t) => t !== tag)
+                                      : [...prev, tag]
+                                  )
+                                }
+                                className="min-h-[36px] rounded-full border px-3 text-[0.75rem] font-semibold transition-colors cursor-pointer"
+                                style={{
+                                  backgroundColor: selected
+                                    ? 'var(--signal-danger-bg)'
+                                    : 'var(--bg-surface)',
+                                  borderColor: selected
+                                    ? 'var(--signal-danger)'
+                                    : 'var(--border-subtle)',
+                                  color: selected
+                                    ? 'var(--signal-danger)'
+                                    : 'var(--text-primary)'
+                                }}
+                              >
+                                {ALLERGEN_TAG_LABELS[tag][locale]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="text-[0.75rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                          Dietary Tags
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {DIETARY_TAGS.map((tag) => {
+                            const selected = dietaryTags.includes(tag);
+                            return (
+                              <button
+                                key={tag}
+                                type="button"
+                                aria-pressed={selected}
+                                onClick={() =>
+                                  setDietaryTags((prev) =>
+                                    prev.includes(tag)
+                                      ? prev.filter((t) => t !== tag)
+                                      : [...prev, tag]
+                                  )
+                                }
+                                className="min-h-[36px] rounded-full border px-3 text-[0.75rem] font-semibold transition-colors cursor-pointer"
+                                style={{
+                                  backgroundColor: selected
+                                    ? 'var(--accent-tint)'
+                                    : 'var(--bg-surface)',
+                                  borderColor: selected
+                                    ? 'var(--accent-primary)'
+                                    : 'var(--border-subtle)',
+                                  color: selected
+                                    ? 'var(--accent-primary)'
+                                    : 'var(--text-primary)'
+                                }}
+                              >
+                                {DIETARY_TAG_LABELS[tag][locale]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                        <div className="min-w-0">
+                          <div className="text-[0.8125rem] font-semibold">
+                            Mark allergen &amp; dietary claim as Merchant-Verified
+                          </div>
+                          <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                            Verifies this drink and its bound modifier allergen claims for customers.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={allergenClaimStatus === 'merchant_verified'}
+                          aria-label="Mark allergen claim as Merchant-Verified"
+                          onClick={() =>
+                            setAllergenClaimStatus((prev) =>
+                              prev === 'merchant_verified' ? 'unreviewed' : 'merchant_verified'
+                            )
+                          }
+                          className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full p-1 transition-colors cursor-pointer"
+                          style={{
+                            backgroundColor:
+                              allergenClaimStatus === 'merchant_verified'
+                                ? 'var(--accent-primary)'
+                                : 'var(--bg-subtle)'
+                          }}
+                        >
+                          <span
+                            className={`h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${
+                              allergenClaimStatus === 'merchant_verified' ? 'translate-x-5' : 'translate-x-0'
+                            }`}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="drink-window-from"
+                            className="block text-[0.75rem] font-semibold"
+                          >
+                            Available From (HH:MM ICT)
+                          </label>
+                          <input
+                            id="drink-window-from"
+                            type="text"
+                            placeholder="06:30"
+                            value={availableFromTime}
+                            onChange={(e) => setAvailableFromTime(e.target.value)}
+                            className="tabular-nums min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem]"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)'
+                            }}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="drink-window-until"
+                            className="block text-[0.75rem] font-semibold"
+                          >
+                            Available Until (HH:MM ICT)
+                          </label>
+                          <input
+                            id="drink-window-until"
+                            type="text"
+                            placeholder="11:00"
+                            value={availableUntilTime}
+                            onChange={(e) => setAvailableUntilTime(e.target.value)}
+                            className="tabular-nums min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem]"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)'
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Recipe Ingredients (BOM) */}
+                <div
+                  className="rounded-2xl border overflow-hidden"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-subtle)'
+                  }}
+                >
+                  <button
+                    type="button"
+                    aria-expanded={recipeSectionOpen}
+                    onClick={() => setRecipeSectionOpen((prev) => !prev)}
+                    className="flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-black/[0.015] dark:hover:bg-white/[0.015] cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[0.875rem] font-semibold">
+                        Recipe Ingredients (BOM)
+                      </div>
+                      <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                        {recipeItems.length > 0
+                          ? `${recipeItems.length} ingredient line(s) mapped`
+                          : 'Optional bill of materials per drink'}
+                      </div>
+                    </div>
+                    <ChevronDown
+                      className={`h-4 w-4 shrink-0 transition-transform duration-200 ${
+                        recipeSectionOpen ? 'rotate-180' : ''
+                      }`}
+                      style={{ color: 'var(--text-secondary)' }}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {recipeSectionOpen ? (
+                    <div
+                      className="space-y-3 border-t p-3.5"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      {recipeItems.map((row, idx) => (
+                        <div
+                          key={idx}
+                          className="grid grid-cols-1 gap-2 rounded-xl border p-2.5 sm:grid-cols-12 sm:items-end"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)'
+                          }}
+                        >
+                          <div className="space-y-1 sm:col-span-5">
+                            <label
+                              htmlFor={`recipe-name-${idx}`}
+                              className="block text-[0.75rem] font-semibold"
+                            >
+                              Ingredient
+                            </label>
+                            <input
+                              id={`recipe-name-${idx}`}
+                              type="text"
+                              placeholder="e.g. Kampot Espresso Beans"
+                              value={row.ingredientName}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setRecipeItems((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, ingredientName: val } : item
+                                  )
+                                );
+                              }}
+                              className="min-h-[38px] w-full rounded-xl border px-3 text-[0.8125rem]"
+                              style={{
+                                backgroundColor: 'var(--bg-canvas)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)'
+                              }}
+                            />
+                          </div>
+                          <div className="space-y-1 sm:col-span-3">
+                            <label
+                              htmlFor={`recipe-qty-${idx}`}
+                              className="block text-[0.75rem] font-semibold"
+                            >
+                              Quantity
+                            </label>
+                            <input
+                              id={`recipe-qty-${idx}`}
+                              type="number"
+                              min="0.1"
+                              step="0.5"
+                              value={row.quantityPerUnit}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setRecipeItems((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, quantityPerUnit: val } : item
+                                  )
+                                );
+                              }}
+                              className="tabular-nums min-h-[38px] w-full rounded-xl border px-3 text-[0.8125rem]"
+                              style={{
+                                backgroundColor: 'var(--bg-canvas)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)'
+                              }}
+                            />
+                          </div>
+                          <div className="space-y-1 sm:col-span-3">
+                            <label
+                              htmlFor={`recipe-unit-${idx}`}
+                              className="block text-[0.75rem] font-semibold"
+                            >
+                              Unit
+                            </label>
+                            <select
+                              id={`recipe-unit-${idx}`}
+                              value={row.unit}
+                              onChange={(e) => {
+                                const val = e.target.value as RecipeUnit;
+                                setRecipeItems((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, unit: val } : item
+                                  )
+                                );
+                              }}
+                              className="min-h-[38px] w-full rounded-xl border px-2.5 text-[0.8125rem]"
+                              style={{
+                                backgroundColor: 'var(--bg-canvas)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)'
+                              }}
+                            >
+                              {RECIPE_UNITS.map((u) => (
+                                <option key={u} value={u}>
+                                  {u}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="flex justify-end sm:col-span-1">
+                            <button
+                              type="button"
+                              aria-label={`Remove ingredient ${idx + 1}`}
+                              onClick={() =>
+                                setRecipeItems((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="flex h-9 w-9 items-center justify-center rounded-xl transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                              style={{ color: 'var(--signal-danger)' }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          setRecipeItems((prev) => [
+                            ...prev,
+                            {
+                              ingredientName: '',
+                              ingredientCode: '',
+                              quantityPerUnit: '18',
+                              unit: 'g'
+                            }
+                          ])
+                        }
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Add Ingredient</span>
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               </section>
             </div>

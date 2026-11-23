@@ -12,6 +12,7 @@ import { api } from '../../lib/apiClient.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatform } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
+import { ReorderActionButton } from './ReorderAction.js';
 
 const ACTIVE_STATUSES = new Set<OrderStatus>([
   'pending_payment',
@@ -339,12 +340,14 @@ function PastOrderRow({ order }: { order: OrderDto }) {
   });
 
   return (
-    <Link
-      to={buildMerchantPath(`/orders/${order.id}`, getActiveMerchantSlug())}
-      className="flex items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"
+    <div
+      className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"
       style={{ borderColor: 'var(--border-subtle)' }}
     >
-      <div className="min-w-0 flex-1 space-y-1">
+      <Link
+        to={buildMerchantPath(`/orders/${order.id}`, getActiveMerchantSlug())}
+        className="min-w-0 flex-1 space-y-1"
+      >
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono-ticket text-[0.9375rem] font-bold">
             {order.orderNumber}
@@ -356,21 +359,28 @@ function PastOrderRow({ order }: { order: OrderDto }) {
           {itemCount} {itemCount === 1 ? 'drink' : 'drinks'} · {dateLabel}
           {order.pickupLocationName ? ` · ${order.pickupLocationName}` : ''}
         </div>
-      </div>
+      </Link>
 
-      <div className="flex shrink-0 items-center gap-2">
-        <span
-          className="tabular-nums text-[0.9375rem] font-extrabold"
-          style={{ color: 'var(--price-accent)' }}
+      <div className="flex shrink-0 items-center gap-2.5">
+        <ReorderActionButton order={order} compact />
+        <Link
+          to={buildMerchantPath(`/orders/${order.id}`, getActiveMerchantSlug())}
+          className="inline-flex items-center gap-1"
+          aria-label={`View receipt for ${order.orderNumber}`}
         >
-          {formatUsdCents(order.totalCents)}
-        </span>
-        <ChevronRight
-          className="h-4 w-4"
-          style={{ color: 'var(--text-secondary)' }}
-          aria-hidden="true"
-        />
+          <span
+            className="tabular-nums text-[0.9375rem] font-extrabold"
+            style={{ color: 'var(--price-accent)' }}
+          >
+            {formatUsdCents(order.totalCents)}
+          </span>
+          <ChevronRight
+            className="h-4 w-4"
+            style={{ color: 'var(--text-secondary)' }}
+            aria-hidden="true"
+          />
+        </Link>
       </div>
-    </Link>
+    </div>
   );
 }

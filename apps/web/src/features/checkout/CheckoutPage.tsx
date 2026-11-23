@@ -236,6 +236,7 @@ export function CheckoutPage() {
   const { adapter, isTelegram, colorScheme } = usePlatform();
   const { customer, isLoading: authLoading, continueAsGuest } = useCustomerAuth();
   const { selectedLocation } = usePickupLocation();
+  const branchId = selectedLocation?.id;
   const { showToast } = useToast();
   const [locationPickerOpen, setLocationPickerOpen] = useState(false);
 
@@ -256,13 +257,15 @@ export function CheckoutPage() {
   });
 
   const cartQuery = useQuery({
-    queryKey: ['cart', merchantSlug ?? 'kampot-coffee'],
-    queryFn: async () => (await api.cart.get()).cart,
+    queryKey: ['cart', merchantSlug ?? 'kampot-coffee', branchId ?? null],
+    queryFn: async () => (await api.cart.get(branchId ? { branchId } : undefined)).cart,
     enabled: Boolean(customer) && !existingOrderId
   });
 
   const [pickupName, setPickupName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
+  const [tipCents, setTipCents] = useState<number>(0);
+  const [adjustmentCode, setAdjustmentCode] = useState('');
   const [checkoutCurrency, setCheckoutCurrency] = useState<SupportedCurrency>('USD');
   const [guestStarting, setGuestStarting] = useState(false);
   const [importingPhone, setImportingPhone] = useState(false);
@@ -274,7 +277,31 @@ export function CheckoutPage() {
   const [awaitingWebhook, setAwaitingWebhook] = useState(false);
   const [webhookSlow, setWebhookSlow] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [checkoutErrorCode, setCheckoutErrorCode] = useState<string | null>(null);
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
+
+  const trimmedAdjustmentCode = adjustmentCode.trim();
+  const cartBreakdownQuery = useQuery({
+    queryKey: [
+      'cart',
+      merchantSlug ?? 'kampot-coffee',
+      branchId ?? null,
+      tipCents,
+      trimmedAdjustmentCode,
+      checkoutCurrency
+    ],
+    queryFn: async () =>
+      (
+        await api.cart.get({
+          ...(branchId ? { branchId } : {}),
+          ...(tipCents > 0 ? { tipCents } : {}),
+          ...(trimmedAdjustmentCode ? { adjustmentCode: trimmedAdjustmentCode } : {}),
+          checkoutCurrency
+        })
+      ).cart,
+    enabled: Boolean(customer) && !existingOrderId
+  });
+  const resolvedCart = cartBreakdownQuery.data ?? cartQuery.data;
 
   const resolvedMethod: 'cutluy' | 'stripe' =
     selectedMethod ??
@@ -372,17 +399,30 @@ export function CheckoutPage() {
         pickupName: pickupName.trim(),
         contactPhone: contactPhone.trim(),
         ...(selectedLocation ? { pickupLocationId: selectedLocation.id } : {}),
-        checkoutCurrency
+        checkoutCurrency,
+        ...(tipCents > 0 ? { tipCents } : {}),
+        ...(trimmedAdjustmentCode ? { adjustmentCode: trimmedAdjustmentCode } : {}),
+        ...(resolvedCart
+          ? { expectedTotalCents: resolvedCart.pricingBreakdown?.totalCents ?? resolvedCart.subtotalCents }
+          : {})
       }),
     onSuccess: (res) => {
       setActiveOrder(res.order);
       setSearchParams({ orderId: res.order.id }, { replace: true });
       setCheckoutError(null);
+      setCheckoutErrorCode(null);
     },
     onError: (err) => {
-      setCheckoutError(
-        err instanceof ApiClientError ? err.message : 'Unable to create pickup order.'
-      );
+      if (err instanceof ApiClientError) {
+        setCheckoutErrorCode(err.code);
+        if (err.code === 'PRICE_CHANGED_RECONFIRM' || err.code === 'BUNDLE_SELECTION_INVALID') {
+          void qc.invalidateQueries({ queryKey: ['cart'] });
+        }
+        setCheckoutError(err.message);
+      } else {
+        setCheckoutErrorCode(null);
+        setCheckoutError('Unable to create pickup order.');
+      }
     }
   });
 
@@ -587,7 +627,9 @@ export function CheckoutPage() {
   }
 
   const store = storeQuery.data;
-  const cart = cartQuery.data;
+  const cart = resolvedCart;
+  const hasInvalidCartItems = Boolean(cart?.items.some((i) => !i.isValid));
+  const cartBreakdownTotal = cart?.pricingBreakdown?.totalCents ?? cart?.subtotalCents ?? 0;
 
   if (!activeOrder && !existingOrderId && cart && cart.items.length === 0) {
     return (
@@ -617,10 +659,10 @@ export function CheckoutPage() {
   ) : cart ? (
     <CupTicket
       subtitle="Order Summary"
-      totalCents={cart.subtotalCents}
+      totalCents={cartBreakdownTotal}
       lines={cart.items.map((item) => ({
         id: item.id,
-        name: item.productName,
+        name: item.bundleNameSnapshot ? `${item.productName} (${item.bundleNameSnapshot})` : item.productName,
         quantity: item.quantity,
         unitTotalCents: item.unitTotalCents,
         lineTotalCents: item.lineTotalCents,
@@ -675,7 +717,58 @@ export function CheckoutPage() {
         <SandboxNotice />
       )}
 
-      {checkoutError ? <ErrorBanner message={checkoutError} /> : null}
+      {checkoutError ? (
+        <ErrorBanner
+          title={
+            checkoutErrorCode === 'PRICE_CHANGED_RECONFIRM'
+              ? 'Total updated — review before confirming payment'
+              : checkoutErrorCode === 'BUNDLE_SELECTION_INVALID'
+                ? 'Combo configuration changed'
+                : 'Checkout issue'
+          }
+          message={checkoutError}
+          action={
+            checkoutErrorCode === 'BUNDLE_SELECTION_INVALID' ||
+            checkoutErrorCode === 'ITEM_UNAVAILABLE' ||
+            checkoutErrorCode === 'PRICE_CHANGED_RECONFIRM' ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => navigate(toTenant('/cart'))}
+              >
+                Review Bag
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : null}
+      {!activeOrder && hasInvalidCartItems ? (
+        <ErrorBanner
+          title="Some items are unavailable at this branch"
+          message="Switch your pickup branch or remove unavailable drinks in your bag before checking out."
+          action={
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => setLocationPickerOpen(true)}
+              >
+                Switch Branch
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => navigate(toTenant('/cart'))}
+              >
+                Review Bag
+              </Button>
+            </div>
+          }
+        />
+      ) : null}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
         {/* Order Detail Card renders first (top on mobile/Telegram, right sticky column on desktop) when paying an active order */}
@@ -808,16 +901,111 @@ export function CheckoutPage() {
                     Estimated KHR total:{' '}
                     <strong className="tabular-nums">
                       {formatMoney(
-                        convertUsdCentsToKhrRiel(
-                          cart.subtotalCents,
-                          store?.exchangeRateKhrPerUsd ?? 4100,
-                          store?.khrRoundingStep ?? 100
-                        ),
+                        cart.pricingBreakdown?.checkoutTotalMinor ??
+                          convertUsdCentsToKhrRiel(
+                            cartBreakdownTotal,
+                            store?.exchangeRateKhrPerUsd ?? 4100,
+                            store?.khrRoundingStep ?? 100
+                          ),
                         'KHR'
                       )}
                     </strong>{' '}
                     (1 USD = {(store?.exchangeRateKhrPerUsd ?? 4100).toLocaleString()} ៛)
                   </p>
+                ) : null}
+              </div>
+
+              {/* Optional Tip & Manager Discount Approval Code */}
+              <div className="space-y-3 border-t pt-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[0.875rem] font-semibold">Barista Tip (Optional)</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[0, 100, 200, 500].map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        aria-pressed={tipCents === amt}
+                        onClick={() => setTipCents(amt)}
+                        className="rounded-full border px-3 py-1 text-[0.75rem] font-semibold transition-colors cursor-pointer"
+                        style={{
+                          borderColor:
+                            tipCents === amt ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                          backgroundColor:
+                            tipCents === amt ? 'var(--accent-primary)' : 'var(--bg-subtle)',
+                          color: tipCents === amt ? 'var(--on-accent)' : 'var(--text-primary)'
+                        }}
+                      >
+                        {amt === 0 ? 'No tip' : formatUsdCents(amt)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="adjustment-code" className="block text-[0.8125rem] font-semibold">
+                    Approved Adjustment / Promo Code
+                  </label>
+                  <input
+                    id="adjustment-code"
+                    type="text"
+                    maxLength={40}
+                    value={adjustmentCode}
+                    onChange={(e) => setAdjustmentCode(e.target.value.toUpperCase())}
+                    placeholder="Optional staff-approved code…"
+                    className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem]"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)'
+                    }}
+                  />
+                </div>
+
+                {cart.pricingBreakdown &&
+                (cart.pricingBreakdown.manualDiscountCents > 0 ||
+                  cart.pricingBreakdown.serviceChargeCents > 0 ||
+                  cart.pricingBreakdown.exclusiveTaxCents > 0 ||
+                  cart.pricingBreakdown.inclusiveTaxCents > 0 ||
+                  cart.pricingBreakdown.tipCents > 0) ? (
+                  <div
+                    className="space-y-1 rounded-xl px-3 py-2.5 text-[0.75rem]"
+                    style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                  >
+                    <div className="flex justify-between">
+                      <span>Subtotal</span>
+                      <span>{formatUsdCents(cart.pricingBreakdown.itemsSubtotalCents)}</span>
+                    </div>
+                    {cart.pricingBreakdown.manualDiscountCents > 0 ? (
+                      <div className="flex justify-between" style={{ color: 'var(--accent-primary)' }}>
+                        <span>Adjustment ({cart.pricingBreakdown.adjustmentCode})</span>
+                        <span>-{formatUsdCents(cart.pricingBreakdown.manualDiscountCents)}</span>
+                      </div>
+                    ) : null}
+                    {cart.pricingBreakdown.serviceChargeCents > 0 ? (
+                      <div className="flex justify-between">
+                        <span>{cart.pricingBreakdown.serviceChargeLabel}</span>
+                        <span>+{formatUsdCents(cart.pricingBreakdown.serviceChargeCents)}</span>
+                      </div>
+                    ) : null}
+                    {cart.pricingBreakdown.exclusiveTaxCents > 0 ? (
+                      <div className="flex justify-between">
+                        <span>Tax (Exclusive)</span>
+                        <span>+{formatUsdCents(cart.pricingBreakdown.exclusiveTaxCents)}</span>
+                      </div>
+                    ) : null}
+                    {cart.pricingBreakdown.inclusiveTaxCents > 0 ? (
+                      <div className="flex justify-between">
+                        <span>Incl. Tax Included</span>
+                        <span>{formatUsdCents(cart.pricingBreakdown.inclusiveTaxCents)}</span>
+                      </div>
+                    ) : null}
+                    {cart.pricingBreakdown.tipCents > 0 ? (
+                      <div className="flex justify-between">
+                        <span>Tip</span>
+                        <span>+{formatUsdCents(cart.pricingBreakdown.tipCents)}</span>
+                      </div>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
 
@@ -1219,6 +1407,7 @@ export function CheckoutPage() {
               disabled={
                 !pickupName.trim() ||
                 !isPhoneValid ||
+                hasInvalidCartItems ||
                 !store?.isOpen ||
                 (selectedLocation ? !selectedLocation.isOpen : false)
               }
@@ -1226,7 +1415,7 @@ export function CheckoutPage() {
               loadingLabel="Preparing Checkout…"
               onClick={() => createOrderMutation.mutate()}
             >
-              Continue to Payment · {formatUsdCents(cart.subtotalCents)}
+              Continue to Payment · {formatUsdCents(cartBreakdownTotal)}
             </Button>
 
             <p

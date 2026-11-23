@@ -1,10 +1,25 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Check, Coffee, Flame, Plus, Snowflake } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  Clock,
+  Coffee,
+  Flame,
+  Heart,
+  Minus,
+  Plus,
+  ShieldCheck,
+  Snowflake
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import {
+  ALLERGEN_TAG_LABELS,
+  DIETARY_TAG_LABELS,
   formatUsdCents,
   formatUsdDelta,
+  type AllergenTag,
   type OptionGroupDto,
   type ProductDetailDto,
   type TemperatureMode
@@ -17,9 +32,11 @@ import { QuantityStepper } from '../../design-system/QuantityStepper.js';
 import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import { useI18n } from '../../lib/i18n.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
+import { useOptionalPickupLocation } from '../map/PickupLocationContext.js';
 
 function isFoodProduct(product: ProductDetailDto): boolean {
   return product.optionGroups.some((g) => g.code === 'warming');
@@ -196,20 +213,26 @@ export function DrinkDetailPage() {
   const qc = useQueryClient();
   const { adapter, isTelegram } = usePlatform();
   const { customer, continueAsGuest } = useCustomerAuth();
+  const pickupLocation = useOptionalPickupLocation();
+  const branchId = pickupLocation?.selectedLocation?.id;
+  const branchName = pickupLocation?.selectedLocation?.name;
+  const activeMerchantSlug = getActiveMerchantSlug() ?? 'kampot-coffee';
+  const { locale } = useI18n();
   const { showToast } = useToast();
   const [startingGuest, setStartingGuest] = useState(false);
 
   usePlatformBackButton(true, () => navigate(editItemId ? '/cart' : '/'));
 
   const detailQuery = useQuery({
-    queryKey: ['product', slug],
-    queryFn: async () => (await api.menu.detail(slug)).product,
+    queryKey: ['product', activeMerchantSlug, slug, branchId ?? null],
+    queryFn: async () =>
+      (await api.menu.detail(slug, branchId ? { branchId } : undefined)).product,
     enabled: Boolean(slug)
   });
 
   const cartQuery = useQuery({
-    queryKey: ['cart'],
-    queryFn: async () => (await api.cart.get()).cart,
+    queryKey: ['cart', activeMerchantSlug, branchId ?? null],
+    queryFn: async () => (await api.cart.get(branchId ? { branchId } : undefined)).cart,
     enabled: Boolean(editItemId && customer)
   });
 
@@ -220,6 +243,7 @@ export function DrinkDetailPage() {
   );
 
   const [selections, setSelections] = useState<Map<string, string[]>>(() => new Map());
+  const [optionQuantities, setOptionQuantities] = useState<Map<string, number>>(() => new Map());
   const [quantity, setQuantity] = useState(1);
   const [note, setNote] = useState('');
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -228,7 +252,13 @@ export function DrinkDetailPage() {
     if (!product) return;
     if (editingCartItem && editingCartItem.productId === product.id) {
       const next = new Map<string, string[]>();
+      const qtyMap = new Map<string, number>();
       const selectedIdSet = new Set(editingCartItem.options.map((o) => o.optionValueId));
+      for (const opt of editingCartItem.options) {
+        if ((opt.quantity ?? 1) > 1) {
+          qtyMap.set(opt.optionValueId, opt.quantity!);
+        }
+      }
       for (const grp of product.optionGroups) {
         const picked = grp.values.filter((v) => selectedIdSet.has(v.id)).map((v) => v.id);
         if (picked.length > 0 || grp.selectionType === 'multi') {
@@ -236,6 +266,7 @@ export function DrinkDetailPage() {
         }
       }
       setSelections(next);
+      setOptionQuantities(qtyMap);
       setQuantity(editingCartItem.quantity);
       setNote(editingCartItem.specialInstructions ?? '');
       setSubmitError(null);
@@ -243,6 +274,7 @@ export function DrinkDetailPage() {
     }
 
     setSelections(getInitialSelections(product));
+    setOptionQuantities(new Map());
     setQuantity(1);
     setNote('');
     setSubmitError(null);
@@ -280,19 +312,35 @@ export function DrinkDetailPage() {
       });
   }, [product, isIced, selections]);
 
-  const { selectedOptionIds, unitTotalCents, lineTotalCents, summaryLabels } = useMemo(() => {
+  const {
+    selectedOptionIds,
+    selectedOptionQuantities,
+    unitTotalCents,
+    lineTotalCents,
+    summaryLabels,
+    effectiveAllergens,
+    effectiveDietaryTags,
+    allClaimsVerified
+  } = useMemo(() => {
     if (!product) {
       return {
         selectedOptionIds: [] as string[],
+        selectedOptionQuantities: {} as Record<string, number>,
         unitTotalCents: 0,
         lineTotalCents: 0,
-        summaryLabels: [] as string[]
+        summaryLabels: [] as string[],
+        effectiveAllergens: [] as AllergenTag[],
+        effectiveDietaryTags: [] as NonNullable<ProductDetailDto['dietaryTags']>,
+        allClaimsVerified: false
       };
     }
 
     const foodItem = isFoodProduct(product);
     const ids: string[] = [];
+    const qtyRecord: Record<string, number> = {};
     const labels: string[] = [];
+    const allergenSet = new Set<AllergenTag>(product.allergens ?? []);
+    let claimsVerified = product.allergenClaimStatus === 'merchant_verified';
     if (!foodItem) {
       if (product.temperatureMode === 'hot_only') {
         labels.push('Hot');
@@ -306,23 +354,79 @@ export function DrinkDetailPage() {
       const pickedIds = selections.get(grp.id) ?? [];
       for (const val of grp.values) {
         if (pickedIds.includes(val.id)) {
+          const maxQty = grp.selectionType === 'multi' ? Math.max(1, val.maxQuantity ?? 1) : 1;
+          const optQty =
+            grp.selectionType === 'multi'
+              ? Math.max(1, Math.min(maxQty, optionQuantities.get(val.id) ?? 1))
+              : 1;
           ids.push(val.id);
+          if (optQty > 1) {
+            qtyRecord[val.id] = optQty;
+          }
+          const isAddon = grp.code === 'addon' || grp.code === 'food_addons';
           labels.push(
-            grp.code === 'addon' || grp.code === 'food_addons' ? `+${val.label}` : val.label
+            isAddon
+              ? optQty > 1
+                ? `+${optQty}× ${val.label}`
+                : `+${val.label}`
+              : optQty > 1
+                ? `${optQty}× ${val.label}`
+                : val.label
           );
-          delta += val.priceDeltaCents;
+          delta += val.priceDeltaCents * optQty;
+          for (const alg of val.allergens ?? []) {
+            allergenSet.add(alg);
+          }
+          if ((val.allergens?.length ?? 0) > 0 && val.allergenClaimStatus !== 'merchant_verified') {
+            claimsVerified = false;
+          }
         }
       }
     }
 
+    const filteredDietary = (product.dietaryTags ?? []).filter((tag) => {
+      if ((tag === 'dairy_free' || tag === 'vegan') && allergenSet.has('dairy')) return false;
+      if (tag === 'nut_free' && (allergenSet.has('nuts') || allergenSet.has('peanuts'))) return false;
+      if (tag === 'gluten_free' && allergenSet.has('gluten')) return false;
+      return true;
+    });
+
     const unit = product.basePriceCents + delta;
     return {
       selectedOptionIds: ids,
+      selectedOptionQuantities: qtyRecord,
       unitTotalCents: unit,
       lineTotalCents: unit * quantity,
-      summaryLabels: labels
+      summaryLabels: labels,
+      effectiveAllergens: Array.from(allergenSet),
+      effectiveDietaryTags: filteredDietary,
+      allClaimsVerified: claimsVerified
     };
-  }, [product, visibleGroups, selections, quantity]);
+  }, [product, visibleGroups, selections, optionQuantities, quantity]);
+
+  const favoriteMutation = useMutation({
+    mutationFn: async () => {
+      if (!customer && !isTelegram) {
+        await continueAsGuest({ displayName: 'Guest' });
+      }
+      return api.favorites.create({
+        productId: product!.id,
+        optionValueIds: selectedOptionIds,
+        ...(Object.keys(selectedOptionQuantities).length > 0
+          ? { optionQuantities: selectedOptionQuantities }
+          : {}),
+        specialInstructions: note.trim() ? note.trim() : null
+      });
+    },
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ['favorites'] });
+      adapter.triggerHaptic('success');
+      showToast(`Saved "${res.favorite.label}" to Favorites`);
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to save favorite.', 'error');
+    }
+  });
 
   const addMutation = useMutation({
     mutationFn: () =>
@@ -330,16 +434,24 @@ export function DrinkDetailPage() {
         ? api.cart.updateItem(editItemId, {
             quantity,
             optionValueIds: selectedOptionIds,
+            ...(Object.keys(selectedOptionQuantities).length > 0
+              ? { optionQuantities: selectedOptionQuantities }
+              : {}),
+            ...(branchId ? { branchId } : {}),
             specialInstructions: note.trim() ? note.trim() : null
           })
         : api.cart.addItem({
             productId: product!.id,
             quantity,
             optionValueIds: selectedOptionIds,
+            ...(Object.keys(selectedOptionQuantities).length > 0
+              ? { optionQuantities: selectedOptionQuantities }
+              : {}),
+            ...(branchId ? { branchId } : {}),
             specialInstructions: note.trim() ? note.trim() : null
           }),
     onSuccess: (res) => {
-      qc.setQueryData(['cart'], res.cart);
+      qc.setQueryData(['cart', activeMerchantSlug, branchId ?? null], res.cart);
       void qc.invalidateQueries({ queryKey: ['cart'] });
       adapter.triggerHaptic('success');
       showToast(
@@ -357,9 +469,35 @@ export function DrinkDetailPage() {
     }
   });
 
+  function handleOptionQuantityChange(optionValueId: string, delta: number, maxQty: number) {
+    setSubmitError(null);
+    adapter.triggerHaptic('light');
+    setOptionQuantities((prev) => {
+      const next = new Map(prev);
+      const current = next.get(optionValueId) ?? 1;
+      const updated = Math.max(1, Math.min(maxQty, current + delta));
+      if (updated <= 1) {
+        next.delete(optionValueId);
+      } else {
+        next.set(optionValueId, updated);
+      }
+      return next;
+    });
+  }
+
   function handleOptionClick(group: OptionGroupDto, valueId: string) {
     setSubmitError(null);
     adapter.triggerHaptic('light');
+    if (group.selectionType === 'multi') {
+      const currentlySelected = (selections.get(group.id) ?? []).includes(valueId);
+      if (currentlySelected) {
+        setOptionQuantities((prev) => {
+          const next = new Map(prev);
+          next.delete(valueId);
+          return next;
+        });
+      }
+    }
     setSelections((prev) => {
       const next = new Map(prev);
       if (group.selectionType === 'single') {
@@ -509,15 +647,105 @@ export function DrinkDetailPage() {
                     : getServingBadgeLabel(product.temperatureMode)}
                 </span>
               </span>
+              {product.availabilityWindowLabel ? (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--text-secondary)'
+                  }}
+                >
+                  <Clock className="h-3 w-3" aria-hidden="true" />
+                  <span>{product.availabilityWindowLabel}</span>
+                </span>
+              ) : null}
+              {product.activePriceLabel ? (
+                <span
+                  className="rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--accent-tint)',
+                    color: 'var(--accent-primary)'
+                  }}
+                >
+                  {product.activePriceLabel}
+                </span>
+              ) : null}
               {!product.isAvailable ? <SoldOutBadge /> : null}
             </div>
 
-            <h1 className="font-display text-[1.625rem] font-extrabold tracking-tight sm:text-[1.875rem]">
-              {product.name}
-            </h1>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <h1 className="font-display text-[1.625rem] font-extrabold tracking-tight sm:text-[1.875rem]">
+                {product.name}
+              </h1>
+              <button
+                type="button"
+                aria-label="Save favorite configuration"
+                disabled={favoriteMutation.isPending}
+                onClick={() => favoriteMutation.mutate()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3 text-[0.8125rem] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              >
+                <Heart className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+                <span>{favoriteMutation.isPending ? 'Saving…' : 'Save Favorite'}</span>
+              </button>
+            </div>
             <p className="text-[0.9375rem] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
               {product.description}
             </p>
+
+            {effectiveAllergens.length > 0 || effectiveDietaryTags.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {effectiveAllergens.length > 0 ? (
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.75rem] font-semibold"
+                    style={{
+                      backgroundColor: 'var(--signal-danger-bg)',
+                      color: 'var(--signal-danger)'
+                    }}
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      Contains:{' '}
+                      {effectiveAllergens
+                        .map((tag) => ALLERGEN_TAG_LABELS[tag][locale])
+                        .join(', ')}
+                    </span>
+                  </span>
+                ) : null}
+                {effectiveDietaryTags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="rounded-full px-2.5 py-1 text-[0.75rem] font-semibold"
+                    style={{
+                      backgroundColor: 'var(--accent-tint)',
+                      color: 'var(--accent-primary)'
+                    }}
+                  >
+                    {DIETARY_TAG_LABELS[tag][locale]}
+                  </span>
+                ))}
+                <span
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[0.75rem] font-medium"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: allClaimsVerified ? 'var(--accent-primary)' : 'var(--text-secondary)'
+                  }}
+                >
+                  {allClaimsVerified ? (
+                    <>
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Merchant-verified claim</span>
+                    </>
+                  ) : (
+                    <span>Unreviewed metadata — confirm with barista</span>
+                  )}
+                </span>
+              </div>
+            ) : null}
 
             {/* Live Barista Cup Summary Strip */}
             {summaryLabels.length > 0 ? (
@@ -551,6 +779,20 @@ export function DrinkDetailPage() {
               <QuantityStepper value={quantity} onChange={setQuantity} />
             </div>
           </div>
+
+          {product.hiddenAtBranch ? (
+            <ErrorBanner
+              title="Not offered at this branch"
+              message={`${product.name} is currently hidden at ${branchName ?? 'the selected pickup branch'}. Switch to another branch on the menu to order it.`}
+            />
+          ) : null}
+
+          {!product.hiddenAtBranch && product.outsideAvailabilityWindow ? (
+            <ErrorBanner
+              title="Outside serving window"
+              message={`${product.name} is currently unavailable (${product.availabilityWindowLabel ? `Available ${product.availabilityWindowLabel}` : 'outside active window'}).`}
+            />
+          ) : null}
 
           {submitError ? <ErrorBanner message={submitError} /> : null}
 
@@ -806,106 +1048,151 @@ export function DrinkDetailPage() {
                       const active = chosenIds.includes(val.id);
                       const disabled = !val.isAvailable;
                       const milkTag = group.code === 'milk' ? getMilkTypeTag(val.code) : null;
+                      const maxQty = isMulti ? Math.max(1, val.maxQuantity ?? 1) : 1;
+                      const optionQty = active
+                        ? Math.max(1, Math.min(maxQty, optionQuantities.get(val.id) ?? 1))
+                        : 1;
+                      const showMultiQtyStepper = isMulti && active && maxQty > 1;
 
                       return (
-                        <button
-                          key={val.id}
-                          type="button"
-                          disabled={disabled}
-                          aria-pressed={active}
-                          onClick={() => handleOptionClick(group, val.id)}
-                          className="flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-all duration-150 active:scale-[0.98] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                          style={{
-                            backgroundColor: active ? 'var(--accent-tint)' : 'var(--bg-surface)',
-                            borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)'
-                          }}
-                        >
-                          <span className="flex min-w-0 items-center gap-3">
-                            <span
-                              className={`flex h-5 w-5 shrink-0 items-center justify-center border-2 transition-colors ${
-                                isMulti ? 'rounded-md' : 'rounded-full'
-                              }`}
-                              style={{
-                                borderColor: active
-                                  ? 'var(--accent-primary)'
-                                  : 'var(--text-secondary)',
-                                backgroundColor:
-                                  active && isMulti ? 'var(--accent-primary)' : 'transparent'
-                              }}
-                              aria-hidden="true"
-                            >
-                              {active ? (
-                                isMulti ? (
-                                  <Check
-                                    className="h-3.5 w-3.5"
-                                    strokeWidth={3}
-                                    style={{ color: 'var(--on-accent)' }}
-                                  />
-                                ) : (
-                                  <span
-                                    className="h-2.5 w-2.5 rounded-full"
-                                    style={{ backgroundColor: 'var(--accent-primary)' }}
-                                  />
-                                )
-                              ) : null}
-                            </span>
-
-                            <span className="min-w-0">
+                        <div key={val.id} className="flex items-stretch gap-2">
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            aria-pressed={active}
+                            onClick={() => handleOptionClick(group, val.id)}
+                            className="flex min-h-[52px] min-w-0 flex-1 items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-all duration-150 active:scale-[0.98] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                            style={{
+                              backgroundColor: active ? 'var(--accent-tint)' : 'var(--bg-surface)',
+                              borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)'
+                            }}
+                          >
+                            <span className="flex min-w-0 items-center gap-3">
                               <span
-                                className="block truncate text-[0.9375rem]"
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center border-2 transition-colors ${
+                                  isMulti ? 'rounded-md' : 'rounded-full'
+                                }`}
                                 style={{
-                                  fontWeight: active ? 600 : 500,
-                                  color: 'var(--text-primary)'
+                                  borderColor: active
+                                    ? 'var(--accent-primary)'
+                                    : 'var(--text-secondary)',
+                                  backgroundColor:
+                                    active && isMulti ? 'var(--accent-primary)' : 'transparent'
                                 }}
+                                aria-hidden="true"
                               >
-                                {val.label}
-                                {disabled ? (
+                                {active ? (
+                                  isMulti ? (
+                                    <Check
+                                      className="h-3.5 w-3.5"
+                                      strokeWidth={3}
+                                      style={{ color: 'var(--on-accent)' }}
+                                    />
+                                  ) : (
+                                    <span
+                                      className="h-2.5 w-2.5 rounded-full"
+                                      style={{ backgroundColor: 'var(--accent-primary)' }}
+                                    />
+                                  )
+                                ) : null}
+                              </span>
+
+                              <span className="min-w-0">
+                                <span
+                                  className="block truncate text-[0.9375rem]"
+                                  style={{
+                                    fontWeight: active ? 600 : 500,
+                                    color: 'var(--text-primary)'
+                                  }}
+                                >
+                                  {val.label}
+                                  {disabled ? (
+                                    <span
+                                      className="ml-1.5 text-[0.75rem]"
+                                      style={{ color: 'var(--signal-danger)' }}
+                                    >
+                                      (Sold out)
+                                    </span>
+                                  ) : null}
+                                </span>
+                                {milkTag ? (
                                   <span
-                                    className="ml-1.5 text-[0.75rem]"
-                                    style={{ color: 'var(--signal-danger)' }}
+                                    aria-hidden="true"
+                                    className="block text-[0.6875rem] font-medium"
+                                    style={{ color: 'var(--text-secondary)' }}
                                   >
-                                    (Sold out)
+                                    {milkTag}
                                   </span>
                                 ) : null}
                               </span>
-                              {milkTag ? (
-                                <span
-                                  aria-hidden="true"
-                                  className="block text-[0.6875rem] font-medium"
-                                  style={{ color: 'var(--text-secondary)' }}
-                                >
-                                  {milkTag}
-                                </span>
-                              ) : null}
                             </span>
-                          </span>
 
-                          {val.priceDeltaCents > 0 ? (
-                            <span
-                              className="tabular-nums shrink-0 rounded-full px-2 py-0.5 text-[0.75rem] font-bold"
+                            {val.priceDeltaCents > 0 ? (
+                              <span
+                                className="tabular-nums shrink-0 rounded-full px-2 py-0.5 text-[0.75rem] font-bold"
+                                style={{
+                                  backgroundColor: active ? 'var(--bg-surface)' : 'var(--bg-subtle)',
+                                  color: active ? 'var(--accent-primary)' : 'var(--text-secondary)'
+                                }}
+                              >
+                                {formatUsdDelta(val.priceDeltaCents * optionQty)}
+                              </span>
+                            ) : group.code === 'milk' ? (
+                              <span
+                                aria-hidden="true"
+                                className="shrink-0 text-[0.75rem] font-medium"
+                                style={{ color: 'var(--text-secondary)' }}
+                              >
+                                Included
+                              </span>
+                            ) : isMulti && !active ? (
+                              <Plus
+                                className="h-4 w-4 shrink-0"
+                                style={{ color: 'var(--text-secondary)' }}
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                          </button>
+
+                          {showMultiQtyStepper ? (
+                            <div
+                              role="group"
+                              aria-label={`${val.label} quantity`}
+                              className="flex min-h-[52px] shrink-0 items-center gap-1 rounded-2xl border px-1.5"
                               style={{
-                                backgroundColor: active ? 'var(--bg-surface)' : 'var(--bg-subtle)',
-                                color: active ? 'var(--accent-primary)' : 'var(--text-secondary)'
+                                backgroundColor: 'var(--accent-tint)',
+                                borderColor: 'var(--accent-primary)'
                               }}
                             >
-                              {formatUsdDelta(val.priceDeltaCents)}
-                            </span>
-                          ) : group.code === 'milk' ? (
-                            <span
-                              aria-hidden="true"
-                              className="shrink-0 text-[0.75rem] font-medium"
-                              style={{ color: 'var(--text-secondary)' }}
-                            >
-                              Included
-                            </span>
-                          ) : isMulti && !active ? (
-                            <Plus
-                              className="h-4 w-4 shrink-0"
-                              style={{ color: 'var(--text-secondary)' }}
-                              aria-hidden="true"
-                            />
+                              <button
+                                type="button"
+                                aria-label={`Less ${val.code}`}
+                                disabled={optionQty <= 1}
+                                onClick={() => handleOptionQuantityChange(val.id, -1, maxQty)}
+                                className="flex h-9 w-9 items-center justify-center rounded-xl transition-colors hover:bg-black/5 disabled:opacity-40 cursor-pointer"
+                                style={{ color: 'var(--accent-primary)' }}
+                              >
+                                <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              <span
+                                className="tabular-nums min-w-[1.75rem] text-center text-[0.875rem] font-bold"
+                                style={{ color: 'var(--accent-primary)' }}
+                              >
+                                {optionQty}×
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`More ${val.code}`}
+                                disabled={optionQty >= maxQty}
+                                onClick={() => handleOptionQuantityChange(val.id, 1, maxQty)}
+                                className="flex h-9 w-9 items-center justify-center rounded-xl transition-colors hover:bg-black/5 disabled:opacity-40 cursor-pointer"
+                                style={{ color: 'var(--accent-primary)' }}
+                              >
+                                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
                           ) : null}
-                        </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -955,7 +1242,11 @@ export function DrinkDetailPage() {
                 ? editItemId
                   ? `Update Bag · ${formatUsdCents(lineTotalCents)}`
                   : `Add to Cart · ${formatUsdCents(lineTotalCents)}`
-                : 'Currently Sold Out'}
+                : product.hiddenAtBranch
+                  ? 'Not Offered at Branch'
+                  : product.outsideAvailabilityWindow && product.availabilityWindowLabel
+                    ? `Available ${product.availabilityWindowLabel}`
+                    : 'Currently Sold Out'}
             </Button>
           </div>
         </div>

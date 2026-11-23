@@ -4,6 +4,164 @@ export type TemperatureMode = (typeof TEMPERATURE_MODES)[number];
 export const OPTION_SELECTION_TYPES = ['single', 'multi'] as const;
 export type OptionSelectionType = (typeof OPTION_SELECTION_TYPES)[number];
 
+export const ALLERGEN_CLAIM_STATUSES = ['unreviewed', 'merchant_verified'] as const;
+export type AllergenClaimStatus = (typeof ALLERGEN_CLAIM_STATUSES)[number];
+
+export const TAX_TREATMENTS = ['inclusive', 'exclusive'] as const;
+export type TaxTreatment = (typeof TAX_TREATMENTS)[number];
+
+export const BUNDLE_TYPES = ['fixed', 'configurable'] as const;
+export type BundleType = (typeof BUNDLE_TYPES)[number];
+
+export const AVAILABILITY_REASON_CODES = [
+  'PRODUCT_UNAVAILABLE',
+  'BRANCH_CLOSED',
+  'HIDDEN_AT_BRANCH',
+  'MANUAL_RESTRICTION',
+  'OUTSIDE_WINDOW',
+  'EQUIPMENT_UNAVAILABLE',
+  'INGREDIENT_OUT_OF_STOCK',
+  'BUNDLE_CONFIGURATION_CHANGED'
+] as const;
+export type AvailabilityReasonCode = (typeof AVAILABILITY_REASON_CODES)[number];
+
+export const CMS_PUBLISH_STATUSES = ['draft', 'scheduled', 'published'] as const;
+export type CmsPublishStatus = (typeof CMS_PUBLISH_STATUSES)[number];
+
+export const MEDIA_FOLDERS = ['drinks', 'foods', 'banners', 'logos', 'gallery'] as const;
+export type MediaFolder = (typeof MEDIA_FOLDERS)[number];
+
+export const CUSTOM_DOMAIN_VERIFICATION_STATUSES = ['pending_dns', 'verified', 'failed'] as const;
+export type CustomDomainVerificationStatus = (typeof CUSTOM_DOMAIN_VERIFICATION_STATUSES)[number];
+
+export const ALLERGEN_TAGS = [
+  'dairy',
+  'nuts',
+  'peanuts',
+  'gluten',
+  'soy',
+  'eggs',
+  'sesame'
+] as const;
+export type AllergenTag = (typeof ALLERGEN_TAGS)[number];
+
+export const DIETARY_TAGS = [
+  'vegan',
+  'vegetarian',
+  'gluten_free',
+  'dairy_free',
+  'nut_free',
+  'halal',
+  'caffeine_free',
+  'low_sugar'
+] as const;
+export type DietaryTag = (typeof DIETARY_TAGS)[number];
+
+export const RECIPE_UNITS = ['g', 'ml', 'shot', 'pump', 'pc', 'oz', 'tbsp', 'tsp'] as const;
+export type RecipeUnit = (typeof RECIPE_UNITS)[number];
+
+export const ALLERGEN_TAG_LABELS: Record<AllergenTag, { en: string; km: string }> = {
+  dairy: { en: 'Dairy', km: 'ទឹកដោះគោ' },
+  nuts: { en: 'Tree Nuts', km: 'គ្រាប់ធញ្ញជាតិ' },
+  peanuts: { en: 'Peanuts', km: 'សណ្តែកដី' },
+  gluten: { en: 'Gluten', km: 'ក្លូតែន' },
+  soy: { en: 'Soy', km: 'សណ្តែកសៀង' },
+  eggs: { en: 'Eggs', km: 'ស៊ុត' },
+  sesame: { en: 'Sesame', km: 'ល្ង' }
+};
+
+export const DIETARY_TAG_LABELS: Record<DietaryTag, { en: string; km: string }> = {
+  vegan: { en: 'Vegan', km: 'បួសសុទ្ធ' },
+  vegetarian: { en: 'Vegetarian', km: 'បួស' },
+  gluten_free: { en: 'Gluten-Free', km: 'គ្មានក្លូតែន' },
+  dairy_free: { en: 'Dairy-Free', km: 'គ្មានទឹកដោះគោ' },
+  nut_free: { en: 'Nut-Free', km: 'គ្មានគ្រាប់ធញ្ញជាតិ' },
+  halal: { en: 'Halal', km: 'ហាឡាល់' },
+  caffeine_free: { en: 'Caffeine-Free', km: 'គ្មានកាហ្វេអ៊ីន' },
+  low_sugar: { en: 'Low Sugar', km: 'ស្ករតិច' }
+};
+
+function parseDaypartMinutes(hhmm: string): number | null {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
+  if (!match) return null;
+  return Number.parseInt(match[1]!, 10) * 60 + Number.parseInt(match[2]!, 10);
+}
+
+function toValidDate(value: Date | string | null | undefined): Date | null {
+  if (!value) return null;
+  const d = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export function evaluateProductWindowAvailability(
+  window: {
+    availableFromTime?: string | null;
+    availableUntilTime?: string | null;
+    startsAt?: Date | string | null;
+    endsAt?: Date | string | null;
+  },
+  now: Date = new Date()
+): { activeNow: boolean; windowLabel: string | null; unavailableReason: string | null } {
+  const fromTime = window.availableFromTime?.trim() || null;
+  const untilTime = window.availableUntilTime?.trim() || null;
+  const startDate = toValidDate(window.startsAt);
+  const endDate = toValidDate(window.endsAt);
+
+  const daypartLabel = fromTime && untilTime ? `${fromTime}–${untilTime}` : null;
+  const seasonalLabel =
+    startDate && endDate
+      ? `${startDate.toISOString().slice(0, 10)}–${endDate.toISOString().slice(0, 10)}`
+      : startDate
+        ? `From ${startDate.toISOString().slice(0, 10)}`
+        : endDate
+          ? `Until ${endDate.toISOString().slice(0, 10)}`
+          : null;
+  const windowLabel = daypartLabel ?? seasonalLabel;
+
+  if (startDate && now.getTime() < startDate.getTime()) {
+    return {
+      activeNow: false,
+      windowLabel,
+      unavailableReason: `Available starting ${startDate.toISOString().slice(0, 10)}.`
+    };
+  }
+
+  if (endDate && now.getTime() > endDate.getTime()) {
+    return {
+      activeNow: false,
+      windowLabel,
+      unavailableReason: `Seasonal availability ended ${endDate.toISOString().slice(0, 10)}.`
+    };
+  }
+
+  if (fromTime && untilTime) {
+    const fromMin = parseDaypartMinutes(fromTime);
+    const untilMin = parseDaypartMinutes(untilTime);
+    if (fromMin !== null && untilMin !== null) {
+      const cambodiaMinutes = (now.getUTCHours() * 60 + now.getUTCMinutes() + 420) % 1440;
+      const inWindow =
+        fromMin < untilMin
+          ? cambodiaMinutes >= fromMin && cambodiaMinutes <= untilMin
+          : fromMin > untilMin
+            ? cambodiaMinutes >= fromMin || cambodiaMinutes <= untilMin
+            : false;
+      if (!inWindow) {
+        return {
+          activeNow: false,
+          windowLabel,
+          unavailableReason: `Available daily ${fromTime}–${untilTime} (ICT).`
+        };
+      }
+    }
+  }
+
+  return {
+    activeNow: true,
+    windowLabel,
+    unavailableReason: null
+  };
+}
+
 export const ORDER_STATUSES = [
   'pending_payment',
   'paid',

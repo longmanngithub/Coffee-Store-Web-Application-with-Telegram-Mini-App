@@ -1,12 +1,14 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CakeSlice,
+  Check,
   ChevronDown,
   Clock,
   Coffee,
   Croissant,
   CupSoda,
   Flame,
+  Layers,
   Leaf,
   MapPin,
   Plus,
@@ -22,17 +24,26 @@ import {
 import { memo, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import Fuse from 'fuse.js';
-import { formatUsdCents, type ProductSummaryDto } from '@coffee/shared';
+import {
+  DIETARY_TAG_LABELS,
+  formatUsdCents,
+  type ProductBundleDto,
+  type ProductSummaryDto
+} from '@coffee/shared';
+import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
+import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { MenuPageSkeleton } from '../../design-system/PageSkeletons.js';
 import { SoldOutBadge } from '../../design-system/StatusBadge.js';
+import { useToast } from '../../design-system/ToastContext.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
-import { api } from '../../lib/apiClient.js';
+import { api, ApiClientError } from '../../lib/apiClient.js';
 import { useI18n } from '../../lib/i18n.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
 import { PickupLocationPickerModal } from '../map/PickupLocationPickerModal.js';
+import { SavedFavoritesSection } from '../favorites/SavedFavoritesSection.js';
 import { PromoBanner } from './PromoBanner.js';
 
 const FOOD_CATEGORY_SLUGS = new Set([
@@ -67,18 +78,84 @@ export function MenuPage() {
   const { locale } = useI18n();
   const toTenant = (p: string) => buildMerchantPath(p, merchantSlug);
   const { locations, selectedLocation } = usePickupLocation();
+  const branchId = selectedLocation?.id;
+  const qc = useQueryClient();
+  const { showToast } = useToast();
   const [menuKind, setMenuKind] = useState<'all' | 'drinks' | 'food'>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [locationPickerOpen, setLocationPickerOpen] = useState(false);
+  const [activeBundle, setActiveBundle] = useState<ProductBundleDto | null>(null);
+  const [bundleSelections, setBundleSelections] = useState<Record<string, string>>({});
+  const [comboError, setComboError] = useState<string | null>(null);
   const menuSectionRef = useRef<HTMLElement | null>(null);
 
   const menuQuery = useQuery({
-    queryKey: ['menu', merchantSlug ?? 'kampot-coffee', locale],
-    queryFn: () => api.menu.list()
+    queryKey: ['menu', merchantSlug ?? 'kampot-coffee', locale, branchId ?? null],
+    queryFn: () => api.menu.list(branchId ? { branchId } : undefined)
   });
 
+  const storefrontQuery = useQuery({
+    queryKey: ['storefront', merchantSlug ?? 'kampot-coffee', branchId ?? null],
+    queryFn: () => api.storefront.get(branchId ? { branchId } : undefined).catch(() => null),
+    retry: false
+  });
+
+  const bundlesQuery = useQuery({
+    queryKey: ['bundles', merchantSlug ?? 'kampot-coffee', branchId ?? null],
+    queryFn: () => api.bundles.list(branchId ? { branchId } : undefined).catch(() => null),
+    retry: false
+  });
+
+  const addBundleMutation = useMutation({
+    mutationFn: (bundle: ProductBundleDto) =>
+      api.cart.addBundle({
+        bundleId: bundle.id,
+        ...(branchId ? { branchId } : {}),
+        quantity: 1,
+        selections: bundle.slots.map((slot) => {
+          const pickedProductId =
+            bundleSelections[slot.id] ??
+            slot.items.find((i) => i.isDefault && i.isAvailable)?.productId ??
+            slot.items.find((i) => i.isAvailable)?.productId ??
+            slot.items[0]?.productId ??
+            '';
+          return {
+            slotId: slot.id,
+            productId: pickedProductId
+          };
+        })
+      }),
+    onSuccess: (res) => {
+      setComboError(null);
+      setActiveBundle(null);
+      qc.setQueryData(['cart', getActiveMerchantSlug(), branchId ?? null], res.cart);
+      void qc.invalidateQueries({ queryKey: ['cart'] });
+      showToast('Combo added to your bag');
+    },
+    onError: (err) => {
+      setComboError(err instanceof ApiClientError ? err.message : 'Unable to add combo right now.');
+    }
+  });
+
+  function openBundleModal(bundle: ProductBundleDto) {
+    const defaults: Record<string, string> = {};
+    for (const slot of bundle.slots) {
+      const def =
+        slot.items.find((i) => i.isDefault && i.isAvailable) ??
+        slot.items.find((i) => i.isAvailable) ??
+        slot.items[0];
+      if (def) defaults[slot.id] = def.productId;
+    }
+    setBundleSelections(defaults);
+    setComboError(null);
+    setActiveBundle(bundle);
+  }
+
   const allProducts = menuQuery.data?.products ?? [];
+  const collections = (storefrontQuery.data?.collections ?? []).filter((c) => c.isVisibleNow !== false);
+  const cmsPages = (storefrontQuery.data?.pages ?? []).filter((p) => p.isVisibleNow !== false);
+  const bundles = bundlesQuery.data?.bundles ?? [];
 
   const filteredProducts = useMemo(() => {
     const baseProducts = allProducts.filter((p) => {
@@ -358,6 +435,245 @@ export function MenuPage() {
         />
       ) : null}
 
+      {/* Saved Favorites (1-tap reorder for signed-in / guest shoppers with saved drinks) */}
+      {isDefaultView ? <SavedFavoritesSection compact hideWhenEmpty /> : null}
+
+      {/* Storefront CMS Collections, Pages & Configurable Combo Bundles */}
+      {isDefaultView && (collections.length > 0 || cmsPages.length > 0 || bundles.length > 0) ? (
+        <section aria-label="Curated collections and combo deals" className="space-y-4">
+          {collections.length > 0 ? (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[1rem] font-bold tracking-tight flex items-center gap-2">
+                  <Sparkles className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+                  <span>Featured Collections</span>
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {collections.map((col) => (
+                  <div
+                    key={col.id}
+                    className="rounded-2xl border p-4 space-y-2"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)'
+                    }}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-[0.9375rem] font-bold" style={{ color: 'var(--text-primary)' }}>
+                          {col.title}
+                        </p>
+                        {col.subtitle ? (
+                          <p className="text-[0.75rem]" style={{ color: 'var(--text-muted)' }}>
+                            {col.subtitle}
+                          </p>
+                        ) : null}
+                      </div>
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                        style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                      >
+                        {(col.products?.length ?? col.productIds.length)} items
+                      </span>
+                    </div>
+                    {col.products && col.products.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {col.products.slice(0, 4).map((prod) => (
+                          <Link
+                            key={prod.id}
+                            to={toTenant(`/drink/${prod.slug}`)}
+                            className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[0.75rem] font-medium hover:underline"
+                            style={{
+                              borderColor: 'var(--border-subtle)',
+                              backgroundColor: 'var(--bg-subtle)',
+                              color: 'var(--text-primary)'
+                            }}
+                          >
+                            <span>{prod.name}</span>
+                            <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                              {formatUsdCents(prod.scheduledPriceCents ?? prod.basePriceCents)}
+                            </span>
+                          </Link>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {cmsPages.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {cmsPages.map((pg) => (
+                <Link
+                  key={pg.id}
+                  to={toTenant(`/pages/${pg.slug}`)}
+                  className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[0.8125rem] font-semibold hover:underline"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-primary)'
+                  }}
+                >
+                  <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+                  <span>{pg.title}</span>
+                </Link>
+              ))}
+            </div>
+          ) : null}
+
+          {bundles.length > 0 ? (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[1rem] font-bold tracking-tight flex items-center gap-2">
+                  <Layers className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+                  <span>Combo Deals</span>
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {bundles.map((bundle) => (
+                  <div
+                    key={bundle.id}
+                    className="rounded-2xl border p-4 flex flex-col justify-between gap-3"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)'
+                    }}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-[0.9375rem] font-bold" style={{ color: 'var(--text-primary)' }}>
+                          {bundle.name}
+                        </p>
+                        <span className="text-[0.9375rem] font-bold tabular-nums" style={{ color: 'var(--accent-primary)' }}>
+                          {formatUsdCents(bundle.bundlePriceCents)}
+                        </span>
+                      </div>
+                      <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                        {bundle.description}
+                      </p>
+                      <p className="text-[0.6875rem]" style={{ color: 'var(--text-muted)' }}>
+                        Includes {bundle.slots.map((s) => s.slotName).join(' + ')}
+                      </p>
+                      {!bundle.isAvailableNow && bundle.unavailableReason ? (
+                        <p className="text-[0.75rem] font-semibold" style={{ color: 'var(--signal-sold-out)' }}>
+                          {bundle.unavailableReason}
+                        </p>
+                      ) : null}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={!bundle.isAvailableNow}
+                      onClick={() => openBundleModal(bundle)}
+                    >
+                      Configure &amp; Add Combo
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <ModalDialog
+            open={Boolean(activeBundle)}
+            onOpenChange={(open) => {
+              if (!open) {
+                setActiveBundle(null);
+                setComboError(null);
+              }
+            }}
+            title={activeBundle ? activeBundle.name : 'Configure Combo'}
+            description={activeBundle?.description}
+          >
+            {activeBundle ? (
+              <div className="space-y-4">
+                {comboError ? (
+                  <p
+                    className="rounded-xl border px-3 py-2 text-[0.8125rem] font-medium"
+                    style={{
+                      borderColor: 'var(--signal-sold-out)',
+                      color: 'var(--signal-sold-out)'
+                    }}
+                  >
+                    {comboError}
+                  </p>
+                ) : null}
+                {activeBundle.slots.map((slot) => (
+                  <div key={slot.id} className="space-y-1.5">
+                    <p className="text-[0.8125rem] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {slot.slotName}
+                    </p>
+                    <div className="space-y-1.5">
+                      {slot.items.map((item) => {
+                        const selected = bundleSelections[slot.id] === item.productId;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            disabled={!item.isAvailable}
+                            onClick={() =>
+                              setBundleSelections((prev) => ({
+                                ...prev,
+                                [slot.id]: item.productId
+                              }))
+                            }
+                            className="flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-[0.8125rem] transition-colors disabled:opacity-50"
+                            style={{
+                              borderColor: selected ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                              backgroundColor: selected ? 'var(--accent-soft)' : 'var(--bg-surface)'
+                            }}
+                          >
+                            <span className="flex items-center gap-2 font-medium">
+                              {selected ? (
+                                <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+                              ) : null}
+                              <span>{item.productName}</span>
+                              {!item.isAvailable && item.unavailableReason ? (
+                                <span className="text-[0.6875rem]" style={{ color: 'var(--signal-sold-out)' }}>
+                                  ({item.unavailableReason})
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                              {item.surchargeCents > 0 ? `+${formatUsdCents(item.surchargeCents)}` : 'Included'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                <div className="flex flex-wrap justify-end gap-2 pt-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setActiveBundle(null);
+                      setComboError(null);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    loading={addBundleMutation.isPending}
+                    onClick={() => addBundleMutation.mutate(activeBundle)}
+                  >
+                    Add Combo to Bag
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </ModalDialog>
+        </section>
+      ) : null}
+
       {/* Drinks vs Food Segmented Switcher & Category Filter Strip */}
       <section aria-label="Menu categories" className="space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -553,6 +869,9 @@ const ProductGridItem = memo(function ProductGridItem({
   product: ProductSummaryDto;
   index: number;
 }) {
+  const { locale } = useI18n();
+  const primaryDietary = product.dietaryTags?.[0];
+
   return (
     <Link
       to={buildMerchantPath(`/drink/${product.slug}`, getActiveMerchantSlug())}
@@ -570,9 +889,42 @@ const ProductGridItem = memo(function ProductGridItem({
           <h3 className="line-clamp-2 text-[0.9375rem] font-semibold leading-snug">
             {product.name}
           </h3>
-          {!product.isAvailable ? (
-            <div className="mt-1">
-              <SoldOutBadge />
+          {!product.isAvailable || product.availabilityWindowLabel || primaryDietary ? (
+            <div className="mt-1 flex flex-wrap items-center gap-1">
+              {!product.isAvailable ? <SoldOutBadge /> : null}
+              {product.activePriceLabel ? (
+                <span
+                  className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--accent-tint)',
+                    color: 'var(--accent-primary)'
+                  }}
+                >
+                  {product.activePriceLabel}
+                </span>
+              ) : null}
+              {product.availabilityWindowLabel ? (
+                <span
+                  className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--text-secondary)'
+                  }}
+                >
+                  {product.availabilityWindowLabel}
+                </span>
+              ) : null}
+              {primaryDietary ? (
+                <span
+                  className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--accent-tint)',
+                    color: 'var(--accent-primary)'
+                  }}
+                >
+                  {DIETARY_TAG_LABELS[primaryDietary][locale]}
+                </span>
+              ) : null}
             </div>
           ) : null}
         </div>

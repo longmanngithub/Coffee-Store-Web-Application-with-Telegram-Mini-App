@@ -10,6 +10,8 @@ import {
 import type { AppDb } from '../../db/client.js';
 import { KAMPOT_MERCHANT_ID, KAMPOT_MERCHANT_SLUG, merchants } from '../../db/merchantsSchema.js';
 import { merchantCustomers } from '../../db/domain1Schema.js';
+import { merchantCustomDomains } from '../../db/domain2Schema.js';
+import { AppError } from '../../lib/errors.js';
 
 export interface ResolvedMerchantContext {
   merchantId: string;
@@ -23,6 +25,32 @@ export interface ResolvedMerchantContext {
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+let activeDeploymentMerchantSlug = KAMPOT_MERCHANT_SLUG;
+let allowedFrontendHostnames = new Set<string>(['localhost', '127.0.0.1', '[::1]']);
+
+export function configureSingleMerchantDeployment(params: {
+  activeMerchantSlug: string;
+  frontendOrigins?: string[];
+}): void {
+  activeDeploymentMerchantSlug = params.activeMerchantSlug.trim().toLowerCase() || KAMPOT_MERCHANT_SLUG;
+  const hosts = new Set<string>(['localhost', '127.0.0.1', '[::1]']);
+  for (const origin of params.frontendOrigins ?? []) {
+    try {
+      const parsed = new URL(origin);
+      if (parsed.hostname) {
+        hosts.add(parsed.hostname.toLowerCase());
+      }
+    } catch {
+      // Ignore malformed origin strings
+    }
+  }
+  allowedFrontendHostnames = hosts;
+}
+
+export function getActiveDeploymentMerchantSlug(): string {
+  return activeDeploymentMerchantSlug;
+}
+
 function readHeaderString(val: string | string[] | undefined): string | null {
   if (typeof val === 'string' && val.trim().length > 0) {
     return val.trim();
@@ -34,12 +62,8 @@ function readHeaderString(val: string | string[] | undefined): string | null {
 }
 
 /**
- * Resolve the requested merchant from (in priority order):
- * 1) `:merchantSlug` path parameter (/api/m/:merchantSlug/...)
- * 2) `X-Merchant-Slug` header
- * 3) `X-Merchant-Id` header
- * 4) `merchantSlug` query parameter (used by EventSource SSE)
- * 5) Default `kampot-coffee` for legacy unprefixed endpoints
+ * Resolve the single active merchant configured by `ACTIVE_MERCHANT_SLUG` (default: `kampot-coffee`).
+ * Any path, header, query parameter, or host mapping targeting another business returns `null` (`404`).
  */
 export async function resolveMerchantFromRequest(
   db: AppDb,
@@ -49,53 +73,89 @@ export async function resolveMerchantFromRequest(
   const params = (request.params ?? {}) as Record<string, unknown>;
   const query = (request.query ?? {}) as Record<string, unknown>;
 
+  let [activeRow] = await db
+    .select()
+    .from(merchants)
+    .where(eq(merchants.slug, activeDeploymentMerchantSlug))
+    .limit(1);
+
+  if (!activeRow && activeDeploymentMerchantSlug === KAMPOT_MERCHANT_SLUG) {
+    const [byId] = await db
+      .select()
+      .from(merchants)
+      .where(eq(merchants.id, KAMPOT_MERCHANT_ID))
+      .limit(1);
+    activeRow = byId;
+  }
+
+  if (!activeRow) {
+    return null;
+  }
+
+  const expectedSlug = activeRow.slug.toLowerCase();
+  const expectedId = activeRow.id.toLowerCase();
+
   const paramSlug = typeof params.merchantSlug === 'string' ? params.merchantSlug.trim() : null;
   const headerSlug = readHeaderString(request.headers['x-merchant-slug']);
   const querySlug = typeof query.merchantSlug === 'string' ? query.merchantSlug.trim() : null;
   const headerId = readHeaderString(request.headers['x-merchant-id']);
 
-  const candidateSlug = paramSlug || headerSlug || querySlug;
-
-  let row: typeof merchants.$inferSelect | undefined;
-  if (candidateSlug) {
-    const parsedSlug = slugParamSchema.safeParse(candidateSlug);
-    if (!parsedSlug.success) {
+  for (const selectorSlug of [paramSlug, headerSlug, querySlug]) {
+    if (!selectorSlug) continue;
+    const parsed = slugParamSchema.safeParse(selectorSlug);
+    if (!parsed.success || parsed.data.toLowerCase() !== expectedSlug) {
       return null;
     }
-    const [found] = await db
+  }
+
+  if (headerId && (!UUID_REGEX.test(headerId) || headerId.toLowerCase() !== expectedId)) {
+    return null;
+  }
+
+  const customDomainHeader = readHeaderString(request.headers['x-custom-domain']);
+  const forwardedHost = readHeaderString(request.headers['x-forwarded-host']);
+  const rawHost = customDomainHeader || forwardedHost || readHeaderString(request.headers.host);
+  const candidateHostname = rawHost ? rawHost.split(':')[0]!.trim().toLowerCase() : null;
+  const isLocalHost =
+    !candidateHostname ||
+    candidateHostname === 'localhost' ||
+    candidateHostname === '127.0.0.1' ||
+    candidateHostname === '[::1]';
+
+  if (
+    customDomainHeader ||
+    (candidateHostname && !isLocalHost && !allowedFrontendHostnames.has(candidateHostname))
+  ) {
+    if (!candidateHostname) {
+      return null;
+    }
+    const [domainRow] = await db
       .select()
-      .from(merchants)
-      .where(eq(merchants.slug, parsedSlug.data))
+      .from(merchantCustomDomains)
+      .where(eq(merchantCustomDomains.hostname, candidateHostname))
       .limit(1);
-    row = found;
-  } else if (headerId && UUID_REGEX.test(headerId)) {
-    const [found] = await db
-      .select()
-      .from(merchants)
-      .where(eq(merchants.id, headerId))
-      .limit(1);
-    row = found;
-  } else {
-    const [found] = await db
-      .select()
-      .from(merchants)
-      .where(eq(merchants.id, KAMPOT_MERCHANT_ID))
-      .limit(1);
-    if (found) {
-      row = found;
-    } else {
-      const [bySlug] = await db
-        .select()
-        .from(merchants)
-        .where(eq(merchants.slug, KAMPOT_MERCHANT_SLUG))
-        .limit(1);
-      row = bySlug;
+
+    if (!domainRow || domainRow.merchantId.toLowerCase() !== expectedId) {
+      return null;
+    }
+    if (domainRow.verificationStatus !== 'verified') {
+      throw new AppError(
+        403,
+        'UNVERIFIED_CUSTOM_DOMAIN',
+        `Custom storefront domain ${domainRow.hostname} has not completed DNS verification.`
+      );
+    }
+    const forwardedProto = readHeaderString(request.headers['x-forwarded-proto'])?.toLowerCase();
+    if (domainRow.httpsStatus !== 'provisioned' || forwardedProto === 'http') {
+      throw new AppError(
+        403,
+        'CUSTOM_DOMAIN_HTTPS_REQUIRED',
+        `Verified custom domain ${domainRow.hostname} requires HTTPS.`
+      );
     }
   }
 
-  if (!row) {
-    return null;
-  }
+  const row = activeRow;
 
   const status = row.status as MerchantStatus;
   if (!options.allowInactiveForStaffOrPlatform && status !== 'active') {

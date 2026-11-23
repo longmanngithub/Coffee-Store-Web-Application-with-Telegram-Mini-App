@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ReactNode } from 'react';
-import { Navigate, Route, Routes } from 'react-router';
+import { Navigate, Route, Routes, useParams } from 'react-router';
 import {
   AuthPageSkeleton,
   StaffAvailabilitySkeleton,
@@ -57,6 +57,11 @@ function withStaffLazy(node: ReactNode, fallback: ReactNode) {
 }
 
 export function StaffPortalRoutes() {
+  const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
+  if (merchantSlug && merchantSlug.toLowerCase() !== 'kampot-coffee') {
+    return <Navigate to="/staff/dashboard" replace />;
+  }
+
   return (
     <StaffAuthProvider>
       <Routes>

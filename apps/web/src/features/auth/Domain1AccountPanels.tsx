@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Building2, Download, KeyRound, Monitor, ShieldCheck, Trash2 } from 'lucide-react';
+import { Building2, Download, KeyRound, Monitor, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import type { CustomerDto, MarketingConsentStatus, MfaSetupDto } from '@coffee/shared';
@@ -108,28 +108,20 @@ export function Domain1AccountPanels({
   });
 
   const consentStatus = privacyQuery.data?.marketingConsentStatus ?? customer.marketingConsentStatus ?? 'not_asked';
+  const kampotMemberships = (customer.merchantMemberships ?? []).filter(
+    (m) => m.merchantSlug === 'kampot-coffee'
+  );
 
   return (
     <div className="space-y-6">
-      {/* Multi-Business & Platform Memberships */}
-      {(customer.merchantMemberships && customer.merchantMemberships.length > 0) || customer.platformRole ? (
-        <section aria-label="Business memberships" className="space-y-2">
+      {/* Kampot Coffee Staff Access */}
+      {kampotMemberships.length > 0 ? (
+        <section aria-label="Kampot Coffee staff access" className="space-y-2">
           <div className="px-1 text-[0.75rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-            Businesses &amp; Operator Access
+            Kampot Coffee Staff Access
           </div>
           <div className="surface-card rounded-2xl p-4 space-y-2.5">
-            {customer.platformRole ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-                <div className="flex items-center gap-2 text-[0.875rem] font-semibold">
-                  <ShieldCheck className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
-                  <span>Platform Operator ({customer.platformRole})</span>
-                </div>
-                <Link to="/platform">
-                  <Button size="sm" variant="secondary">Open Platform Console</Button>
-                </Link>
-              </div>
-            ) : null}
-            {(customer.merchantMemberships ?? []).map((m) => (
+            {kampotMemberships.map((m) => (
               <div
                 key={m.membershipId}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5"
@@ -144,9 +136,7 @@ export function Domain1AccountPanels({
                     Role: {m.roleName} · Scope: {m.branchScopeMode === 'all_branches' ? 'All branches' : `${m.branchIds.length} branch(es)`}
                   </div>
                 </div>
-                <Link
-                  to={m.merchantSlug === 'kampot-coffee' ? '/staff/orders' : `/m/${m.merchantSlug}/staff/orders`}
-                >
+                <Link to="/staff/orders">
                   <Button size="sm" variant="secondary">Staff Portal</Button>
                 </Link>
               </div>

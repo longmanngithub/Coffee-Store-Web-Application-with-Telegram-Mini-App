@@ -39,11 +39,14 @@ import {
   type CustomerAuthContext
 } from '../../middleware/auth.js';
 import {
-  getUserPlatformRole,
   listUserMerchantMemberships,
   resolveMerchantAccessForPrincipal
 } from '../access/guard.js';
-import { ensureMerchantCustomerRecord, resolveMerchantFromRequest } from '../tenancy/resolver.js';
+import {
+  ensureMerchantCustomerRecord,
+  getActiveDeploymentMerchantSlug,
+  resolveMerchantFromRequest
+} from '../tenancy/resolver.js';
 import { verifyTelegramInitData, verifyTelegramWidgetAuth } from '../telegram/verifyInitData.js';
 import {
   generateAccountLinkCode,
@@ -172,7 +175,7 @@ async function loadUnifiedCustomerDto(
     loadCustomerAuthMethods(db, customerRow.betterAuthUserId, false)
   ]);
 
-  const [[mfaRow], memberships, platformRole] = await Promise.all([
+  const [[mfaRow], rawMemberships] = await Promise.all([
     customerRow.betterAuthUserId
       ? db
           .select({ enabled: userMfaConfigs.enabled })
@@ -180,10 +183,11 @@ async function loadUnifiedCustomerDto(
           .where(eq(userMfaConfigs.authUserId, customerRow.betterAuthUserId))
           .limit(1)
       : Promise.resolve([undefined]),
-    listUserMerchantMemberships(db, customerRow.betterAuthUserId, linkedUser?.email ?? null),
-    getUserPlatformRole(db, customerRow.betterAuthUserId)
+    listUserMerchantMemberships(db, customerRow.betterAuthUserId, linkedUser?.email ?? null)
   ]);
 
+  const activeSlug = getActiveDeploymentMerchantSlug();
+  const memberships = rawMemberships.filter((m) => m.merchantSlug === activeSlug);
   const hasTelegram = Boolean(tgIdentity);
   const fullMethods = hasTelegram
     ? Array.from(new Set([...authMethods, 'telegram' as const]))
@@ -210,7 +214,7 @@ async function loadUnifiedCustomerDto(
     preferredLocale: customerRow.preferredLocale === 'km' ? 'km' : 'en',
     mfaEnabled: Boolean(mfaRow?.enabled),
     merchantMemberships: memberships,
-    platformRole
+    platformRole: null
   };
 }
 
@@ -244,7 +248,7 @@ export function registerAuthRoutes(
     });
     const baseDto = toCustomerDto(auth);
 
-    const [[custRow], [mfaRow], [mcRow], memberships, platformRole] = await Promise.all([
+    const [[custRow], [mfaRow], [mcRow], rawMemberships] = await Promise.all([
       db
         .select({ isGuest: customers.isGuest, preferredLocale: customers.preferredLocale })
         .from(customers)
@@ -269,9 +273,10 @@ export function registerAuthRoutes(
             )
             .limit(1)
         : Promise.resolve([undefined]),
-      listUserMerchantMemberships(db, auth.betterAuthUserId, auth.email),
-      getUserPlatformRole(db, auth.betterAuthUserId)
+      listUserMerchantMemberships(db, auth.betterAuthUserId, auth.email)
     ]);
+
+    const memberships = rawMemberships.filter((m) => m.merchantSlug === env.ACTIVE_MERCHANT_SLUG);
 
     return {
       customer: {
@@ -282,7 +287,7 @@ export function registerAuthRoutes(
         marketingConsentStatus:
           (mcRow?.marketingConsentStatus as CustomerDto['marketingConsentStatus']) ?? 'not_asked',
         merchantMemberships: memberships,
-        platformRole
+        platformRole: null
       }
     };
   });
@@ -303,17 +308,21 @@ export function registerAuthRoutes(
     const merchant = await resolveMerchantFromRequest(db, request, {
       allowInactiveForStaffOrPlatform: true
     });
-    const [access, platformRole] = await Promise.all([
-      merchant
-        ? resolveMerchantAccessForPrincipal(db, {
-            merchantId: merchant.merchantId,
-            authUserId: row.id,
-            staffUserId: null,
-            email: row.email
-          })
-        : Promise.resolve(null),
-      getUserPlatformRole(db, row.id)
-    ]);
+    if (!merchant) {
+      return reply.code(404).send({
+        error: {
+          code: 'MERCHANT_NOT_FOUND_OR_INACTIVE',
+          message: 'Storefront merchant not found or currently inactive.'
+        }
+      });
+    }
+
+    const access = await resolveMerchantAccessForPrincipal(db, {
+      merchantId: merchant.merchantId,
+      authUserId: row.id,
+      staffUserId: null,
+      email: row.email
+    });
 
     const baseStaff = mapStaffDto(row);
     return {
@@ -329,7 +338,7 @@ export function registerAuthRoutes(
               permissions: Array.from(access.permissions) as Domain1Permission[]
             }
           : {}),
-        platformRole
+        platformRole: null
       }
     };
   });

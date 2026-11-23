@@ -3,20 +3,33 @@ import type {
   AdminCustomerDetailResponseDto,
   AdminCustomerPlatformFilter,
   AdminCustomersListResponseDto,
+  AllergenClaimStatus,
+  AllergenTag,
   ApiErrorEnvelope,
   AuditLogEntryDto,
   AuthProvidersDto,
+  BranchEquipmentStatusDto,
+  BranchIngredientStockDto,
+  BranchProductOverrideDto,
   CartDto,
   CategoryDto,
   CustomerDto,
+  CustomerFavoriteDto,
   CutluyPaymentResponseDto,
   CutluyUsageDto,
+  DietaryTag,
+  DiscoveryMerchantDto,
+  DiscoveryProductDto,
   ManualPaymentMethod,
   MarketingConsentStatus,
+  MediaAssetDto,
+  MediaFolder,
   MenuResponseDto,
   MerchantApplicationDto,
+  MerchantCustomDomainDto,
   MerchantExchangeRateDto,
   MerchantMembershipSummaryDto,
+  MerchantPricingPolicyDto,
   MerchantRoleDto,
   MerchantSubscriptionDto,
   MfaSetupDto,
@@ -32,32 +45,44 @@ import type {
   PaymentProvidersConfigDto,
   PaymentVerificationRecordDto,
   PickupLocationDto,
+  PilotAvailabilityOverviewDto,
   PlatformRole,
+  PricingAdjustmentApprovalDto,
   PrivacyExportDto,
   PrivacyOverviewDto,
+  ProductAvailabilityRestrictionDto,
+  ProductBundleDto,
   ProductDetailDto,
+  ProductRecipeItemDto,
   ProductSummaryDto,
   PromoBannerDto,
+  RecipeUnit,
+  ReorderResponseDto,
   SaasPlanDto,
+  ScheduledPriceChangeDto,
   StaffRole,
   StaffUserDto,
   StoreSettingsDto,
+  StorefrontCollectionDto,
+  StorefrontPageDto,
+  StorefrontRedirectDto,
+  StorefrontResponseDto,
   SupportedCurrency,
   SupportedLocale,
+  TaxCategoryDto,
   TelegramLoginPollResponseDto,
   TelegramLoginRequestDto,
   TelegramWidgetAuthPayload,
   TemperatureMode,
   UserSessionDto
 } from '@coffee/shared';
-import { getActiveMerchantSlug } from './tenantPath.js';
+import { ACTIVE_MERCHANT_SLUG } from './tenantPath.js';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
 
 // Telegram Bearer token stays strictly in memory (never localStorage).
 let telegramSessionToken: string | null = null;
 let clientLocale: SupportedLocale = 'en';
-let explicitMerchantSlug: string | null = null;
 
 export function setClientLocale(locale: SupportedLocale): void {
   clientLocale = locale;
@@ -67,12 +92,12 @@ export function getClientLocale(): SupportedLocale {
   return clientLocale;
 }
 
-export function setExplicitMerchantSlug(slug: string | null): void {
-  explicitMerchantSlug = slug;
+export function setExplicitMerchantSlug(_slug: string | null): void {
+  // Single-business Kampot Coffee release: client requests stay anchored to Kampot Coffee.
 }
 
 export function resolveClientMerchantSlug(): string {
-  return explicitMerchantSlug ?? getActiveMerchantSlug() ?? 'kampot-coffee';
+  return ACTIVE_MERCHANT_SLUG;
 }
 
 export function setTelegramSessionToken(token: string | null): void {
@@ -147,8 +172,15 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export interface StaffMenuResponse {
+  locations?: PickupLocationDto[];
+  branchOverrides?: BranchProductOverrideDto[];
   categories: CategoryDto[];
-  products: Array<ProductSummaryDto & { optionGroups?: OptionGroupDto[] }>;
+  products: Array<
+    ProductSummaryDto & {
+      optionGroups?: OptionGroupDto[];
+      recipeItems?: ProductRecipeItemDto[];
+    }
+  >;
   optionGroups: Array<Omit<OptionGroupDto, 'defaultOptionValueId'>>;
 }
 
@@ -188,9 +220,17 @@ export const api = {
   },
 
   menu: {
-    list: () => request<MenuResponseDto>('/api/menu'),
-    detail: (slug: string) =>
-      request<{ product: ProductDetailDto }>(`/api/menu/${encodeURIComponent(slug)}`)
+    list: (params?: { branchId?: string; search?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.search) qs.set('search', params.search);
+      const query = qs.toString();
+      return request<MenuResponseDto>(query ? `/api/menu?${query}` : '/api/menu');
+    },
+    detail: (slug: string, params?: { branchId?: string }) => {
+      const qs = params?.branchId ? `?branchId=${encodeURIComponent(params.branchId)}` : '';
+      return request<{ product: ProductDetailDto }>(`/api/menu/${encodeURIComponent(slug)}${qs}`);
+    }
   },
 
   auth: {
@@ -314,14 +354,52 @@ export const api = {
   },
 
   cart: {
-    get: () => request<{ cart: CartDto }>('/api/cart'),
+    get: (params?: {
+      branchId?: string;
+      tipCents?: number;
+      adjustmentCode?: string;
+      checkoutCurrency?: SupportedCurrency;
+    }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.tipCents !== undefined && params.tipCents > 0) {
+        qs.set('tipCents', String(params.tipCents));
+      }
+      if (params?.adjustmentCode) qs.set('adjustmentCode', params.adjustmentCode);
+      if (params?.checkoutCurrency) qs.set('checkoutCurrency', params.checkoutCurrency);
+      const q = qs.toString();
+      return request<{ cart: CartDto }>(q ? `/api/cart?${q}` : '/api/cart');
+    },
     addItem: (payload: {
       productId: string;
       quantity: number;
       optionValueIds: string[];
+      optionQuantities?: Record<string, number>;
+      branchId?: string;
       specialInstructions?: string | null;
     }) =>
       request<{ cart: CartDto }>('/api/cart/items', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    addBundle: (payload: {
+      bundleId: string;
+      branchId?: string;
+      quantity?: number;
+      selections: Array<{
+        slotId: string;
+        productId: string;
+        optionValueIds?: string[];
+        optionQuantities?: Record<string, number>;
+        specialInstructions?: string | null;
+      }>;
+    }) =>
+      request<{ cart: CartDto; bundleInstanceKey: string }>('/api/cart/bundles', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    merge: (payload: { guestCustomerId: string; branchId?: string }) =>
+      request<{ mergedCount: number; cart: CartDto }>('/api/cart/merge', {
         method: 'POST',
         body: JSON.stringify(payload)
       }),
@@ -330,6 +408,8 @@ export const api = {
       payload: {
         quantity?: number;
         optionValueIds?: string[];
+        optionQuantities?: Record<string, number>;
+        branchId?: string;
         specialInstructions?: string | null;
       }
     ) =>
@@ -337,10 +417,38 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(payload)
       }),
-    removeItem: (itemId: string) =>
-      request<{ cart: CartDto }>(`/api/cart/items/${itemId}`, {
+    removeItem: (itemId: string, params?: { branchId?: string }) => {
+      const qs = params?.branchId ? `?branchId=${encodeURIComponent(params.branchId)}` : '';
+      return request<{ cart: CartDto }>(`/api/cart/items/${itemId}${qs}`, {
         method: 'DELETE'
-      })
+      });
+    },
+    updateBundle: (
+      bundleInstanceKey: string,
+      payload: {
+        bundleId: string;
+        branchId?: string;
+        quantity?: number;
+        selections: Array<{
+          slotId: string;
+          productId: string;
+          optionValueIds?: string[];
+          optionQuantities?: Record<string, number>;
+          specialInstructions?: string | null;
+        }>;
+      }
+    ) =>
+      request<{ cart: CartDto; bundleInstanceKey: string }>(
+        `/api/cart/bundles/${encodeURIComponent(bundleInstanceKey)}`,
+        { method: 'PUT', body: JSON.stringify(payload) }
+      ),
+    removeBundle: (bundleInstanceKey: string, params?: { branchId?: string }) => {
+      const qs = params?.branchId ? `?branchId=${encodeURIComponent(params.branchId)}` : '';
+      return request<{ cart: CartDto }>(
+        `/api/cart/bundles/${encodeURIComponent(bundleInstanceKey)}${qs}`,
+        { method: 'DELETE' }
+      );
+    }
   },
 
   orders: {
@@ -349,6 +457,9 @@ export const api = {
       contactPhone: string;
       pickupLocationId?: string;
       checkoutCurrency?: SupportedCurrency;
+      tipCents?: number;
+      adjustmentCode?: string;
+      expectedTotalCents?: number;
     }) =>
       request<{ order: OrderDto }>('/api/orders', {
         method: 'POST',
@@ -356,6 +467,14 @@ export const api = {
       }),
     list: () => request<{ orders: OrderDto[] }>('/api/orders'),
     get: (orderId: string) => request<{ order: OrderDto }>(`/api/orders/${orderId}`),
+    reorder: (
+      orderId: string,
+      payload: { branchId?: string; confirmChanges?: boolean; previewOnly?: boolean } = {}
+    ) =>
+      request<ReorderResponseDto>(`/api/orders/${orderId}/reorder`, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
     createPaymentIntent: (orderId: string) =>
       request<PaymentIntentResponseDto>(`/api/orders/${orderId}/payment-intent`, {
         method: 'POST'
@@ -371,6 +490,96 @@ export const api = {
     confirmPickup: (orderId: string) =>
       request<{ order: OrderDto }>(`/api/orders/${orderId}/confirm-pickup`, {
         method: 'POST'
+      })
+  },
+
+  bundles: {
+    list: (params?: { branchId?: string }) => {
+      const qs = params?.branchId ? `?branchId=${encodeURIComponent(params.branchId)}` : '';
+      return request<{ bundles: ProductBundleDto[] }>(`/api/bundles${qs}`);
+    }
+  },
+
+  storefront: {
+    get: (params?: { branchId?: string }) => {
+      const qs = params?.branchId ? `?branchId=${encodeURIComponent(params.branchId)}` : '';
+      return request<StorefrontResponseDto>(`/api/storefront${qs}`);
+    },
+    getPage: (slug: string) =>
+      request<{ page: StorefrontPageDto }>(`/api/storefront/pages/${encodeURIComponent(slug)}`)
+  },
+
+  discovery: {
+    merchants: (params?: {
+      q?: string;
+      lat?: number;
+      lng?: number;
+      maxDistanceKm?: number;
+      openNow?: boolean;
+      serviceMode?: 'pickup' | 'delivery';
+    }) => {
+      const qs = new URLSearchParams();
+      if (params?.q) qs.set('q', params.q);
+      if (params?.lat !== undefined) qs.set('lat', String(params.lat));
+      if (params?.lng !== undefined) qs.set('lng', String(params.lng));
+      if (params?.maxDistanceKm !== undefined) qs.set('maxDistanceKm', String(params.maxDistanceKm));
+      if (params?.openNow) qs.set('openNow', 'true');
+      if (params?.serviceMode) qs.set('serviceMode', params.serviceMode);
+      const q = qs.toString();
+      return request<{
+        merchants: DiscoveryMerchantDto[];
+        filters: { serviceMode: string; supportedServiceModes: string[] };
+        notice?: string;
+      }>(q ? `/api/discovery/merchants?${q}` : '/api/discovery/merchants');
+    },
+    products: (params?: {
+      q?: string;
+      dietaryTag?: string;
+      allergenExclude?: string;
+      maxPriceCents?: number;
+      lat?: number;
+      lng?: number;
+      maxDistanceKm?: number;
+      merchantSlug?: string;
+    }) => {
+      const qs = new URLSearchParams();
+      if (params?.q) qs.set('q', params.q);
+      if (params?.dietaryTag) qs.set('dietaryTag', params.dietaryTag);
+      if (params?.allergenExclude) qs.set('allergenExclude', params.allergenExclude);
+      if (params?.maxPriceCents !== undefined) qs.set('maxPriceCents', String(params.maxPriceCents));
+      if (params?.lat !== undefined) qs.set('lat', String(params.lat));
+      if (params?.lng !== undefined) qs.set('lng', String(params.lng));
+      if (params?.maxDistanceKm !== undefined) qs.set('maxDistanceKm', String(params.maxDistanceKm));
+      if (params?.merchantSlug) qs.set('merchantSlug', params.merchantSlug);
+      const q = qs.toString();
+      return request<{ products: DiscoveryProductDto[] }>(
+        q ? `/api/discovery/products?${q}` : '/api/discovery/products'
+      );
+    }
+  },
+
+  favorites: {
+    list: (params?: { branchId?: string }) => {
+      const qs = params?.branchId ? `?branchId=${encodeURIComponent(params.branchId)}` : '';
+      return request<{ favorites: CustomerFavoriteDto[] }>(`/api/favorites${qs}`);
+    },
+    create: (payload: {
+      productId: string;
+      label?: string;
+      optionValueIds?: string[];
+      optionQuantities?: Record<string, number>;
+      specialInstructions?: string | null;
+    }) =>
+      request<{ favorite: CustomerFavoriteDto }>('/api/favorites', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    remove: (favoriteId: string) =>
+      request<{ ok: boolean }>(`/api/favorites/${favoriteId}`, { method: 'DELETE' }),
+    addToCart: (favoriteId: string, payload?: { branchId?: string; quantity?: number }) =>
+      request<{ cart: CartDto }>(`/api/favorites/${favoriteId}/add-to-cart`, {
+        method: 'POST',
+        body: JSON.stringify(payload ?? {})
       })
   },
 
@@ -474,6 +683,18 @@ export const api = {
 
   staffMenu: {
     list: () => request<StaffMenuResponse>('/api/staff/menu'),
+    setBranchProductOverride: (
+      locationId: string,
+      productId: string,
+      payload: { isAvailable?: boolean | null; priceOverrideCents?: number | null }
+    ) =>
+      request<{ override: BranchProductOverrideDto }>(
+        `/api/staff/locations/${locationId}/products/${productId}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload)
+        }
+      ),
     toggleProduct: (productId: string, isAvailable: boolean) =>
       request<{ product: ProductDetailDto }>(
         `/api/staff/products/${productId}/availability`,
@@ -506,6 +727,23 @@ export const api = {
         defaultOptionValueId?: string | null;
         sortOrder?: number;
       }>;
+      allergens?: AllergenTag[];
+      dietaryTags?: DietaryTag[];
+      allergenClaimStatus?: AllergenClaimStatus;
+      requiredEquipmentCodes?: string[];
+      taxCategoryCode?: string | null;
+      availableFromTime?: string | null;
+      availableUntilTime?: string | null;
+      startsAt?: string | null;
+      endsAt?: string | null;
+      recipeItems?: Array<{
+        ingredientCode: string;
+        ingredientName: string;
+        unit: RecipeUnit;
+        quantityPerUnit: number;
+        optionValueId?: string | null;
+        sortOrder?: number;
+      }>;
     }) =>
       request<{ product: ProductDetailDto }>('/api/staff/products', {
         method: 'POST',
@@ -528,6 +766,23 @@ export const api = {
           optionGroupId: string;
           isRequired?: boolean;
           defaultOptionValueId?: string | null;
+          sortOrder?: number;
+        }>;
+        allergens: AllergenTag[];
+        dietaryTags: DietaryTag[];
+        allergenClaimStatus: AllergenClaimStatus;
+        requiredEquipmentCodes: string[];
+        taxCategoryCode: string | null;
+        availableFromTime: string | null;
+        availableUntilTime: string | null;
+        startsAt: string | null;
+        endsAt: string | null;
+        recipeItems: Array<{
+          ingredientCode: string;
+          ingredientName: string;
+          unit: RecipeUnit;
+          quantityPerUnit: number;
+          optionValueId?: string | null;
           sortOrder?: number;
         }>;
       }>
@@ -602,6 +857,9 @@ export const api = {
         onlyWhenIced?: boolean;
         isAvailable?: boolean;
         sortOrder?: number;
+        maxQuantity?: number;
+        allergens?: AllergenTag[];
+        dietaryTags?: DietaryTag[];
       }
     ) =>
       request<{ optionValue: OptionValueDto }>(`/api/staff/option-groups/${groupId}/values`, {
@@ -616,6 +874,9 @@ export const api = {
         onlyWhenIced: boolean;
         isAvailable: boolean;
         sortOrder: number;
+        maxQuantity: number;
+        allergens: AllergenTag[];
+        dietaryTags: DietaryTag[];
       }>
     ) =>
       request<{ optionValue: OptionValueDto }>(`/api/staff/option-values/${optionValueId}`, {
@@ -901,5 +1162,209 @@ export const api = {
         { method: 'POST', body: JSON.stringify(payload) }
       ),
     auditLogs: () => request<{ logs: AuditLogEntryDto[] }>('/api/platform/audit-logs')
+  },
+
+  staffPricing: {
+    get: () =>
+      request<{
+        policy: MerchantPricingPolicyDto;
+        taxCategories: TaxCategoryDto[];
+        scheduledPrices: ScheduledPriceChangeDto[];
+        approvals: PricingAdjustmentApprovalDto[];
+      }>('/api/staff/pricing'),
+    updatePolicy: (payload: {
+      defaultTaxCategoryCode?: string | null;
+      serviceChargeBps?: number;
+      serviceChargeLabel?: string;
+      allowTips?: boolean;
+      maxDiscountBpsWithoutApproval?: number;
+      taxCategories?: Array<{
+        code: string;
+        name: string;
+        rateBps: number;
+        treatment: 'inclusive' | 'exclusive';
+        isSyntheticStaging?: boolean;
+        isActive?: boolean;
+      }>;
+    }) =>
+      request<{ policy: MerchantPricingPolicyDto; taxCategories: TaxCategoryDto[] }>(
+        '/api/staff/pricing/policy',
+        { method: 'PUT', body: JSON.stringify(payload) }
+      ),
+    createScheduledPrice: (payload: {
+      productId: string;
+      branchId?: string | null;
+      priceCents: number;
+      label: string;
+      startsAt: string;
+      endsAt: string;
+      isActive?: boolean;
+    }) =>
+      request<{ scheduledPrice: ScheduledPriceChangeDto }>('/api/staff/pricing/scheduled', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    deleteScheduledPrice: (scheduleId: string) =>
+      request<{ ok: boolean }>(`/api/staff/pricing/scheduled/${scheduleId}`, {
+        method: 'DELETE'
+      }),
+    approveAdjustment: (payload: {
+      code: string;
+      discountCents: number;
+      reason: string;
+      expiresInHours?: number;
+    }) =>
+      request<{ approval: PricingAdjustmentApprovalDto }>(
+        '/api/staff/pricing/adjustments/approve',
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+  },
+
+  staffBundles: {
+    list: () => request<{ bundles: ProductBundleDto[] }>('/api/staff/bundles'),
+    create: (payload: Record<string, unknown>) =>
+      request<{ bundle: ProductBundleDto }>('/api/staff/bundles', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    update: (bundleId: string, payload: Record<string, unknown>) =>
+      request<{ bundle: ProductBundleDto }>(`/api/staff/bundles/${bundleId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    remove: (bundleId: string) =>
+      request<{ ok: boolean }>(`/api/staff/bundles/${bundleId}`, {
+        method: 'DELETE'
+      })
+  },
+
+  staffAvailability: {
+    pilotOverview: (branchId?: string) =>
+      request<{ overview: PilotAvailabilityOverviewDto }>(
+        branchId
+          ? `/api/staff/availability/pilot?branchId=${encodeURIComponent(branchId)}`
+          : '/api/staff/availability/pilot'
+      ),
+    setRestriction: (payload: {
+      productId: string;
+      branchId?: string | null;
+      isActive: boolean;
+      reasonCode?: string;
+      note?: string | null;
+      untilAt?: string | null;
+    }) =>
+      request<{ restriction: ProductAvailabilityRestrictionDto | null }>(
+        '/api/staff/availability/restrictions',
+        { method: 'PUT', body: JSON.stringify(payload) }
+      ),
+    setEquipment: (payload: {
+      branchId: string;
+      equipmentCode: string;
+      equipmentName: string;
+      isOperational: boolean;
+      note?: string | null;
+    }) =>
+      request<{ equipment: BranchEquipmentStatusDto }>('/api/staff/availability/equipment', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }),
+    setIngredientStock: (payload: {
+      branchId: string;
+      ingredientCode: string;
+      ingredientName: string;
+      unit?: RecipeUnit;
+      onHandQuantity: number;
+      reservedQuantity?: number;
+      isTrackingEnabled?: boolean;
+    }) =>
+      request<{ ingredient: BranchIngredientStockDto }>('/api/staff/availability/ingredients', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      })
+  },
+
+  staffMedia: {
+    list: (params?: { folder?: MediaFolder; tag?: string; includeArchived?: boolean }) => {
+      const qs = new URLSearchParams();
+      if (params?.folder) qs.set('folder', params.folder);
+      if (params?.tag) qs.set('tag', params.tag);
+      if (params?.includeArchived) qs.set('includeArchived', 'true');
+      const q = qs.toString();
+      return request<{ assets: MediaAssetDto[] }>(q ? `/api/staff/media?${q}` : '/api/staff/media');
+    },
+    upload: (payload: {
+      folder?: MediaFolder;
+      title: string;
+      altText: string;
+      altTextKm?: string | null;
+      tags?: string[];
+      imagePath: string;
+    }) =>
+      request<{ asset: MediaAssetDto }>('/api/staff/media', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    replace: (
+      assetId: string,
+      payload: { imagePath: string; altText?: string; altTextKm?: string | null }
+    ) =>
+      request<{ asset: MediaAssetDto }>(`/api/staff/media/${assetId}/replace`, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    remove: (assetId: string, force = false) =>
+      request<{ ok: boolean }>(`/api/staff/media/${assetId}${force ? '?force=true' : ''}`, {
+        method: 'DELETE'
+      })
+  },
+
+  staffStorefront: {
+    listCollections: () =>
+      request<{ collections: StorefrontCollectionDto[] }>('/api/staff/storefront/collections'),
+    createCollection: (payload: Record<string, unknown>) =>
+      request<{ collection: StorefrontCollectionDto }>('/api/staff/storefront/collections', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updateCollection: (collectionId: string, payload: Record<string, unknown>) =>
+      request<{ collection: StorefrontCollectionDto }>(
+        `/api/staff/storefront/collections/${collectionId}`,
+        { method: 'PATCH', body: JSON.stringify(payload) }
+      ),
+    listPages: () => request<{ pages: StorefrontPageDto[] }>('/api/staff/storefront/pages'),
+    createPage: (payload: Record<string, unknown>) =>
+      request<{ page: StorefrontPageDto }>('/api/staff/storefront/pages', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updatePage: (pageId: string, payload: Record<string, unknown>) =>
+      request<{ page: StorefrontPageDto }>(`/api/staff/storefront/pages/${pageId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    listRedirects: () =>
+      request<{ redirects: StorefrontRedirectDto[] }>('/api/staff/storefront/redirects'),
+    createRedirect: (payload: {
+      fromPath: string;
+      toPath: string;
+      statusCode?: 301 | 302;
+      isActive?: boolean;
+    }) =>
+      request<{ redirect: StorefrontRedirectDto }>('/api/staff/storefront/redirects', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    listDomains: () =>
+      request<{ domains: MerchantCustomDomainDto[] }>('/api/staff/storefront/domains'),
+    createDomain: (payload: { hostname: string; isPrimary?: boolean }) =>
+      request<{ domain: MerchantCustomDomainDto }>('/api/staff/storefront/domains', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    verifyDomain: (domainId: string, verificationToken: string) =>
+      request<{ domain: MerchantCustomDomainDto }>(
+        `/api/staff/storefront/domains/${domainId}/verify`,
+        { method: 'POST', body: JSON.stringify({ verificationToken }) }
+      )
   }
 };

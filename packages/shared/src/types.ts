@@ -1,9 +1,17 @@
 import type {
+  AllergenClaimStatus,
+  AllergenTag,
   AuthMethodType,
+  AvailabilityReasonCode,
   BranchScopeMode,
+  BundleType,
+  CmsPublishStatus,
+  CustomDomainVerificationStatus,
+  DietaryTag,
   Domain1Permission,
   ManualPaymentMethod,
   MarketingConsentStatus,
+  MediaFolder,
   MerchantApplicationStatus,
   MerchantRoleKey,
   MerchantStatus,
@@ -22,10 +30,12 @@ import type {
   PrivacyRequestStatus,
   PrivacyRequestType,
   ProviderEvidenceStatus,
+  RecipeUnit,
   SaasSubscriptionStatus,
   StaffRole,
   SupportedCurrency,
   SupportedLocale,
+  TaxTreatment,
   TemperatureMode,
   UserRole
 } from './enums.js';
@@ -76,6 +86,16 @@ export interface PickupLocationDto {
   translationsJson?: Record<string, unknown> | null;
 }
 
+export interface BranchProductOverrideDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  productId: string;
+  isAvailable: boolean | null;
+  priceOverrideCents: number | null;
+  updatedAt: string;
+}
+
 export interface CategoryDto {
   id: string;
   slug: string;
@@ -94,7 +114,22 @@ export interface OptionValueDto {
   onlyWhenIced: boolean;
   isAvailable: boolean;
   sortOrder: number;
+  maxQuantity?: number;
+  allergens?: AllergenTag[];
+  dietaryTags?: DietaryTag[];
+  allergenClaimStatus?: AllergenClaimStatus;
   translationsJson?: Record<string, unknown> | null;
+}
+
+export interface ProductRecipeItemDto {
+  id: string;
+  productId: string;
+  optionValueId: string | null;
+  ingredientCode: string;
+  ingredientName: string;
+  unit: RecipeUnit;
+  quantityPerUnit: number;
+  sortOrder: number;
 }
 
 export interface OptionGroupDto {
@@ -120,17 +155,34 @@ export interface ProductSummaryDto {
   description: string;
   imagePath: string | null;
   basePriceCents: number;
+  scheduledPriceCents?: number | null;
+  activePriceLabel?: string | null;
   currency: string;
   temperatureMode: TemperatureMode;
   isAvailable: boolean;
   isArchived: boolean;
   sortOrder: number;
   merchantId?: string;
+  allergens?: AllergenTag[];
+  dietaryTags?: DietaryTag[];
+  allergenClaimStatus?: AllergenClaimStatus;
+  requiredEquipmentCodes?: string[];
+  taxCategoryCode?: string | null;
+  availabilityReasonCode?: AvailabilityReasonCode | null;
+  unavailableReason?: string | null;
+  availableFromTime?: string | null;
+  availableUntilTime?: string | null;
+  startsAt?: string | null;
+  endsAt?: string | null;
+  outsideAvailabilityWindow?: boolean;
+  availabilityWindowLabel?: string | null;
   translationsJson?: Record<string, unknown> | null;
 }
 
 export interface ProductDetailDto extends ProductSummaryDto {
+  hiddenAtBranch?: boolean;
   optionGroups: OptionGroupDto[];
+  recipeItems?: ProductRecipeItemDto[];
 }
 
 export interface PromoBannerDto {
@@ -166,6 +218,7 @@ export interface CartItemOptionDto {
   groupName: string;
   label: string;
   priceDeltaCents: number;
+  quantity?: number;
 }
 
 export interface CartItemDto {
@@ -181,15 +234,23 @@ export interface CartItemDto {
   specialInstructions: string | null;
   isValid: boolean;
   unavailableReason: string | null;
+  availabilityReasonCode?: AvailabilityReasonCode | null;
+  bundleId?: string | null;
+  bundleInstanceKey?: string | null;
+  bundleNameSnapshot?: string | null;
+  bundleSlotNameSnapshot?: string | null;
+  allocatedUnitPriceCents?: number | null;
   options: CartItemOptionDto[];
 }
 
 export interface CartDto {
   id: string;
   currency: string;
+  branchId?: string | null;
   items: CartItemDto[];
   subtotalCents: number;
   totalItemsCount: number;
+  pricingBreakdown?: CheckoutPricingBreakdownDto | null;
 }
 
 export interface OrderItemOptionDto {
@@ -197,6 +258,7 @@ export interface OrderItemOptionDto {
   groupName: string;
   optionLabel: string;
   priceDeltaCents: number;
+  quantity?: number;
 }
 
 export interface OrderItemDto {
@@ -208,6 +270,11 @@ export interface OrderItemDto {
   unitTotalCents: number;
   lineTotalCents: number;
   specialInstructions: string | null;
+  bundleId?: string | null;
+  bundleInstanceKey?: string | null;
+  bundleNameSnapshot?: string | null;
+  bundleSlotNameSnapshot?: string | null;
+  allocatedDiscountCentsSnapshot?: number;
   options: OrderItemOptionDto[];
 }
 
@@ -279,6 +346,12 @@ export interface OrderDto {
   checkoutCurrency?: SupportedCurrency;
   checkoutTotalMinor?: number;
   exchangeRateKhrPerUsd?: number | null;
+  discountCents?: number;
+  serviceChargeCents?: number;
+  exclusiveTaxCents?: number;
+  inclusiveTaxCents?: number;
+  tipCents?: number;
+  pricingBreakdown?: CheckoutPricingBreakdownDto | null;
   isGuestOrder?: boolean;
 }
 
@@ -677,4 +750,390 @@ export interface OpaEvaluateDecisionDto {
   branchAllowed: boolean;
   engine: 'open-policy-agent';
   mode: 'wasm' | 'http';
+}
+
+// ---------------------------------------------------------------------------
+// Domain 2 — Modules 3–9 DTOs (Pricing/Taxes/Charges, Bundles, Availability,
+// Media Library, Storefront CMS/SEO/Custom Domains, Discovery, Favorites & Reorder)
+// ---------------------------------------------------------------------------
+
+export interface ScheduledPriceChangeDto {
+  id: string;
+  merchantId: string;
+  productId: string;
+  productName?: string;
+  branchId: string | null;
+  branchName?: string | null;
+  priceCents: number;
+  label: string;
+  startsAt: string;
+  endsAt: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface TaxCategoryDto {
+  id: string;
+  merchantId: string;
+  code: string;
+  name: string;
+  rateBps: number;
+  treatment: TaxTreatment;
+  isSyntheticStaging: boolean;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface MerchantPricingPolicyDto {
+  merchantId: string;
+  defaultTaxCategoryCode: string | null;
+  serviceChargeBps: number;
+  serviceChargeLabel: string;
+  allowTips: boolean;
+  maxDiscountBpsWithoutApproval: number;
+  updatedAt: string;
+}
+
+export interface PricingAdjustmentApprovalDto {
+  id: string;
+  merchantId: string;
+  code: string;
+  discountCents: number;
+  reason: string;
+  approvedByUserId: string;
+  expiresAt: string;
+  consumedOrderId: string | null;
+  createdAt: string;
+}
+
+export interface CheckoutTaxLineDto {
+  code: string;
+  name: string;
+  rateBps: number;
+  treatment: TaxTreatment;
+  isSyntheticStaging: boolean;
+  taxableCents: number;
+  taxCents: number;
+}
+
+export interface CheckoutPricingBreakdownDto {
+  currency: string;
+  checkoutCurrency: SupportedCurrency;
+  itemsSubtotalCents: number;
+  bundleSavingsCents: number;
+  manualDiscountCents: number;
+  adjustmentCode: string | null;
+  netItemsCents: number;
+  serviceChargeBps: number;
+  serviceChargeLabel: string;
+  serviceChargeCents: number;
+  exclusiveTaxCents: number;
+  inclusiveTaxCents: number;
+  taxLines: CheckoutTaxLineDto[];
+  tipCents: number;
+  totalCents: number;
+  exchangeRateKhrPerUsd: number;
+  khrRoundingStep: number;
+  checkoutTotalMinor: number;
+}
+
+export interface ProductBundleSlotItemDto {
+  id: string;
+  slotId: string;
+  productId: string;
+  productSlug: string;
+  productName: string;
+  imagePath: string | null;
+  basePriceCents: number;
+  isDefault: boolean;
+  surchargeCents: number;
+  allowModifiers: boolean;
+  isAvailable: boolean;
+  availabilityReasonCode: AvailabilityReasonCode | null;
+  unavailableReason: string | null;
+  sortOrder: number;
+}
+
+export interface ProductBundleSlotDto {
+  id: string;
+  bundleId: string;
+  slotCode: string;
+  slotName: string;
+  minSelect: number;
+  maxSelect: number;
+  sortOrder: number;
+  items: ProductBundleSlotItemDto[];
+}
+
+export interface ProductBundleDto {
+  id: string;
+  merchantId: string;
+  slug: string;
+  name: string;
+  description: string;
+  imagePath: string | null;
+  bundleType: BundleType;
+  bundlePriceCents: number;
+  isActive: boolean;
+  isAvailableNow: boolean;
+  unavailableReason: string | null;
+  availableFromTime: string | null;
+  availableUntilTime: string | null;
+  startsAt: string | null;
+  endsAt: string | null;
+  sortOrder: number;
+  slots: ProductBundleSlotDto[];
+  translationsJson?: Record<string, unknown> | null;
+}
+
+export interface ProductAvailabilityRestrictionDto {
+  id: string;
+  merchantId: string;
+  productId: string;
+  productName?: string;
+  branchId: string | null;
+  branchName?: string | null;
+  reasonCode: string;
+  note: string | null;
+  untilAt: string | null;
+  isActive: boolean;
+  updatedAt: string;
+}
+
+export interface BranchEquipmentStatusDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  equipmentCode: string;
+  equipmentName: string;
+  isOperational: boolean;
+  note: string | null;
+  updatedAt: string;
+}
+
+export interface BranchIngredientStockDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  ingredientCode: string;
+  ingredientName: string;
+  unit: RecipeUnit;
+  onHandQuantity: number;
+  reservedQuantity: number;
+  availableQuantity: number;
+  isTrackingEnabled: boolean;
+  updatedAt: string;
+}
+
+export interface PilotAvailabilityOverviewDto {
+  branchId: string;
+  restrictions: ProductAvailabilityRestrictionDto[];
+  equipment: BranchEquipmentStatusDto[];
+  ingredients: BranchIngredientStockDto[];
+  openDependencies: string[];
+}
+
+export interface MediaAssetVariantsDto {
+  thumb?: string;
+  medium?: string;
+  large?: string;
+}
+
+export interface MediaAssetDto {
+  id: string;
+  merchantId: string;
+  folder: MediaFolder;
+  title: string;
+  altText: string;
+  altTextKm: string | null;
+  tags: string[];
+  originalUrl: string;
+  variants: MediaAssetVariantsDto;
+  mimeType: string;
+  width: number | null;
+  height: number | null;
+  byteSize: number | null;
+  isArchived: boolean;
+  referenceCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StorefrontSeoMetaDto {
+  metaTitle?: string | null;
+  metaDescription?: string | null;
+  ogImageUrl?: string | null;
+  canonicalPath?: string | null;
+  noIndex?: boolean;
+}
+
+export interface StorefrontSectionDto {
+  id: string;
+  kind: 'hero' | 'story' | 'collection_ref' | 'hours_locations' | 'custom_html';
+  heading: string;
+  body: string;
+  imageUrl?: string | null;
+  ctaLabel?: string | null;
+  ctaHref?: string | null;
+}
+
+export interface StorefrontCollectionDto {
+  id: string;
+  merchantId: string;
+  slug: string;
+  title: string;
+  subtitle: string | null;
+  description: string | null;
+  heroMediaAssetId: string | null;
+  heroImagePath: string | null;
+  productIds: string[];
+  products?: ProductSummaryDto[];
+  status: CmsPublishStatus;
+  isVisibleNow?: boolean;
+  startsAt: string | null;
+  endsAt: string | null;
+  seoMeta: StorefrontSeoMetaDto | null;
+  sortOrder: number;
+  translationsJson?: Record<string, unknown> | null;
+  updatedAt: string;
+}
+
+export interface StorefrontPageDto {
+  id: string;
+  merchantId: string;
+  slug: string;
+  title: string;
+  summary: string | null;
+  sections: StorefrontSectionDto[];
+  status: CmsPublishStatus;
+  isVisibleNow?: boolean;
+  startsAt: string | null;
+  endsAt: string | null;
+  seoMeta: StorefrontSeoMetaDto | null;
+  translationsJson?: Record<string, unknown> | null;
+  updatedAt: string;
+}
+
+export interface StorefrontRedirectDto {
+  id: string;
+  merchantId: string;
+  fromPath: string;
+  toPath: string;
+  statusCode: 301 | 302;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface MerchantCustomDomainDto {
+  id: string;
+  merchantId: string;
+  hostname: string;
+  verificationToken: string;
+  verificationStatus: CustomDomainVerificationStatus;
+  httpsStatus: 'pending' | 'provisioned';
+  isPrimary: boolean;
+  verifiedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StorefrontResponseDto {
+  store: StoreSettingsDto;
+  collections: StorefrontCollectionDto[];
+  pages: StorefrontPageDto[];
+  seo: StorefrontSeoMetaDto;
+}
+
+export interface DiscoveryRankingFactorDto {
+  key: string;
+  label: string;
+  points: number;
+}
+
+export interface DiscoveryMerchantDto {
+  merchantId: string;
+  merchantSlug: string;
+  name: string;
+  tagline: string;
+  isOpen: boolean;
+  supportsPickup: boolean;
+  supportsDelivery: boolean;
+  deliveryNotice: string;
+  rating: number | null;
+  ratingCount: number;
+  ratingStatus: 'not_yet_rated' | 'rated';
+  nearestBranch: PickupLocationDto | null;
+  distanceKm: number | null;
+  activeBranchesCount: number;
+  activeProductsCount: number;
+  rankingScore: number;
+  rankingFactors: DiscoveryRankingFactorDto[];
+}
+
+export interface DiscoveryProductDto {
+  product: ProductSummaryDto;
+  merchantId: string;
+  merchantSlug: string;
+  merchantName: string;
+  nearestBranchId: string | null;
+  nearestBranchName: string | null;
+  distanceKm: number | null;
+  supportsPickup: boolean;
+  supportsDelivery: boolean;
+  rating: number | null;
+  ratingStatus: 'not_yet_rated' | 'rated';
+  rankingScore: number;
+  rankingFactors: DiscoveryRankingFactorDto[];
+}
+
+export interface CustomerFavoriteDto {
+  id: string;
+  merchantId: string;
+  customerId: string;
+  productId: string;
+  productSlug: string;
+  productName: string;
+  imagePath: string | null;
+  label: string;
+  selectedOptions: Array<{
+    optionValueId: string;
+    groupName: string;
+    label: string;
+    quantity: number;
+    priceDeltaCents: number;
+    isAvailable: boolean;
+  }>;
+  specialInstructions: string | null;
+  currentUnitTotalCents: number;
+  isAvailable: boolean;
+  unavailableReason: string | null;
+  createdAt: string;
+}
+
+export interface ReorderChangeDto {
+  type: 'price_changed' | 'option_changed' | 'item_unavailable';
+  productName: string;
+  message: string;
+  previousUnitTotalCents?: number;
+  currentUnitTotalCents?: number;
+}
+
+export interface ReorderPreviewItemDto {
+  productId: string | null;
+  productName: string;
+  quantity: number;
+  isAvailable: boolean;
+  unavailableReason: string | null;
+  previousUnitTotalCents: number;
+  currentUnitTotalCents: number | null;
+  selectedOptionLabels: string[];
+}
+
+export interface ReorderResponseDto {
+  status: 'needs_review' | 'added_to_cart';
+  hasChanges: boolean;
+  changes: ReorderChangeDto[];
+  previewItems: ReorderPreviewItemDto[];
+  addedItemsCount: number;
+  cart: CartDto;
 }

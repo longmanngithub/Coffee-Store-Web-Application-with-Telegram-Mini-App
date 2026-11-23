@@ -1,0 +1,1097 @@
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import {
+  approvePricingAdjustmentSchema,
+  createScheduledPriceSchema,
+  updatePricingPolicySchema,
+  upsertAvailabilityRestrictionSchema,
+  upsertBranchEquipmentSchema,
+  upsertBranchIngredientStockSchema,
+  upsertBundleSchema,
+  type BundleType,
+  type ProductBundleDto,
+  type RecipeUnit,
+  type TaxTreatment
+} from '@coffee/shared';
+import type { AppEnv } from '../../config/env.js';
+import type { AppDb } from '../../db/client.js';
+import { branchProductOverrides } from '../../db/domain1Schema.js';
+import {
+  branchEquipmentStatus,
+  branchIngredientStocks,
+  merchantPricingPolicies,
+  pricingAdjustmentApprovals,
+  productAvailabilityRestrictions,
+  productBundleSlotItems,
+  productBundleSlots,
+  productBundles,
+  scheduledPriceChanges,
+  taxCategories
+} from '../../db/domain2Schema.js';
+import { pickupLocations, products } from '../../db/schema.js';
+import type { BetterAuthInstance } from '../../lib/auth.js';
+import {
+  evaluateUnifiedProductAvailability,
+  loadBranchAvailabilityContext
+} from '../../lib/availability.js';
+import { badRequest, conflict, notFound } from '../../lib/errors.js';
+import { resolveEffectiveProductBasePrice } from '../../lib/pricing.js';
+import { resolveProductImagePath } from '../../lib/storage.js';
+import { parseBody, parseUuid } from '../../lib/validation.js';
+import { requireScopedStaff } from '../access/guard.js';
+import { recordAuditLog } from '../audit/logger.js';
+import { requireActiveMerchant, resolveRequestLocale } from '../tenancy/resolver.js';
+import {
+  loadMerchantPricingContext,
+  loadPickupLocationById,
+  loadRecipeItemsForProducts,
+  loadScheduledPriceChangesForProducts
+} from './queries.js';
+
+export async function loadBundlesDtos(
+  db: AppDb,
+  params: {
+    merchantId: string;
+    branchId?: string;
+    includeInactive?: boolean;
+    locale?: string;
+    now?: Date;
+  }
+): Promise<ProductBundleDto[]> {
+  const now = params.now ?? new Date();
+  const bundleRows = await db
+    .select()
+    .from(productBundles)
+    .where(
+      params.includeInactive
+        ? eq(productBundles.merchantId, params.merchantId)
+        : and(eq(productBundles.merchantId, params.merchantId), eq(productBundles.isActive, true))
+    )
+    .orderBy(asc(productBundles.sortOrder), asc(productBundles.name));
+
+  if (bundleRows.length === 0) {
+    return [];
+  }
+
+  const bundleIds = bundleRows.map((b) => b.id);
+  const slotRows = await db
+    .select()
+    .from(productBundleSlots)
+    .where(inArray(productBundleSlots.bundleId, bundleIds))
+    .orderBy(asc(productBundleSlots.sortOrder));
+
+  const slotIds = slotRows.map((s) => s.id);
+  const slotItemRows =
+    slotIds.length > 0
+      ? await db
+          .select({
+            item: productBundleSlotItems,
+            product: products
+          })
+          .from(productBundleSlotItems)
+          .innerJoin(products, eq(productBundleSlotItems.productId, products.id))
+          .where(inArray(productBundleSlotItems.slotId, slotIds))
+          .orderBy(asc(productBundleSlotItems.sortOrder), asc(products.name))
+      : [];
+
+  const productIds = Array.from(new Set(slotItemRows.map((r) => r.product.id)));
+  const branch = params.branchId
+    ? await loadPickupLocationById(db, params.branchId, params.merchantId)
+    : null;
+
+  const [overrideRows, scheduledMap, recipeMap, availCtx] = await Promise.all([
+    params.branchId && productIds.length > 0
+      ? db
+          .select()
+          .from(branchProductOverrides)
+          .where(
+            and(
+              eq(branchProductOverrides.merchantId, params.merchantId),
+              eq(branchProductOverrides.branchId, params.branchId),
+              inArray(branchProductOverrides.productId, productIds)
+            )
+          )
+      : Promise.resolve([]),
+    loadScheduledPriceChangesForProducts(db, params.merchantId, productIds),
+    loadRecipeItemsForProducts(db, productIds),
+    loadBranchAvailabilityContext(db, params.merchantId, productIds, params.branchId)
+  ]);
+
+  const overrideMap = new Map(overrideRows.map((o) => [o.productId, o]));
+
+  const itemsBySlotId = new Map<string, ProductBundleDto['slots'][number]['items']>();
+  for (const row of slotItemRows) {
+    const ov = overrideMap.get(row.product.id);
+    const priced = resolveEffectiveProductBasePrice({
+      productId: row.product.id,
+      productBasePriceCents: row.product.basePriceCents,
+      branchId: params.branchId,
+      branchOverridePriceCents: ov?.priceOverrideCents ?? null,
+      scheduledPrices: scheduledMap.get(row.product.id) ?? [],
+      now
+    });
+    const avail = evaluateUnifiedProductAvailability({
+      product: {
+        id: row.product.id,
+        name: row.product.name,
+        isAvailable: row.product.isAvailable,
+        isArchived: row.product.isArchived,
+        availableFromTime: row.product.availableFromTime,
+        availableUntilTime: row.product.availableUntilTime,
+        startsAt: row.product.startsAt,
+        endsAt: row.product.endsAt,
+        requiredEquipmentCodes: row.product.requiredEquipmentCodesJson ?? []
+      },
+      branch: branch ? { id: branch.id, name: branch.name, isOpen: branch.isOpen } : null,
+      branchOverrideAvailable: ov?.isAvailable ?? null,
+      restrictions: availCtx.restrictionsByProductId.get(row.product.id) ?? [],
+      equipmentStatuses: availCtx.equipmentStatuses,
+      ingredientStocks: availCtx.ingredientStocks,
+      recipeItems: recipeMap.get(row.product.id) ?? [],
+      now
+    });
+
+    const list = itemsBySlotId.get(row.item.slotId) ?? [];
+    list.push({
+      id: row.item.id,
+      slotId: row.item.slotId,
+      productId: row.product.id,
+      productSlug: row.product.slug,
+      productName: row.product.name,
+      imagePath: row.product.imagePath,
+      basePriceCents: priced.effectiveBasePriceCents,
+      isDefault: row.item.isDefault,
+      surchargeCents: row.item.surchargeCents,
+      allowModifiers: row.item.allowModifiers,
+      isAvailable: avail.isAvailable,
+      availabilityReasonCode: avail.reasonCode,
+      unavailableReason: avail.unavailableReason,
+      sortOrder: row.item.sortOrder
+    });
+    itemsBySlotId.set(row.item.slotId, list);
+  }
+
+  const slotsByBundleId = new Map<string, ProductBundleDto['slots']>();
+  for (const s of slotRows) {
+    const list = slotsByBundleId.get(s.bundleId) ?? [];
+    list.push({
+      id: s.id,
+      bundleId: s.bundleId,
+      slotCode: s.slotCode,
+      slotName: s.slotName,
+      minSelect: s.minSelect,
+      maxSelect: s.maxSelect,
+      sortOrder: s.sortOrder,
+      items: itemsBySlotId.get(s.id) ?? []
+    });
+    slotsByBundleId.set(s.bundleId, list);
+  }
+
+  return bundleRows.map((b) => {
+    const bundleSlots = slotsByBundleId.get(b.id) ?? [];
+    const windowCheck = evaluateUnifiedProductAvailability({
+      product: {
+        id: b.id,
+        name: b.name,
+        isAvailable: b.isActive,
+        isArchived: false,
+        availableFromTime: b.availableFromTime,
+        availableUntilTime: b.availableUntilTime,
+        startsAt: b.startsAt,
+        endsAt: b.endsAt
+      },
+      branch: branch ? { id: branch.id, name: branch.name, isOpen: branch.isOpen } : null,
+      now
+    });
+    const anySlotMissingAvailableItem = bundleSlots.some(
+      (slot) => slot.items.filter((it) => it.isAvailable).length < slot.minSelect
+    );
+
+    const isAvailableNow = windowCheck.isAvailable && !anySlotMissingAvailableItem;
+    const unavailableReason = !windowCheck.isAvailable
+      ? windowCheck.unavailableReason
+      : anySlotMissingAvailableItem
+        ? 'One or more required bundle items are currently unavailable at this branch.'
+        : null;
+
+    return {
+      id: b.id,
+      merchantId: b.merchantId,
+      slug: b.slug,
+      name: b.name,
+      description: b.description,
+      imagePath: b.imagePath,
+      bundleType: b.bundleType as BundleType,
+      bundlePriceCents: b.bundlePriceCents,
+      isActive: b.isActive,
+      isAvailableNow,
+      unavailableReason,
+      availableFromTime: b.availableFromTime,
+      availableUntilTime: b.availableUntilTime,
+      startsAt: b.startsAt ? b.startsAt.toISOString() : null,
+      endsAt: b.endsAt ? b.endsAt.toISOString() : null,
+      sortOrder: b.sortOrder,
+      slots: bundleSlots,
+      translationsJson: b.translationsJson ?? null
+    };
+  });
+}
+
+export function registerPricingBundlesAndAvailabilityRoutes(
+  fastify: FastifyInstance,
+  db: AppDb,
+  env: AppEnv,
+  betterAuth: BetterAuthInstance
+): void {
+  // ---------------------------------------------------------------------------
+  // Module 3: Pricing, Synthetic Taxes, Service Charge, Tips & Approvals
+  // ---------------------------------------------------------------------------
+  fastify.get('/api/staff/pricing', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['catalog.read', 'merchant.settings.read']
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
+
+    const [pricingCtx, scheduledRows, approvals, productRows, locationRows] = await Promise.all([
+      loadMerchantPricingContext(db, merchantId),
+      db
+        .select()
+        .from(scheduledPriceChanges)
+        .where(eq(scheduledPriceChanges.merchantId, merchantId))
+        .orderBy(desc(scheduledPriceChanges.createdAt)),
+      db
+        .select()
+        .from(pricingAdjustmentApprovals)
+        .where(eq(pricingAdjustmentApprovals.merchantId, merchantId))
+        .orderBy(desc(pricingAdjustmentApprovals.createdAt))
+        .limit(50),
+      db.select({ id: products.id, name: products.name }).from(products).where(eq(products.merchantId, merchantId)),
+      db
+        .select({ id: pickupLocations.id, name: pickupLocations.name })
+        .from(pickupLocations)
+        .where(eq(pickupLocations.merchantId, merchantId))
+    ]);
+
+    const prodNameMap = new Map(productRows.map((p) => [p.id, p.name]));
+    const branchNameMap = new Map(locationRows.map((l) => [l.id, l.name]));
+
+    return {
+      policy: pricingCtx.policy,
+      taxCategories: pricingCtx.taxCategoryRows.map((t) => ({
+        id: t.id,
+        merchantId: t.merchantId,
+        code: t.code,
+        name: t.name,
+        rateBps: t.rateBps,
+        treatment: t.treatment as TaxTreatment,
+        isSyntheticStaging: t.isSyntheticStaging,
+        isActive: t.isActive,
+        createdAt: t.createdAt.toISOString()
+      })),
+      scheduledPrices: scheduledRows.map((s) => ({
+        id: s.id,
+        merchantId: s.merchantId,
+        productId: s.productId,
+        productName: prodNameMap.get(s.productId),
+        branchId: s.branchId,
+        branchName: s.branchId ? (branchNameMap.get(s.branchId) ?? null) : null,
+        priceCents: s.priceCents,
+        label: s.label,
+        startsAt: s.startsAt.toISOString(),
+        endsAt: s.endsAt.toISOString(),
+        isActive: s.isActive,
+        createdAt: s.createdAt.toISOString()
+      })),
+      approvals: approvals.map((a) => ({
+        id: a.id,
+        merchantId: a.merchantId,
+        code: a.code,
+        discountCents: a.discountCents,
+        reason: a.reason,
+        approvedByUserId: a.approvedByUserId,
+        expiresAt: a.expiresAt.toISOString(),
+        consumedOrderId: a.consumedOrderId,
+        createdAt: a.createdAt.toISOString()
+      }))
+    };
+  });
+
+  fastify.put('/api/staff/pricing/policy', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['merchant.settings.write', 'catalog.promotions.manage', 'catalog.write']
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
+    const body = parseBody(updatePricingPolicySchema, request.body);
+
+    await db.transaction(async (tx) => {
+      await tx
+        .insert(merchantPricingPolicies)
+        .values({
+          merchantId,
+          defaultTaxCategoryCode: body.defaultTaxCategoryCode ?? null,
+          serviceChargeBps: body.serviceChargeBps ?? 0,
+          serviceChargeLabel: body.serviceChargeLabel ?? 'Service Charge',
+          allowTips: body.allowTips ?? true,
+          maxDiscountBpsWithoutApproval: body.maxDiscountBpsWithoutApproval ?? 1000,
+          updatedAt: new Date()
+        })
+        .onConflictDoUpdate({
+          target: merchantPricingPolicies.merchantId,
+          set: {
+            ...(body.defaultTaxCategoryCode !== undefined
+              ? { defaultTaxCategoryCode: body.defaultTaxCategoryCode }
+              : {}),
+            ...(body.serviceChargeBps !== undefined
+              ? { serviceChargeBps: body.serviceChargeBps }
+              : {}),
+            ...(body.serviceChargeLabel !== undefined
+              ? { serviceChargeLabel: body.serviceChargeLabel }
+              : {}),
+            ...(body.allowTips !== undefined ? { allowTips: body.allowTips } : {}),
+            ...(body.maxDiscountBpsWithoutApproval !== undefined
+              ? { maxDiscountBpsWithoutApproval: body.maxDiscountBpsWithoutApproval }
+              : {}),
+            updatedAt: new Date()
+          }
+        });
+
+      if (body.taxCategories) {
+        for (const cat of body.taxCategories) {
+          await tx
+            .insert(taxCategories)
+            .values({
+              merchantId,
+              code: cat.code,
+              name: cat.name,
+              rateBps: cat.rateBps,
+              treatment: cat.treatment,
+              isSyntheticStaging: cat.isSyntheticStaging,
+              isActive: cat.isActive
+            })
+            .onConflictDoUpdate({
+              target: [taxCategories.merchantId, taxCategories.code],
+              set: {
+                name: cat.name,
+                rateBps: cat.rateBps,
+                treatment: cat.treatment,
+                isSyntheticStaging: cat.isSyntheticStaging,
+                isActive: cat.isActive
+              }
+            });
+        }
+      }
+
+      await recordAuditLog(tx as unknown as AppDb, {
+        merchantId,
+        actorUserId: scoped.staff.staffUserId,
+        actorType: 'merchant_staff',
+        action: 'pricing.policy.updated',
+        targetType: 'merchant_pricing_policy',
+        targetId: merchantId,
+        metadata: {
+          serviceChargeBps: body.serviceChargeBps,
+          defaultTaxCategoryCode: body.defaultTaxCategoryCode,
+          taxCategoryCount: body.taxCategories?.length
+        }
+      });
+    });
+
+    const refreshed = await loadMerchantPricingContext(db, merchantId);
+    return {
+      policy: refreshed.policy,
+      taxCategories: refreshed.taxCategoryRows.map((t) => ({
+        id: t.id,
+        merchantId: t.merchantId,
+        code: t.code,
+        name: t.name,
+        rateBps: t.rateBps,
+        treatment: t.treatment as TaxTreatment,
+        isSyntheticStaging: t.isSyntheticStaging,
+        isActive: t.isActive,
+        createdAt: t.createdAt.toISOString()
+      }))
+    };
+  });
+
+  fastify.post('/api/staff/pricing/scheduled', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['catalog.write', 'catalog.promotions.manage']
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
+    const body = parseBody(createScheduledPriceSchema, request.body);
+
+    const startsAt = new Date(body.startsAt);
+    const endsAt = new Date(body.endsAt);
+    if (startsAt.getTime() >= endsAt.getTime()) {
+      throw badRequest('INVALID_SCHEDULE_WINDOW', 'startsAt must be strictly before endsAt.');
+    }
+
+    const [prod] = await db
+      .select({ id: products.id, name: products.name })
+      .from(products)
+      .where(and(eq(products.id, body.productId), eq(products.merchantId, merchantId)))
+      .limit(1);
+    if (!prod) {
+      throw notFound('PRODUCT_NOT_FOUND', 'Product not found.');
+    }
+
+    if (body.branchId) {
+      const branch = await loadPickupLocationById(db, body.branchId, merchantId);
+      if (!branch) {
+        throw notFound('LOCATION_NOT_FOUND', 'Pickup location not found.');
+      }
+    }
+
+    const [created] = await db
+      .insert(scheduledPriceChanges)
+      .values({
+        merchantId,
+        productId: body.productId,
+        branchId: body.branchId ?? null,
+        priceCents: body.priceCents,
+        label: body.label,
+        startsAt,
+        endsAt,
+        isActive: body.isActive,
+        createdByUserId: scoped.staff.staffUserId
+      })
+      .returning();
+
+    return reply.status(201).send({
+      scheduledPrice: {
+        id: created!.id,
+        merchantId: created!.merchantId,
+        productId: created!.productId,
+        productName: prod.name,
+        branchId: created!.branchId,
+        priceCents: created!.priceCents,
+        label: created!.label,
+        startsAt: created!.startsAt.toISOString(),
+        endsAt: created!.endsAt.toISOString(),
+        isActive: created!.isActive,
+        createdAt: created!.createdAt.toISOString()
+      }
+    });
+  });
+
+  fastify.delete<{ Params: { scheduleId: string } }>(
+    '/api/staff/pricing/scheduled/:scheduleId',
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.write', 'catalog.promotions.manage']
+      });
+      if (!scoped) return;
+      const scheduleId = parseUuid(request.params.scheduleId, 'scheduleId');
+      const deleted = await db
+        .delete(scheduledPriceChanges)
+        .where(
+          and(
+            eq(scheduledPriceChanges.id, scheduleId),
+            eq(scheduledPriceChanges.merchantId, scoped.merchant.merchantId)
+          )
+        )
+        .returning({ id: scheduledPriceChanges.id });
+      if (deleted.length === 0) {
+        throw notFound('SCHEDULED_PRICE_NOT_FOUND', 'Scheduled price change not found.');
+      }
+      return { ok: true };
+    }
+  );
+
+  fastify.post('/api/staff/pricing/adjustments/approve', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['catalog.promotions.manage', 'merchant.settings.write']
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
+    const body = parseBody(approvePricingAdjustmentSchema, request.body);
+
+    const expiresAt = new Date(Date.now() + body.expiresInHours * 3600_000);
+    const [existing] = await db
+      .select({ id: pricingAdjustmentApprovals.id })
+      .from(pricingAdjustmentApprovals)
+      .where(
+        and(
+          eq(pricingAdjustmentApprovals.merchantId, merchantId),
+          eq(pricingAdjustmentApprovals.code, body.code)
+        )
+      )
+      .limit(1);
+    if (existing) {
+      throw conflict('ADJUSTMENT_CODE_EXISTS', `Adjustment code ${body.code} already exists.`);
+    }
+
+    const [created] = await db
+      .insert(pricingAdjustmentApprovals)
+      .values({
+        merchantId,
+        code: body.code,
+        discountCents: body.discountCents,
+        reason: body.reason,
+        approvedByUserId: scoped.staff.staffUserId,
+        expiresAt
+      })
+      .returning();
+
+    await recordAuditLog(db, {
+      merchantId,
+      actorUserId: scoped.staff.staffUserId,
+      actorType: 'merchant_staff',
+      action: 'pricing.adjustment.approved',
+      targetType: 'pricing_adjustment_approval',
+      targetId: created!.id,
+      metadata: { code: body.code, discountCents: body.discountCents, reason: body.reason }
+    });
+
+    return reply.status(201).send({
+      approval: {
+        id: created!.id,
+        merchantId: created!.merchantId,
+        code: created!.code,
+        discountCents: created!.discountCents,
+        reason: created!.reason,
+        approvedByUserId: created!.approvedByUserId,
+        expiresAt: created!.expiresAt.toISOString(),
+        consumedOrderId: created!.consumedOrderId,
+        createdAt: created!.createdAt.toISOString()
+      }
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Module 4: Bundles & Combo Deals (Public & Staff)
+  // ---------------------------------------------------------------------------
+  fastify.get<{ Querystring: { branchId?: string } }>('/api/bundles', async (request, reply) => {
+    const merchant = await requireActiveMerchant(db, request, reply);
+    if (!merchant) return;
+    const locale = resolveRequestLocale(request, merchant.defaultLocale);
+    const rawBranchId = request.query?.branchId?.trim();
+    const branchId = rawBranchId ? parseUuid(rawBranchId, 'branchId') : undefined;
+    if (branchId) {
+      const branch = await loadPickupLocationById(db, branchId, merchant.merchantId, locale);
+      if (!branch) {
+        throw notFound('LOCATION_NOT_FOUND', 'Selected pickup location was not found.');
+      }
+    }
+    const bundles = await loadBundlesDtos(db, {
+      merchantId: merchant.merchantId,
+      branchId,
+      includeInactive: false,
+      locale
+    });
+    reply.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+    return { bundles };
+  });
+
+  fastify.get('/api/staff/bundles', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: 'catalog.read'
+    });
+    if (!scoped) return;
+    const bundles = await loadBundlesDtos(db, {
+      merchantId: scoped.merchant.merchantId,
+      includeInactive: true
+    });
+    return { bundles };
+  });
+
+  fastify.post('/api/staff/bundles', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['catalog.write', 'catalog.promotions.manage']
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
+    const body = parseBody(upsertBundleSchema, request.body);
+
+    const [dup] = await db
+      .select({ id: productBundles.id })
+      .from(productBundles)
+      .where(and(eq(productBundles.merchantId, merchantId), eq(productBundles.slug, body.slug)))
+      .limit(1);
+    if (dup) {
+      throw conflict('BUNDLE_SLUG_EXISTS', 'A bundle with this slug already exists.');
+    }
+
+    const allProdIds = Array.from(
+      new Set(body.slots.flatMap((s) => s.items.map((it) => it.productId)))
+    );
+    const ownedProds = await db
+      .select({ id: products.id })
+      .from(products)
+      .where(and(eq(products.merchantId, merchantId), inArray(products.id, allProdIds)));
+    if (ownedProds.length !== allProdIds.length) {
+      throw badRequest('INVALID_BUNDLE_PRODUCT', 'Every bundle component must belong to this merchant.');
+    }
+
+    const resolvedImagePath = await resolveProductImagePath(env, {
+      merchantId,
+      slug: body.slug,
+      imagePath: body.imagePath || null
+    });
+
+    const bundleId = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(productBundles)
+        .values({
+          merchantId,
+          slug: body.slug,
+          name: body.name,
+          description: body.description,
+          imagePath: resolvedImagePath,
+          bundleType: body.bundleType,
+          bundlePriceCents: body.bundlePriceCents,
+          isActive: body.isActive,
+          availableFromTime: body.availableFromTime ?? null,
+          availableUntilTime: body.availableUntilTime ?? null,
+          startsAt: body.startsAt ? new Date(body.startsAt) : null,
+          endsAt: body.endsAt ? new Date(body.endsAt) : null,
+          sortOrder: body.sortOrder,
+          translationsJson: body.translationsJson ?? null
+        })
+        .returning({ id: productBundles.id });
+
+      for (let sIdx = 0; sIdx < body.slots.length; sIdx++) {
+        const slot = body.slots[sIdx]!;
+        const [createdSlot] = await tx
+          .insert(productBundleSlots)
+          .values({
+            merchantId,
+            bundleId: created!.id,
+            slotCode: slot.slotCode,
+            slotName: slot.slotName,
+            minSelect: slot.minSelect,
+            maxSelect: slot.maxSelect,
+            sortOrder: slot.sortOrder ?? sIdx
+          })
+          .returning({ id: productBundleSlots.id });
+
+        await tx.insert(productBundleSlotItems).values(
+          slot.items.map((it, iIdx) => ({
+            merchantId,
+            slotId: createdSlot!.id,
+            productId: it.productId,
+            isDefault: it.isDefault,
+            surchargeCents: it.surchargeCents,
+            allowModifiers: it.allowModifiers,
+            sortOrder: it.sortOrder ?? iIdx
+          }))
+        );
+      }
+      return created!.id;
+    });
+
+    const all = await loadBundlesDtos(db, { merchantId, includeInactive: true });
+    return reply.status(201).send({ bundle: all.find((b) => b.id === bundleId) });
+  });
+
+  fastify.patch<{ Params: { bundleId: string } }>(
+    '/api/staff/bundles/:bundleId',
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.write', 'catalog.promotions.manage']
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
+      const bundleId = parseUuid(request.params.bundleId, 'bundleId');
+      const body = parseBody(upsertBundleSchema.partial(), request.body);
+
+      const [existing] = await db
+        .select()
+        .from(productBundles)
+        .where(and(eq(productBundles.id, bundleId), eq(productBundles.merchantId, merchantId)))
+        .limit(1);
+      if (!existing) {
+        throw notFound('BUNDLE_NOT_FOUND', 'Bundle not found.');
+      }
+
+      if (body.slots) {
+        const allProdIds = Array.from(
+          new Set(body.slots.flatMap((s) => s.items.map((it) => it.productId)))
+        );
+        const ownedProds = await db
+          .select({ id: products.id })
+          .from(products)
+          .where(and(eq(products.merchantId, merchantId), inArray(products.id, allProdIds)));
+        if (ownedProds.length !== allProdIds.length) {
+          throw badRequest('INVALID_BUNDLE_PRODUCT', 'Every bundle component must belong to this merchant.');
+        }
+      }
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(productBundles)
+          .set({
+            ...(body.name !== undefined ? { name: body.name } : {}),
+            ...(body.description !== undefined ? { description: body.description } : {}),
+            ...(body.bundleType !== undefined ? { bundleType: body.bundleType } : {}),
+            ...(body.bundlePriceCents !== undefined
+              ? { bundlePriceCents: body.bundlePriceCents }
+              : {}),
+            ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
+            ...(body.availableFromTime !== undefined
+              ? { availableFromTime: body.availableFromTime }
+              : {}),
+            ...(body.availableUntilTime !== undefined
+              ? { availableUntilTime: body.availableUntilTime }
+              : {}),
+            ...(body.startsAt !== undefined
+              ? { startsAt: body.startsAt ? new Date(body.startsAt) : null }
+              : {}),
+            ...(body.endsAt !== undefined
+              ? { endsAt: body.endsAt ? new Date(body.endsAt) : null }
+              : {}),
+            ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}),
+            ...(body.translationsJson !== undefined
+              ? { translationsJson: body.translationsJson }
+              : {}),
+            updatedAt: new Date()
+          })
+          .where(and(eq(productBundles.id, bundleId), eq(productBundles.merchantId, merchantId)));
+
+        if (body.slots) {
+          await tx.delete(productBundleSlots).where(eq(productBundleSlots.bundleId, bundleId));
+          for (let sIdx = 0; sIdx < body.slots.length; sIdx++) {
+            const slot = body.slots[sIdx]!;
+            const [createdSlot] = await tx
+              .insert(productBundleSlots)
+              .values({
+                merchantId,
+                bundleId,
+                slotCode: slot.slotCode,
+                slotName: slot.slotName,
+                minSelect: slot.minSelect,
+                maxSelect: slot.maxSelect,
+                sortOrder: slot.sortOrder ?? sIdx
+              })
+              .returning({ id: productBundleSlots.id });
+
+            await tx.insert(productBundleSlotItems).values(
+              slot.items.map((it, iIdx) => ({
+                merchantId,
+                slotId: createdSlot!.id,
+                productId: it.productId,
+                isDefault: it.isDefault,
+                surchargeCents: it.surchargeCents,
+                allowModifiers: it.allowModifiers,
+                sortOrder: it.sortOrder ?? iIdx
+              }))
+            );
+          }
+        }
+      });
+
+      const all = await loadBundlesDtos(db, { merchantId, includeInactive: true });
+      return { bundle: all.find((b) => b.id === bundleId) };
+    }
+  );
+
+  fastify.delete<{ Params: { bundleId: string } }>(
+    '/api/staff/bundles/:bundleId',
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.write', 'catalog.promotions.manage']
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
+      const bundleId = parseUuid(request.params.bundleId, 'bundleId');
+      const deleted = await db
+        .delete(productBundles)
+        .where(and(eq(productBundles.id, bundleId), eq(productBundles.merchantId, merchantId)))
+        .returning({ id: productBundles.id });
+      if (deleted.length === 0) {
+        throw notFound('BUNDLE_NOT_FOUND', 'Bundle not found.');
+      }
+      return { ok: true };
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Module 5: Availability Engine Pilot Controls (Equipment, Stock & Restrictions)
+  // ---------------------------------------------------------------------------
+  fastify.get<{ Querystring: { branchId?: string } }>(
+    '/api/staff/availability/pilot',
+    async (request, reply) => {
+      const branchIdParam = request.query?.branchId?.trim();
+      const parsedBranchId = branchIdParam ? parseUuid(branchIdParam, 'branchId') : undefined;
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.availability.toggle', 'catalog.read'],
+        branchId: parsedBranchId
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
+
+      const locations = await db
+        .select()
+        .from(pickupLocations)
+        .where(eq(pickupLocations.merchantId, merchantId))
+        .orderBy(asc(pickupLocations.sortOrder));
+      const branch =
+        locations.find((l) => l.id === parsedBranchId) ??
+        locations.find((l) => l.isDefault) ??
+        locations[0];
+      if (!branch) {
+        throw notFound('LOCATION_NOT_FOUND', 'Pickup branch not found.');
+      }
+
+      const [restrictions, equipment, ingredients, prodRows] = await Promise.all([
+        db
+          .select()
+          .from(productAvailabilityRestrictions)
+          .where(eq(productAvailabilityRestrictions.merchantId, merchantId))
+          .orderBy(desc(productAvailabilityRestrictions.updatedAt)),
+        db
+          .select()
+          .from(branchEquipmentStatus)
+          .where(
+            and(
+              eq(branchEquipmentStatus.merchantId, merchantId),
+              eq(branchEquipmentStatus.branchId, branch.id)
+            )
+          )
+          .orderBy(asc(branchEquipmentStatus.equipmentName)),
+        db
+          .select()
+          .from(branchIngredientStocks)
+          .where(
+            and(
+              eq(branchIngredientStocks.merchantId, merchantId),
+              eq(branchIngredientStocks.branchId, branch.id)
+            )
+          )
+          .orderBy(asc(branchIngredientStocks.ingredientName)),
+        db
+          .select({ id: products.id, name: products.name })
+          .from(products)
+          .where(eq(products.merchantId, merchantId))
+      ]);
+
+      const prodNameById = new Map(prodRows.map((p) => [p.id, p.name]));
+      const branchNameById = new Map(locations.map((l) => [l.id, l.name]));
+
+      return {
+        overview: {
+          branchId: branch.id,
+          restrictions: restrictions.map((r) => ({
+            id: r.id,
+            merchantId: r.merchantId,
+            productId: r.productId,
+            productName: prodNameById.get(r.productId),
+            branchId: r.branchId,
+            branchName: r.branchId ? (branchNameById.get(r.branchId) ?? null) : null,
+            reasonCode: r.reasonCode,
+            note: r.note,
+            untilAt: r.untilAt ? r.untilAt.toISOString() : null,
+            isActive: r.isActive,
+            updatedAt: r.updatedAt.toISOString()
+          })),
+          equipment: equipment.map((e) => ({
+            id: e.id,
+            merchantId: e.merchantId,
+            branchId: e.branchId,
+            equipmentCode: e.equipmentCode,
+            equipmentName: e.equipmentName,
+            isOperational: e.isOperational,
+            note: e.note,
+            updatedAt: e.updatedAt.toISOString()
+          })),
+          ingredients: ingredients.map((s) => ({
+            id: s.id,
+            merchantId: s.merchantId,
+            branchId: s.branchId,
+            ingredientCode: s.ingredientCode,
+            ingredientName: s.ingredientName,
+            unit: s.unit as RecipeUnit,
+            onHandQuantity: s.onHandQuantity,
+            reservedQuantity: s.reservedQuantity,
+            availableQuantity: Math.max(0, s.onHandQuantity - s.reservedQuantity),
+            isTrackingEnabled: s.isTrackingEnabled,
+            updatedAt: s.updatedAt.toISOString()
+          })),
+          openDependencies: [
+            'Live ERP / Inventory Domain ledger sync is open for a future operational domain; pilot staging controls read/write branch_ingredient_stocks.',
+            'Live kitchen IoT telemetry for espresso machines & blenders is open for downstream operational domains; pilot toggle operates branch_equipment_status.'
+          ]
+        }
+      };
+    }
+  );
+
+  fastify.put('/api/staff/availability/restrictions', async (request, reply) => {
+    const body = parseBody(upsertAvailabilityRestrictionSchema, request.body);
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['catalog.availability.toggle', 'catalog.write'],
+      branchId: body.branchId ?? undefined
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
+
+    const [prod] = await db
+      .select({ id: products.id })
+      .from(products)
+      .where(and(eq(products.id, body.productId), eq(products.merchantId, merchantId)))
+      .limit(1);
+    if (!prod) {
+      throw notFound('PRODUCT_NOT_FOUND', 'Product not found.');
+    }
+
+    if (body.branchId) {
+      const branch = await loadPickupLocationById(db, body.branchId, merchantId);
+      if (!branch) {
+        throw notFound('LOCATION_NOT_FOUND', 'Branch not found.');
+      }
+    }
+
+    await db
+      .delete(productAvailabilityRestrictions)
+      .where(
+        and(
+          eq(productAvailabilityRestrictions.merchantId, merchantId),
+          eq(productAvailabilityRestrictions.productId, body.productId),
+          body.branchId
+            ? eq(productAvailabilityRestrictions.branchId, body.branchId)
+            : undefined
+        )
+      );
+
+    if (body.isActive) {
+      const [created] = await db
+        .insert(productAvailabilityRestrictions)
+        .values({
+          merchantId,
+          productId: body.productId,
+          branchId: body.branchId ?? null,
+          reasonCode: body.reasonCode,
+          note: body.note ?? null,
+          untilAt: body.untilAt ? new Date(body.untilAt) : null,
+          isActive: true,
+          createdByUserId: scoped.staff.staffUserId
+        })
+        .returning();
+      return {
+        restriction: {
+          id: created!.id,
+          merchantId: created!.merchantId,
+          productId: created!.productId,
+          branchId: created!.branchId,
+          reasonCode: created!.reasonCode,
+          note: created!.note,
+          untilAt: created!.untilAt ? created!.untilAt.toISOString() : null,
+          isActive: created!.isActive,
+          updatedAt: created!.updatedAt.toISOString()
+        }
+      };
+    }
+
+    return { ok: true, restriction: null };
+  });
+
+  fastify.put('/api/staff/availability/equipment', async (request, reply) => {
+    const body = parseBody(upsertBranchEquipmentSchema, request.body);
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['catalog.availability.toggle', 'merchant.branches.overrides'],
+      branchId: body.branchId
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
+
+    const branch = await loadPickupLocationById(db, body.branchId, merchantId);
+    if (!branch) {
+      throw notFound('LOCATION_NOT_FOUND', 'Branch not found.');
+    }
+
+    const [saved] = await db
+      .insert(branchEquipmentStatus)
+      .values({
+        merchantId,
+        branchId: body.branchId,
+        equipmentCode: body.equipmentCode,
+        equipmentName: body.equipmentName,
+        isOperational: body.isOperational,
+        note: body.note ?? null,
+        updatedAt: new Date()
+      })
+      .onConflictDoUpdate({
+        target: [branchEquipmentStatus.branchId, branchEquipmentStatus.equipmentCode],
+        set: {
+          equipmentName: body.equipmentName,
+          isOperational: body.isOperational,
+          note: body.note ?? null,
+          updatedAt: new Date()
+        }
+      })
+      .returning();
+
+    return {
+      equipment: {
+        id: saved!.id,
+        merchantId: saved!.merchantId,
+        branchId: saved!.branchId,
+        equipmentCode: saved!.equipmentCode,
+        equipmentName: saved!.equipmentName,
+        isOperational: saved!.isOperational,
+        note: saved!.note,
+        updatedAt: saved!.updatedAt.toISOString()
+      }
+    };
+  });
+
+  fastify.put('/api/staff/availability/ingredients', async (request, reply) => {
+    const body = parseBody(upsertBranchIngredientStockSchema, request.body);
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['catalog.availability.toggle', 'merchant.branches.overrides'],
+      branchId: body.branchId
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
+
+    const branch = await loadPickupLocationById(db, body.branchId, merchantId);
+    if (!branch) {
+      throw notFound('LOCATION_NOT_FOUND', 'Branch not found.');
+    }
+
+    const [saved] = await db
+      .insert(branchIngredientStocks)
+      .values({
+        merchantId,
+        branchId: body.branchId,
+        ingredientCode: body.ingredientCode,
+        ingredientName: body.ingredientName,
+        unit: body.unit,
+        onHandQuantity: body.onHandQuantity,
+        reservedQuantity: body.reservedQuantity,
+        isTrackingEnabled: body.isTrackingEnabled,
+        updatedAt: new Date()
+      })
+      .onConflictDoUpdate({
+        target: [branchIngredientStocks.branchId, branchIngredientStocks.ingredientCode],
+        set: {
+          ingredientName: body.ingredientName,
+          unit: body.unit,
+          onHandQuantity: body.onHandQuantity,
+          reservedQuantity: body.reservedQuantity,
+          isTrackingEnabled: body.isTrackingEnabled,
+          updatedAt: new Date()
+        }
+      })
+      .returning();
+
+    return {
+      ingredient: {
+        id: saved!.id,
+        merchantId: saved!.merchantId,
+        branchId: saved!.branchId,
+        ingredientCode: saved!.ingredientCode,
+        ingredientName: saved!.ingredientName,
+        unit: saved!.unit as RecipeUnit,
+        onHandQuantity: saved!.onHandQuantity,
+        reservedQuantity: saved!.reservedQuantity,
+        availableQuantity: Math.max(0, saved!.onHandQuantity - saved!.reservedQuantity),
+        isTrackingEnabled: saved!.isTrackingEnabled,
+        updatedAt: saved!.updatedAt.toISOString()
+      }
+    };
+  });
+}

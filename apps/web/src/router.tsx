@@ -64,14 +64,14 @@ const LazyLegalPage = lazy(async () => {
   return { default: mod.LegalPage };
 });
 
+const LazyStorefrontCmsPage = lazy(async () => {
+  const mod = await import('./features/menu/StorefrontCmsPage.js');
+  return { default: mod.StorefrontCmsPage };
+});
+
 const LazyStaffPortal = lazy(async () => {
   const mod = await import('./features/staff/StaffPortalRoutes.js');
   return { default: mod.StaffPortalRoutes };
-});
-
-const LazyPlatformConsole = lazy(async () => {
-  const mod = await import('./features/platform/PlatformConsolePage.js');
-  return { default: mod.PlatformConsolePage };
 });
 
 function ScrollToTop() {
@@ -94,15 +94,18 @@ function renderCustomerOutletRoutes() {
   return (
     <>
       <Route index element={<MenuPage />} />
+      <Route path="discover" element={<Navigate to="/" replace />} />
       <Route path="drink/:slug" element={withLazy(<LazyDrinkDetailPage />, <DrinkDetailSkeleton />)} />
       <Route path="cart" element={withLazy(<LazyCartPage />, <CartPageSkeleton />)} />
       <Route path="checkout" element={withLazy(<LazyCheckoutPage />, <CheckoutPageSkeleton />)} />
       <Route path="orders" element={withLazy(<LazyOrdersPage />, <OrdersPageSkeleton />)} />
       <Route path="orders/:orderId" element={withLazy(<LazyOrderDetailPage />, <OrderDetailSkeleton />)} />
+      <Route path="favorites" element={<Navigate to="../auth?tab=favorites" replace />} />
       <Route path="map" element={withLazy(<LazyStoreMapPage />, <StoreMapSkeleton />)} />
       <Route path="auth" element={withLazy(<LazyAuthPage />, <AuthPageSkeleton />)} />
       <Route path="auth/forgot-password" element={withLazy(<LazyForgotPasswordPage />, <AuthPageSkeleton />)} />
       <Route path="auth/reset-password" element={withLazy(<LazyResetPasswordPage />, <AuthPageSkeleton />)} />
+      <Route path="pages/:slug" element={withLazy(<LazyStorefrontCmsPage />, <LegalPageSkeleton />)} />
       <Route path="legal" element={<Navigate to="../legal/terms" replace />} />
       <Route path="legal/terms" element={withLazy(<LazyLegalPage kind="terms" />, <LegalPageSkeleton />)} />
       <Route path="legal/privacy" element={withLazy(<LazyLegalPage kind="privacy" />, <LegalPageSkeleton />)} />
@@ -134,15 +137,6 @@ export function AppRoutes() {
           element={
             <Suspense fallback={<StaffShellSkeleton />}>
               <LazyStaffPortal />
-            </Suspense>
-          }
-        />
-
-        <Route
-          path="/platform/*"
-          element={
-            <Suspense fallback={<StaffShellSkeleton />}>
-              <LazyPlatformConsole />
             </Suspense>
           }
         />

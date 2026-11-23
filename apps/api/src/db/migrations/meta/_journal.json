@@ -64,6 +64,20 @@
       "when": 1795700000000,
       "tag": "0008_nullable_membership_role_id",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795800000000,
+      "tag": "0009_domain2_slice2_recipes_modifiers_windows",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795900000000,
+      "tag": "0010_domain2_full_commerce_suite",
+      "breakpoints": true
     }
   ]
 }

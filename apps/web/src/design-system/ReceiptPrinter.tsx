@@ -183,6 +183,11 @@ export function ReceiptPrinter({
                       <span className="font-semibold text-[#18201B]">
                         <span className="font-mono-ticket mr-1">{item.quantity}×</span>
                         {item.productName}
+                        {item.bundleNameSnapshot ? (
+                          <span className="ml-1.5 rounded bg-[#E7F5ED] px-1.5 py-0.5 text-[0.6875rem] font-semibold text-[#007A3D]">
+                            {item.bundleNameSnapshot}
+                          </span>
+                        ) : null}
                       </span>
                       <span className="font-mono-ticket shrink-0 font-semibold text-[#18201B]">
                         {formatUsdCents(item.lineTotalCents)}
@@ -210,6 +215,38 @@ export function ReceiptPrinter({
                   <span>SUBTOTAL</span>
                   <span>{formatUsdCents(order.subtotalCents)}</span>
                 </div>
+                {(order.discountCents ?? 0) > 0 ? (
+                  <div className="flex items-center justify-between text-[#007A3D]">
+                    <span>ADJUSTMENT / DISCOUNT</span>
+                    <span>-{formatUsdCents(order.discountCents ?? 0)}</span>
+                  </div>
+                ) : null}
+                {(order.serviceChargeCents ?? 0) > 0 ? (
+                  <div className="flex items-center justify-between text-[#626E66]">
+                    <span>
+                      {(order.pricingBreakdown?.serviceChargeLabel ?? 'SERVICE CHARGE').toUpperCase()}
+                    </span>
+                    <span>+{formatUsdCents(order.serviceChargeCents ?? 0)}</span>
+                  </div>
+                ) : null}
+                {(order.exclusiveTaxCents ?? 0) > 0 ? (
+                  <div className="flex items-center justify-between text-[#626E66]">
+                    <span>TAX (EXCLUSIVE)</span>
+                    <span>+{formatUsdCents(order.exclusiveTaxCents ?? 0)}</span>
+                  </div>
+                ) : null}
+                {(order.inclusiveTaxCents ?? 0) > 0 ? (
+                  <div className="flex items-center justify-between text-[#626E66]">
+                    <span>INCL. TAX INCLUDED</span>
+                    <span>{formatUsdCents(order.inclusiveTaxCents ?? 0)}</span>
+                  </div>
+                ) : null}
+                {(order.tipCents ?? 0) > 0 ? (
+                  <div className="flex items-center justify-between text-[#626E66]">
+                    <span>BARISTA TIP</span>
+                    <span>+{formatUsdCents(order.tipCents ?? 0)}</span>
+                  </div>
+                ) : null}
                 <div className="flex items-center justify-between text-[#626E66]">
                   <span>PICKUP FEE</span>
                   <span>$0.00</span>

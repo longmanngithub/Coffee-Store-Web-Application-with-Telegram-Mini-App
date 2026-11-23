@@ -27,7 +27,7 @@ import {
   createAuthMiddleware,
   TELEGRAM_WEB_SESSION_COOKIE
 } from '../../middleware/auth.js';
-import { getUserPlatformRole, listUserMerchantMemberships } from '../access/guard.js';
+import { listUserMerchantMemberships } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { ensureMerchantCustomerRecord, requireActiveMerchant } from '../tenancy/resolver.js';
 
@@ -607,10 +607,10 @@ export function registerDomain1AuthRoutes(
 
   fastify.get('/api/auth/businesses', async (request) => {
     const auth = await authenticateCustomer(request, { freshSession: true });
-    const [memberships, platformRole] = await Promise.all([
-      listUserMerchantMemberships(db, auth.betterAuthUserId, auth.email),
-      getUserPlatformRole(db, auth.betterAuthUserId)
-    ]);
-    return { memberships, platformRole };
+    const allMemberships = await listUserMerchantMemberships(db, auth.betterAuthUserId, auth.email);
+    const memberships = allMemberships.filter(
+      (m) => m.merchantSlug === env.ACTIVE_MERCHANT_SLUG
+    );
+    return { memberships, platformRole: null };
   });
 }

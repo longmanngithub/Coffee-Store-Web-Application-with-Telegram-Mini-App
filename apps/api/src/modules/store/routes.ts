@@ -196,7 +196,7 @@ export function registerStoreRoutes(
       const locationId = parseUuid(request.params.locationId, 'locationId');
       const productId = parseUuid(request.params.productId, 'productId');
       const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
-        permission: ['merchant.branches.overrides', 'catalog.write'],
+        permission: ['merchant.branches.overrides', 'catalog.write', 'catalog.availability.toggle'],
         branchId: locationId
       });
       if (!scoped) return;
@@ -248,7 +248,32 @@ export function registerStoreRoutes(
         })
         .returning();
 
-      return { override };
+      await recordAuditLog(db, {
+        merchantId: scoped.merchant.merchantId,
+        branchId: locationId,
+        actorUserId: scoped.staff.staffUserId,
+        actorType: 'merchant_staff',
+        action: 'branch.product_override.updated',
+        targetType: 'branch_product_override',
+        targetId: `${locationId}:${productId}`,
+        metadata: {
+          productId,
+          isAvailable: override!.isAvailable,
+          priceOverrideCents: override!.priceOverrideCents
+        }
+      });
+
+      return {
+        override: {
+          id: override!.id,
+          merchantId: override!.merchantId,
+          branchId: override!.branchId,
+          productId: override!.productId,
+          isAvailable: override!.isAvailable,
+          priceOverrideCents: override!.priceOverrideCents,
+          updatedAt: override!.updatedAt.toISOString()
+        }
+      };
     }
   );
 

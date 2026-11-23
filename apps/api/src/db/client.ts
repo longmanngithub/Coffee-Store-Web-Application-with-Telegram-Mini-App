@@ -2,10 +2,12 @@ import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import * as coreSchema from './schema.js';
 import * as domain1Schema from './domain1Schema.js';
+import * as domain2Schema from './domain2Schema.js';
 
 const schema = {
   ...coreSchema,
-  ...domain1Schema
+  ...domain1Schema,
+  ...domain2Schema
 };
 
 export type AppDb = NodePgDatabase<typeof schema>;

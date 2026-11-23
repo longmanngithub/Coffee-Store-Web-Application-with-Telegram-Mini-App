@@ -1,8 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
+  addBundleToCartSchema,
   addCartItemSchema,
+  mergeCartSchema,
   updateCartItemSchema,
+  type AvailabilityReasonCode,
   type CartDto,
   type CartItemDto,
   type CartItemOptionDto,
@@ -10,24 +14,379 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
+import { branchProductOverrides } from '../../db/domain1Schema.js';
+import {
+  productBundleSlotItems,
+  productBundleSlots,
+  productBundles
+} from '../../db/domain2Schema.js';
 import {
   cartItemOptions,
   cartItems,
   carts,
+  customers,
   optionGroups,
   optionValues,
+  pickupLocations,
   products
 } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
-import { AppError, badRequest, notFound } from '../../lib/errors.js';
-import { validateAndPriceDrinkSelection } from '../../lib/pricing.js';
+import {
+  evaluateUnifiedProductAvailability,
+  loadBranchAvailabilityContext
+} from '../../lib/availability.js';
+import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
+import {
+  allocateBundleComponentPrices,
+  calculateCheckoutBreakdown,
+  resolveEffectiveProductBasePrice,
+  validateAndPriceDrinkSelection
+} from '../../lib/pricing.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
 import {
+  loadApprovedPricingAdjustment,
+  loadMerchantPricingContext,
   loadOptionGroupsForProducts,
-  loadProductDetailBySlugOrId
+  loadProductDetailBySlugOrId,
+  loadRecipeItemsForProducts,
+  loadScheduledPriceChangesForProducts
 } from '../catalog/queries.js';
 import { ensureMerchantCustomerRecord, requireActiveMerchant } from '../tenancy/resolver.js';
+
+interface VerifiedBranchRef {
+  id: string;
+  name: string;
+  isOpen: boolean;
+}
+
+function resolveDefaultBundleOptionIds(
+  product: { temperatureMode: TemperatureMode },
+  assignedGroups: Array<{
+    code: string;
+    selectionType: string;
+    isRequired: boolean;
+    onlyWhenIced: boolean;
+    defaultOptionValueId: string | null;
+    values: Array<{
+      id: string;
+      code: string;
+      isAvailable: boolean;
+      onlyWhenIced: boolean;
+    }>;
+  }>
+): string[] {
+  const tempGroup = assignedGroups.find((g) => g.code === 'temperature');
+  let isIced = product.temperatureMode === 'iced_only';
+  let resolvedTempValId: string | null = null;
+
+  if (tempGroup) {
+    if (product.temperatureMode === 'iced_only') {
+      const icedVal =
+        tempGroup.values.find((v) => v.code === 'iced' && v.isAvailable) ??
+        tempGroup.values.find((v) => v.isAvailable);
+      resolvedTempValId = icedVal?.id ?? null;
+      isIced = true;
+    } else if (product.temperatureMode === 'hot_only') {
+      const hotVal =
+        tempGroup.values.find((v) => v.code === 'hot' && v.isAvailable) ??
+        tempGroup.values.find((v) => v.isAvailable);
+      resolvedTempValId = hotVal?.id ?? null;
+      isIced = false;
+    } else {
+      const chosen =
+        tempGroup.values.find((v) => v.id === tempGroup.defaultOptionValueId && v.isAvailable) ??
+        tempGroup.values.find((v) => v.isAvailable);
+      resolvedTempValId = chosen?.id ?? null;
+      isIced = chosen?.code === 'iced';
+    }
+  }
+
+  const ids: string[] = [];
+  for (const grp of assignedGroups) {
+    if (grp.onlyWhenIced && !isIced) continue;
+    if (grp.code === 'temperature') {
+      if (resolvedTempValId && (grp.isRequired || product.temperatureMode === 'hot_and_iced')) {
+        ids.push(resolvedTempValId);
+      }
+      continue;
+    }
+    if (!grp.isRequired) continue;
+    const picked =
+      grp.values.find(
+        (v) => v.id === grp.defaultOptionValueId && v.isAvailable && (!v.onlyWhenIced || isIced)
+      ) ?? grp.values.find((v) => v.isAvailable && (!v.onlyWhenIced || isIced));
+    if (picked) {
+      ids.push(picked.id);
+    }
+  }
+  return ids;
+}
+
+export interface CartBundleComponentCheckInput {
+  cartItemId: string;
+  productId: string;
+  productName: string;
+  rawBaseUnitPriceCents: number;
+  modifierTotalCents: number;
+  optionCount: number;
+  quantity: number;
+  bundleId: string | null;
+  bundleInstanceKey: string | null;
+  bundleNameSnapshot: string | null;
+  bundleSlotNameSnapshot: string | null;
+  storedAllocatedUnitPriceCents: number | null;
+}
+
+export interface CartBundleInstanceValidationResult {
+  bundleInstanceKey: string;
+  bundleId: string;
+  isValid: boolean;
+  unavailableReason: string | null;
+  reasonCode: AvailabilityReasonCode | null;
+  priceChanged: boolean;
+  allocatedBaseUnitByItemId: Map<string, number>;
+}
+
+/**
+ * Validates each combo instance in a cart as an atomic unit against live bundle state,
+ * slot selection bounds, slot-item eligibility, modifier rules, and live pricing allocation.
+ */
+export async function validateAndAllocateCartBundleInstances(
+  dbOrTx: Pick<AppDb, 'select'>,
+  params: {
+    merchantId: string;
+    branch: VerifiedBranchRef | null;
+    components: CartBundleComponentCheckInput[];
+    now?: Date;
+  }
+): Promise<Map<string, CartBundleInstanceValidationResult>> {
+  const now = params.now ?? new Date();
+  const grouped = new Map<string, CartBundleComponentCheckInput[]>();
+  for (const comp of params.components) {
+    if (!comp.bundleId) continue;
+    const key = comp.bundleInstanceKey ?? `legacy_${comp.cartItemId}`;
+    const arr = grouped.get(key) ?? [];
+    arr.push(comp);
+    grouped.set(key, arr);
+  }
+
+  const results = new Map<string, CartBundleInstanceValidationResult>();
+  if (grouped.size === 0) {
+    return results;
+  }
+
+  const bundleIds = Array.from(
+    new Set(Array.from(grouped.values()).map((items) => items[0]!.bundleId!))
+  );
+  const [bundleRows, slotRows] = await Promise.all([
+    dbOrTx
+      .select()
+      .from(productBundles)
+      .where(and(eq(productBundles.merchantId, params.merchantId), inArray(productBundles.id, bundleIds))),
+    dbOrTx
+      .select()
+      .from(productBundleSlots)
+      .where(inArray(productBundleSlots.bundleId, bundleIds))
+      .orderBy(asc(productBundleSlots.sortOrder))
+  ]);
+
+  const slotIds = slotRows.map((s) => s.id);
+  const slotItemRows =
+    slotIds.length > 0
+      ? await dbOrTx
+          .select()
+          .from(productBundleSlotItems)
+          .where(inArray(productBundleSlotItems.slotId, slotIds))
+      : [];
+
+  const bundleById = new Map(bundleRows.map((b) => [b.id, b]));
+  const slotsByBundleId = new Map<string, typeof slotRows>();
+  for (const slot of slotRows) {
+    const arr = slotsByBundleId.get(slot.bundleId) ?? [];
+    arr.push(slot);
+    slotsByBundleId.set(slot.bundleId, arr);
+  }
+  const slotItemsBySlotId = new Map<string, typeof slotItemRows>();
+  for (const si of slotItemRows) {
+    const arr = slotItemsBySlotId.get(si.slotId) ?? [];
+    arr.push(si);
+    slotItemsBySlotId.set(si.slotId, arr);
+  }
+
+  for (const [bundleInstanceKey, groupItems] of grouped.entries()) {
+    const bundleId = groupItems[0]!.bundleId!;
+    const bundleLabel = groupItems[0]!.bundleNameSnapshot ?? 'Combo bundle';
+    const bundle = bundleById.get(bundleId);
+
+    const makeInvalid = (
+      unavailableReason: string,
+      reasonCode: AvailabilityReasonCode = 'BUNDLE_CONFIGURATION_CHANGED'
+    ): CartBundleInstanceValidationResult => ({
+      bundleInstanceKey,
+      bundleId,
+      isValid: false,
+      unavailableReason,
+      reasonCode,
+      priceChanged: false,
+      allocatedBaseUnitByItemId: new Map()
+    });
+
+    if (!bundle || !bundle.isActive) {
+      results.set(
+        bundleInstanceKey,
+        makeInvalid(
+          `${bundleLabel} is no longer active. Please remove it from your bag.`,
+          'PRODUCT_UNAVAILABLE'
+        )
+      );
+      continue;
+    }
+
+    const bundleWindowCheck = evaluateUnifiedProductAvailability({
+      product: {
+        id: bundle.id,
+        name: bundle.name,
+        isAvailable: bundle.isActive,
+        isArchived: false,
+        availableFromTime: bundle.availableFromTime,
+        availableUntilTime: bundle.availableUntilTime,
+        startsAt: bundle.startsAt,
+        endsAt: bundle.endsAt
+      },
+      branch: params.branch,
+      now
+    });
+    if (!bundleWindowCheck.isAvailable) {
+      results.set(
+        bundleInstanceKey,
+        makeInvalid(
+          bundleWindowCheck.unavailableReason ?? `${bundle.name} is currently unavailable.`,
+          bundleWindowCheck.reasonCode ?? 'OUTSIDE_WINDOW'
+        )
+      );
+      continue;
+    }
+
+    const groupSlots = slotsByBundleId.get(bundle.id) ?? [];
+    if (groupSlots.length === 0) {
+      results.set(
+        bundleInstanceKey,
+        makeInvalid(`${bundle.name} slots have changed. Please update or remove this combo.`)
+      );
+      continue;
+    }
+
+    const matchedCounts = new Map<string, number>();
+    const matchedSlotItemByCartItemId = new Map<string, (typeof slotItemRows)[number]>();
+    let structuralError: string | null = null;
+
+    for (const item of groupItems) {
+      const candidateSlots = groupSlots.filter((s) => s.slotName === item.bundleSlotNameSnapshot);
+      if (candidateSlots.length === 0) {
+        structuralError = `${bundle.name} configuration changed. Please update or remove this combo.`;
+        break;
+      }
+
+      let matchedSlot: (typeof groupSlots)[number] | undefined;
+      let matchedEligible: (typeof slotItemRows)[number] | undefined;
+      for (const s of candidateSlots) {
+        const eligible = (slotItemsBySlotId.get(s.id) ?? []).find(
+          (si) => si.productId === item.productId
+        );
+        if (eligible) {
+          matchedSlot = s;
+          matchedEligible = eligible;
+          break;
+        }
+      }
+
+      if (!matchedSlot || !matchedEligible) {
+        structuralError = `${item.productName} is no longer eligible in ${bundle.name}. Please change or remove this combo.`;
+        break;
+      }
+      if (!matchedEligible.allowModifiers && item.optionCount > 0) {
+        structuralError = `Custom modifiers are no longer allowed for ${item.productName} in ${bundle.name}.`;
+        break;
+      }
+
+      matchedCounts.set(matchedSlot.id, (matchedCounts.get(matchedSlot.id) ?? 0) + 1);
+      matchedSlotItemByCartItemId.set(item.cartItemId, matchedEligible);
+    }
+
+    if (!structuralError) {
+      for (const slot of groupSlots) {
+        const count = matchedCounts.get(slot.id) ?? 0;
+        if (count < slot.minSelect || count > slot.maxSelect) {
+          structuralError = `${bundle.name} requires a valid selection for "${slot.slotName}". Please update or remove this combo.`;
+          break;
+        }
+      }
+    }
+
+    if (structuralError) {
+      results.set(bundleInstanceKey, makeInvalid(structuralError, 'BUNDLE_CONFIGURATION_CHANGED'));
+      continue;
+    }
+
+    const allocations = allocateBundleComponentPrices({
+      bundlePriceCents: bundle.bundlePriceCents,
+      components: groupItems.map((it) => {
+        const eligible = matchedSlotItemByCartItemId.get(it.cartItemId)!;
+        return {
+          rawBaseUnitPriceCents: it.rawBaseUnitPriceCents,
+          surchargeCents: eligible.surchargeCents,
+          modifierTotalCents: it.modifierTotalCents,
+          quantity: it.quantity
+        };
+      })
+    });
+
+    const allocatedBaseUnitByItemId = new Map<string, number>();
+    let priceChanged = false;
+    for (let i = 0; i < groupItems.length; i++) {
+      const it = groupItems[i]!;
+      const liveBaseCents = allocations[i]!.allocatedBaseUnitCents;
+      allocatedBaseUnitByItemId.set(it.cartItemId, liveBaseCents);
+      if (it.storedAllocatedUnitPriceCents !== liveBaseCents) {
+        priceChanged = true;
+      }
+    }
+
+    results.set(bundleInstanceKey, {
+      bundleInstanceKey,
+      bundleId,
+      isValid: true,
+      unavailableReason: null,
+      reasonCode: null,
+      priceChanged,
+      allocatedBaseUnitByItemId
+    });
+  }
+
+  return results;
+}
+
+async function resolveVerifiedMerchantBranch(
+  db: AppDb,
+  merchantId: string,
+  rawBranchId?: string
+): Promise<VerifiedBranchRef | null> {
+  const trimmed = rawBranchId?.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const branchId = parseUuid(trimmed, 'branchId');
+  const [branch] = await db
+    .select({ id: pickupLocations.id, name: pickupLocations.name, isOpen: pickupLocations.isOpen })
+    .from(pickupLocations)
+    .where(and(eq(pickupLocations.id, branchId), eq(pickupLocations.merchantId, merchantId)))
+    .limit(1);
+  if (!branch) {
+    throw notFound('LOCATION_NOT_FOUND', 'Selected pickup location was not found.');
+  }
+  return branch;
+}
 
 async function getOrCreateCartId(
   db: AppDb,
@@ -53,34 +412,69 @@ async function getOrCreateCartId(
 export async function buildCartDto(
   db: AppDb,
   merchantId: string,
-  customerId: string
+  customerId: string,
+  branch: VerifiedBranchRef | null = null,
+  pricingPreviewOptions: {
+    tipCents?: number;
+    adjustmentCode?: string;
+    checkoutCurrency?: 'USD' | 'KHR';
+    allowSyntheticTaxRules?: boolean;
+  } = {}
 ): Promise<CartDto> {
   const cartId = await getOrCreateCartId(db, merchantId, customerId);
+  const now = new Date();
 
-  const itemRows = await db
-    .select({
-      cartItem: cartItems,
-      product: products
-    })
-    .from(cartItems)
-    .innerJoin(products, eq(cartItems.productId, products.id))
-    .where(eq(cartItems.cartId, cartId))
-    .orderBy(asc(cartItems.createdAt));
+  const [itemRows, pricingCtx] = await Promise.all([
+    db
+      .select({
+        cartItem: cartItems,
+        product: products
+      })
+      .from(cartItems)
+      .innerJoin(products, eq(cartItems.productId, products.id))
+      .where(eq(cartItems.cartId, cartId))
+      .orderBy(asc(cartItems.createdAt)),
+    loadMerchantPricingContext(db, merchantId)
+  ]);
 
   if (itemRows.length === 0) {
+    const emptyBreakdown = calculateCheckoutBreakdown({
+      currency: 'USD',
+      checkoutCurrency: pricingPreviewOptions.checkoutCurrency ?? 'USD',
+      items: [],
+      taxCategories: pricingCtx.taxCategories,
+      defaultTaxCategoryCode: pricingCtx.policy.defaultTaxCategoryCode,
+      serviceChargeBps: pricingCtx.policy.serviceChargeBps,
+      serviceChargeLabel: pricingCtx.policy.serviceChargeLabel,
+      allowTips: pricingCtx.policy.allowTips,
+      tipCents: pricingPreviewOptions.tipCents,
+      exchangeRateKhrPerUsd: pricingCtx.exchangeRate.rate,
+      khrRoundingStep: pricingCtx.exchangeRate.roundingStep,
+      allowSyntheticTaxRules: pricingPreviewOptions.allowSyntheticTaxRules
+    });
     return {
       id: cartId,
       currency: 'USD',
+      branchId: branch?.id ?? null,
       items: [],
       subtotalCents: 0,
-      totalItemsCount: 0
+      totalItemsCount: 0,
+      pricingBreakdown: emptyBreakdown
     };
   }
 
   const cartItemIds = itemRows.map((r) => r.cartItem.id);
   const productIds = Array.from(new Set(itemRows.map((r) => r.product.id)));
 
-  const [selectedOptRows, groupsByProduct] = await Promise.all([
+  const [
+    selectedOptRows,
+    groupsByProduct,
+    overrideRows,
+    scheduledMap,
+    recipeMap,
+    availCtx,
+    approvalRow
+  ] = await Promise.all([
     db
       .select({
         cartItemId: cartItemOptions.cartItemId,
@@ -90,6 +484,7 @@ export async function buildCartDto(
         groupName: optionGroups.name,
         label: optionValues.label,
         priceDeltaCents: optionValues.priceDeltaCents,
+        quantity: cartItemOptions.quantity,
         groupSort: optionGroups.sortOrder,
         valSort: optionValues.sortOrder
       })
@@ -98,8 +493,33 @@ export async function buildCartDto(
       .innerJoin(optionGroups, eq(optionValues.optionGroupId, optionGroups.id))
       .where(inArray(cartItemOptions.cartItemId, cartItemIds))
       .orderBy(asc(optionGroups.sortOrder), asc(optionValues.sortOrder)),
-    loadOptionGroupsForProducts(db, productIds)
+    loadOptionGroupsForProducts(db, productIds),
+    branch
+      ? db
+          .select()
+          .from(branchProductOverrides)
+          .where(
+            and(
+              eq(branchProductOverrides.merchantId, merchantId),
+              eq(branchProductOverrides.branchId, branch.id),
+              inArray(branchProductOverrides.productId, productIds)
+            )
+          )
+      : Promise.resolve([]),
+    loadScheduledPriceChangesForProducts(db, merchantId, productIds),
+    loadRecipeItemsForProducts(db, productIds),
+    loadBranchAvailabilityContext(db, merchantId, productIds, branch?.id),
+    pricingPreviewOptions.adjustmentCode
+      ? loadApprovedPricingAdjustment(db, merchantId, pricingPreviewOptions.adjustmentCode)
+      : Promise.resolve(null)
   ]);
+
+  const overrideByProductId = new Map(
+    overrideRows.map((ov) => [
+      ov.productId,
+      { isAvailable: ov.isAvailable, priceOverrideCents: ov.priceOverrideCents }
+    ])
+  );
 
   const rawOptsByItemId = new Map<string, typeof selectedOptRows>();
   for (const row of selectedOptRows) {
@@ -110,37 +530,179 @@ export async function buildCartDto(
 
   let subtotalCents = 0;
   let totalItemsCount = 0;
+  const breakdownInputs: Array<{
+    lineTotalCents: number;
+    taxCategoryCode: string | null;
+    bundleSavingsCents: number;
+  }> = [];
 
-  const items: CartItemDto[] = itemRows.map(({ cartItem, product }) => {
+  const items: CartItemDto[] = [];
+  const bundleCheckInputs: CartBundleComponentCheckInput[] = [];
+  const preComputed = itemRows.map(({ cartItem, product }) => {
     const itemOptRows = rawOptsByItemId.get(cartItem.id) ?? [];
     const selectedIds = itemOptRows.map((o) => o.optionValueId);
+    const optionQuantities: Record<string, number> = {};
+    for (const o of itemOptRows) {
+      optionQuantities[o.optionValueId] = o.quantity;
+    }
     const assignedGroups = groupsByProduct.get(product.id) ?? [];
+    const ov = overrideByProductId.get(product.id);
+    const pricedBase = resolveEffectiveProductBasePrice({
+      productId: product.id,
+      productBasePriceCents: product.basePriceCents,
+      branchId: branch?.id ?? null,
+      branchOverridePriceCents: ov?.priceOverrideCents ?? null,
+      scheduledPrices: scheduledMap.get(product.id) ?? [],
+      now
+    });
+
+    const avail = evaluateUnifiedProductAvailability({
+      product: {
+        id: product.id,
+        name: product.name,
+        isAvailable: product.isAvailable,
+        isArchived: product.isArchived,
+        availableFromTime: product.availableFromTime,
+        availableUntilTime: product.availableUntilTime,
+        startsAt: product.startsAt,
+        endsAt: product.endsAt,
+        requiredEquipmentCodes: product.requiredEquipmentCodesJson ?? []
+      },
+      branch: branch ? { id: branch.id, name: branch.name, isOpen: branch.isOpen } : null,
+      branchOverrideAvailable: ov?.isAvailable ?? null,
+      restrictions: availCtx.restrictionsByProductId.get(product.id) ?? [],
+      equipmentStatuses: availCtx.equipmentStatuses,
+      ingredientStocks: availCtx.ingredientStocks,
+      recipeItems: recipeMap.get(product.id) ?? [],
+      optionQuantities,
+      quantity: cartItem.quantity,
+      now
+    });
+
+    const modifierTotalCents = itemOptRows.reduce((s, o) => s + o.priceDeltaCents * o.quantity, 0);
+    if (cartItem.bundleId) {
+      bundleCheckInputs.push({
+        cartItemId: cartItem.id,
+        productId: product.id,
+        productName: product.name,
+        rawBaseUnitPriceCents: pricedBase.effectiveBasePriceCents,
+        modifierTotalCents,
+        optionCount: itemOptRows.length,
+        quantity: cartItem.quantity,
+        bundleId: cartItem.bundleId,
+        bundleInstanceKey: cartItem.bundleInstanceKey,
+        bundleNameSnapshot: cartItem.bundleNameSnapshot,
+        bundleSlotNameSnapshot: cartItem.bundleSlotNameSnapshot,
+        storedAllocatedUnitPriceCents: cartItem.allocatedUnitPriceCents
+      });
+    }
+
+    return {
+      cartItem,
+      product,
+      itemOptRows,
+      selectedIds,
+      optionQuantities,
+      assignedGroups,
+      pricedBase,
+      avail
+    };
+  });
+
+  const bundleResults = await validateAndAllocateCartBundleInstances(db, {
+    merchantId,
+    branch,
+    components: bundleCheckInputs,
+    now
+  });
+
+  const bundleInvalidGroupReasons = new Map<string, string>();
+  for (const row of preComputed) {
+    const bKey = row.cartItem.bundleInstanceKey;
+    if (row.cartItem.bundleId && bKey) {
+      const bRes = bundleResults.get(bKey);
+      if (bRes && !bRes.isValid && bRes.unavailableReason) {
+        bundleInvalidGroupReasons.set(bKey, bRes.unavailableReason);
+      } else if (!row.avail.isAvailable && !bundleInvalidGroupReasons.has(bKey)) {
+        bundleInvalidGroupReasons.set(
+          bKey,
+          row.avail.unavailableReason ?? `${row.product.name} in this combo is currently unavailable.`
+        );
+      }
+    }
+  }
+
+  for (const row of preComputed) {
+    const {
+      cartItem,
+      product,
+      itemOptRows,
+      selectedIds,
+      optionQuantities,
+      assignedGroups,
+      pricedBase,
+      avail
+    } = row;
+    const bKey = cartItem.bundleId
+      ? (cartItem.bundleInstanceKey ?? `legacy_${cartItem.id}`)
+      : null;
+    const bRes = bKey ? bundleResults.get(bKey) : undefined;
+    const isBundleItem = Boolean(cartItem.bundleId && bRes);
+    const liveAllocatedBase = bRes?.allocatedBaseUnitByItemId.get(cartItem.id);
+    const effectiveBasePriceCents = isBundleItem
+      ? (liveAllocatedBase ?? cartItem.allocatedUnitPriceCents ?? pricedBase.effectiveBasePriceCents)
+      : pricedBase.effectiveBasePriceCents;
+    const bundleSavingsCents = isBundleItem
+      ? Math.max(0, pricedBase.effectiveBasePriceCents - effectiveBasePriceCents) * cartItem.quantity
+      : 0;
 
     let isValid = true;
     let unavailableReason: string | null = null;
+    let availabilityReasonCode: AvailabilityReasonCode | null = avail.reasonCode;
     let unitTotalCents =
-      product.basePriceCents + itemOptRows.reduce((s, o) => s + o.priceDeltaCents, 0);
+      effectiveBasePriceCents +
+      itemOptRows.reduce((s, o) => s + o.priceDeltaCents * o.quantity, 0);
     let lineTotalCents = unitTotalCents * cartItem.quantity;
     let optionsDto: CartItemOptionDto[] = itemOptRows.map((o) => ({
       optionValueId: o.optionValueId,
       groupCode: o.groupCode,
       groupName: o.groupName,
-      label: o.label,
-      priceDeltaCents: o.priceDeltaCents
+      label: o.quantity > 1 ? `${o.quantity}× ${o.label}` : o.label,
+      priceDeltaCents: o.priceDeltaCents * o.quantity,
+      quantity: o.quantity
     }));
 
     try {
+      if (bRes && !bRes.isValid) {
+        availabilityReasonCode = bRes.reasonCode;
+        throw conflict(
+          'ITEM_UNAVAILABLE',
+          bRes.unavailableReason ?? `${cartItem.bundleNameSnapshot ?? 'Combo'} needs attention.`
+        );
+      }
+      if (bKey && bundleInvalidGroupReasons.has(bKey)) {
+        throw conflict('ITEM_UNAVAILABLE', bundleInvalidGroupReasons.get(bKey)!);
+      }
+      if (!avail.isAvailable) {
+        throw conflict(
+          'ITEM_UNAVAILABLE',
+          avail.unavailableReason ?? `${product.name} is currently unavailable.`
+        );
+      }
       const priced = validateAndPriceDrinkSelection({
         product: {
           id: product.id,
           name: product.name,
-          basePriceCents: product.basePriceCents,
+          basePriceCents: effectiveBasePriceCents,
           temperatureMode: product.temperatureMode as TemperatureMode,
-          isAvailable: product.isAvailable,
-          isArchived: product.isArchived
+          isAvailable: avail.isAvailable,
+          isArchived: product.isArchived,
+          outsideAvailabilityWindow: avail.outsideWindow,
+          availabilityWindowReason: avail.unavailableReason
         },
         assignedGroups,
         selectedOptionValueIds: selectedIds,
+        optionQuantities,
         quantity: cartItem.quantity
       });
       unitTotalCents = priced.unitTotalCents;
@@ -150,7 +712,8 @@ export async function buildCartDto(
         groupCode: o.groupCode,
         groupName: o.groupName,
         label: o.optionLabel,
-        priceDeltaCents: o.priceDeltaCents
+        priceDeltaCents: o.priceDeltaCents,
+        quantity: o.quantity
       }));
     } catch (err) {
       isValid = false;
@@ -160,35 +723,70 @@ export async function buildCartDto(
 
     subtotalCents += lineTotalCents;
     totalItemsCount += cartItem.quantity;
+    breakdownInputs.push({
+      lineTotalCents,
+      taxCategoryCode: product.taxCategoryCode ?? null,
+      bundleSavingsCents
+    });
 
-    return {
+    items.push({
       id: cartItem.id,
       productId: product.id,
       productSlug: product.slug,
       productName: product.name,
       imagePath: product.imagePath,
       quantity: cartItem.quantity,
-      basePriceCents: product.basePriceCents,
+      basePriceCents: effectiveBasePriceCents,
       unitTotalCents,
       lineTotalCents,
       specialInstructions: cartItem.specialInstructions,
       isValid,
       unavailableReason,
+      availabilityReasonCode,
+      ...(cartItem.bundleId ? { bundleId: cartItem.bundleId } : {}),
+      ...(cartItem.bundleInstanceKey ? { bundleInstanceKey: cartItem.bundleInstanceKey } : {}),
+      ...(cartItem.bundleNameSnapshot ? { bundleNameSnapshot: cartItem.bundleNameSnapshot } : {}),
+      ...(cartItem.bundleSlotNameSnapshot
+        ? { bundleSlotNameSnapshot: cartItem.bundleSlotNameSnapshot }
+        : {}),
+      ...(isBundleItem ? { allocatedUnitPriceCents: effectiveBasePriceCents } : {}),
       options: optionsDto
-    };
+    });
+  }
+
+  const pricingBreakdown = calculateCheckoutBreakdown({
+    currency: 'USD',
+    checkoutCurrency: pricingPreviewOptions.checkoutCurrency ?? 'USD',
+    items: breakdownInputs,
+    taxCategories: pricingCtx.taxCategories,
+    defaultTaxCategoryCode: pricingCtx.policy.defaultTaxCategoryCode,
+    serviceChargeBps: pricingCtx.policy.serviceChargeBps,
+    serviceChargeLabel: pricingCtx.policy.serviceChargeLabel,
+    allowTips: pricingCtx.policy.allowTips,
+    tipCents: pricingPreviewOptions.tipCents,
+    manualDiscountCents: approvalRow ? approvalRow.discountCents : 0,
+    adjustmentCode: approvalRow ? approvalRow.code : null,
+    exchangeRateKhrPerUsd: pricingCtx.exchangeRate.rate,
+    khrRoundingStep: pricingCtx.exchangeRate.roundingStep,
+    allowSyntheticTaxRules: pricingPreviewOptions.allowSyntheticTaxRules
   });
 
   return {
     id: cartId,
     currency: 'USD',
+    branchId: branch?.id ?? null,
     items,
     subtotalCents,
-    totalItemsCount
+    totalItemsCount,
+    pricingBreakdown
   };
 }
 
-function optionSignature(ids: string[]): string {
-  return [...new Set(ids)].sort().join(',');
+function optionSignature(entries: Array<{ optionValueId: string; quantity: number }>): string {
+  return [...entries]
+    .map((e) => `${e.optionValueId}:${e.quantity}`)
+    .sort()
+    .join(',');
 }
 
 export function registerCartRoutes(
@@ -199,115 +797,661 @@ export function registerCartRoutes(
 ): void {
   const { authenticateCustomer } = createAuthMiddleware(db, env, betterAuth);
 
-  fastify.get('/api/cart', async (request, reply) => {
+  fastify.get<{
+    Querystring: {
+      branchId?: string;
+      tipCents?: string;
+      adjustmentCode?: string;
+      checkoutCurrency?: string;
+    };
+  }>('/api/cart', async (request, reply) => {
     const auth = await authenticateCustomer(request);
     const merchant = await requireActiveMerchant(db, request, reply);
     if (!merchant) return;
-    const cart = await buildCartDto(db, merchant.merchantId, auth.customerId);
+    const branch = await resolveVerifiedMerchantBranch(
+      db,
+      merchant.merchantId,
+      request.query?.branchId
+    );
+    const parsedTip = Number.parseInt(request.query?.tipCents ?? '0', 10);
+    const cart = await buildCartDto(db, merchant.merchantId, auth.customerId, branch, {
+      tipCents: Number.isFinite(parsedTip) && parsedTip > 0 ? parsedTip : 0,
+      adjustmentCode: request.query?.adjustmentCode?.trim() || undefined,
+      checkoutCurrency: request.query?.checkoutCurrency === 'KHR' ? 'KHR' : 'USD',
+      allowSyntheticTaxRules: env.ALLOW_SYNTHETIC_TAX_RULES
+    });
     return { cart };
   });
 
-  fastify.post('/api/cart/items', async (request, reply) => {
+  fastify.post<{ Querystring: { branchId?: string } }>(
+    '/api/cart/items',
+    async (request, reply) => {
+      const auth = await authenticateCustomer(request);
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
+      const body = parseBody(addCartItemSchema, request.body);
+      const branch = await resolveVerifiedMerchantBranch(
+        db,
+        merchant.merchantId,
+        body.branchId ?? request.query?.branchId
+      );
+
+      const loaded = await loadProductDetailBySlugOrId(db, {
+        merchantId: merchant.merchantId,
+        id: body.productId,
+        branchId: branch?.id
+      });
+      if (!loaded) {
+        throw notFound('PRODUCT_NOT_FOUND', 'Drink not found.');
+      }
+
+      const itemAvailability = evaluateUnifiedProductAvailability({
+        product: {
+          id: loaded.detail.id,
+          name: loaded.detail.name,
+          isAvailable: loaded.detail.isAvailable || loaded.availability.isAvailable,
+          isArchived: loaded.detail.isArchived,
+          availableFromTime: loaded.detail.availableFromTime,
+          availableUntilTime: loaded.detail.availableUntilTime,
+          startsAt: loaded.detail.startsAt,
+          endsAt: loaded.detail.endsAt,
+          requiredEquipmentCodes: loaded.detail.requiredEquipmentCodes ?? []
+        },
+        branch: loaded.branch
+          ? { id: loaded.branch.id, name: loaded.branch.name, isOpen: loaded.branch.isOpen }
+          : null,
+        branchOverrideAvailable: loaded.branchOverrideAvailable,
+        restrictions: loaded.restrictions,
+        equipmentStatuses: loaded.equipmentStatuses,
+        ingredientStocks: loaded.ingredientStocks,
+        recipeItems: loaded.recipeItems,
+        optionQuantities: body.optionQuantities,
+        quantity: body.quantity
+      });
+
+      if (!loaded.availability.isAvailable || !itemAvailability.isAvailable) {
+        const blocking = !loaded.availability.isAvailable ? loaded.availability : itemAvailability;
+        throw conflict(
+          'ITEM_UNAVAILABLE',
+          blocking.unavailableReason ?? `${loaded.detail.name} is currently unavailable.`,
+          { reasonCode: blocking.reasonCode }
+        );
+      }
+
+      const pricing = validateAndPriceDrinkSelection({
+        product: loaded.priceable,
+        assignedGroups: loaded.groups,
+        selectedOptionValueIds: body.optionValueIds,
+        optionQuantities: body.optionQuantities,
+        quantity: body.quantity
+      });
+
+      const resolvedPairs = pricing.selectedOptions.map((o) => ({
+        optionValueId: o.optionValueId,
+        quantity: o.quantity
+      }));
+      const targetSig = optionSignature(resolvedPairs);
+      const targetNote = body.specialInstructions ?? null;
+      const cartId = await getOrCreateCartId(db, merchant.merchantId, auth.customerId);
+
+      const existingItems = await db
+        .select()
+        .from(cartItems)
+        .where(and(eq(cartItems.cartId, cartId), eq(cartItems.productId, body.productId)));
+
+      let matchingItemId: string | null = null;
+      let existingQuantity = 0;
+
+      if (existingItems.length > 0) {
+        const existingIds = existingItems.map((i) => i.id);
+        const existingOpts = await db
+          .select()
+          .from(cartItemOptions)
+          .where(inArray(cartItemOptions.cartItemId, existingIds));
+
+        const optsByItem = new Map<string, Array<{ optionValueId: string; quantity: number }>>();
+        for (const o of existingOpts) {
+          const arr = optsByItem.get(o.cartItemId) ?? [];
+          arr.push({ optionValueId: o.optionValueId, quantity: o.quantity });
+          optsByItem.set(o.cartItemId, arr);
+        }
+
+        for (const candidate of existingItems) {
+          if (candidate.bundleInstanceKey) continue;
+          const sig = optionSignature(optsByItem.get(candidate.id) ?? []);
+          if (sig === targetSig && (candidate.specialInstructions ?? null) === targetNote) {
+            matchingItemId = candidate.id;
+            existingQuantity = candidate.quantity;
+            break;
+          }
+        }
+      }
+
+      await db.transaction(async (tx) => {
+        if (matchingItemId) {
+          const mergedQty = existingQuantity + body.quantity;
+          if (mergedQty > 20) {
+            throw badRequest('MAX_QUANTITY_EXCEEDED', 'Maximum quantity per drink line is 20.');
+          }
+          await tx
+            .update(cartItems)
+            .set({ quantity: mergedQty, updatedAt: new Date() })
+            .where(eq(cartItems.id, matchingItemId));
+        } else {
+          const [inserted] = await tx
+            .insert(cartItems)
+            .values({
+              cartId,
+              productId: body.productId,
+              quantity: body.quantity,
+              specialInstructions: targetNote
+            })
+            .returning({ id: cartItems.id });
+
+          if (!inserted) {
+            throw new Error('Failed to add cart item.');
+          }
+
+          if (resolvedPairs.length > 0) {
+            await tx.insert(cartItemOptions).values(
+              resolvedPairs.map((pair) => ({
+                cartItemId: inserted.id,
+                optionValueId: pair.optionValueId,
+                quantity: pair.quantity
+              }))
+            );
+          }
+        }
+
+        await tx.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, cartId));
+      });
+
+      const cart = await buildCartDto(db, merchant.merchantId, auth.customerId, branch);
+      return reply.status(201).send({ cart });
+    }
+  );
+
+  async function prepareBundleCartComponents(
+    merchantId: string,
+    branch: VerifiedBranchRef | null,
+    body: ReturnType<typeof addBundleToCartSchema.parse>
+  ) {
+    const [bundle] = await db
+      .select()
+      .from(productBundles)
+      .where(
+        and(eq(productBundles.id, body.bundleId), eq(productBundles.merchantId, merchantId))
+      )
+      .limit(1);
+    if (!bundle || !bundle.isActive) {
+      throw notFound('BUNDLE_NOT_FOUND', 'Combo bundle not found or currently inactive.');
+    }
+
+    const bundleAvail = evaluateUnifiedProductAvailability({
+      product: {
+        id: bundle.id,
+        name: bundle.name,
+        isAvailable: bundle.isActive,
+        isArchived: false,
+        availableFromTime: bundle.availableFromTime,
+        availableUntilTime: bundle.availableUntilTime,
+        startsAt: bundle.startsAt,
+        endsAt: bundle.endsAt
+      },
+      branch
+    });
+    if (!bundleAvail.isAvailable) {
+      throw conflict('ITEM_UNAVAILABLE', bundleAvail.unavailableReason ?? 'Combo is unavailable.');
+    }
+
+    const slots = await db
+      .select()
+      .from(productBundleSlots)
+      .where(eq(productBundleSlots.bundleId, bundle.id))
+      .orderBy(asc(productBundleSlots.sortOrder));
+    const slotIds = slots.map((s) => s.id);
+    const slotItems =
+      slotIds.length > 0
+        ? await db
+            .select()
+            .from(productBundleSlotItems)
+            .where(inArray(productBundleSlotItems.slotId, slotIds))
+        : [];
+
+    const slotById = new Map(slots.map((s) => [s.id, s]));
+    const slotItemsByKey = new Map(slotItems.map((it) => [`${it.slotId}::${it.productId}`, it]));
+    const selectionsBySlotId = new Map<string, typeof body.selections>();
+    for (const sel of body.selections) {
+      if (!slotById.has(sel.slotId)) {
+        throw badRequest('INVALID_BUNDLE_SLOT', `Slot ${sel.slotId} does not belong to this bundle.`);
+      }
+      const list = selectionsBySlotId.get(sel.slotId) ?? [];
+      list.push(sel);
+      selectionsBySlotId.set(sel.slotId, list);
+    }
+
+    for (const slot of slots) {
+      const picked = selectionsBySlotId.get(slot.id) ?? [];
+      if (picked.length < slot.minSelect || picked.length > slot.maxSelect) {
+        throw badRequest(
+          'INVALID_BUNDLE_SELECTION_COUNT',
+          `${slot.slotName} requires between ${slot.minSelect} and ${slot.maxSelect} selection(s).`
+        );
+      }
+    }
+
+    const pricedComponents: Array<{
+      slotName: string;
+      productId: string;
+      surchargeCents: number;
+      rawBaseUnitPriceCents: number;
+      modifierTotalCents: number;
+      optionPairs: Array<{ optionValueId: string; quantity: number }>;
+      specialInstructions: string | null;
+    }> = [];
+
+    for (const sel of body.selections) {
+      const slot = slotById.get(sel.slotId)!;
+      const eligible = slotItemsByKey.get(`${sel.slotId}::${sel.productId}`);
+      if (!eligible) {
+        throw badRequest(
+          'INVALID_BUNDLE_ITEM',
+          `Selected item is not eligible for slot ${slot.slotName}.`
+        );
+      }
+
+      const loaded = await loadProductDetailBySlugOrId(db, {
+        merchantId,
+        id: sel.productId,
+        branchId: branch?.id
+      });
+      if (!loaded) {
+        throw conflict('ITEM_UNAVAILABLE', 'A bundle component is no longer available.');
+      }
+      if (!loaded.availability.isAvailable) {
+        throw conflict(
+          'ITEM_UNAVAILABLE',
+          loaded.availability.unavailableReason ?? `${loaded.detail.name} is unavailable at this branch.`,
+          { reasonCode: loaded.availability.reasonCode }
+        );
+      }
+
+      const componentAvail = evaluateUnifiedProductAvailability({
+        product: {
+          id: loaded.detail.id,
+          name: loaded.detail.name,
+          isAvailable: true,
+          isArchived: loaded.detail.isArchived,
+          availableFromTime: loaded.detail.availableFromTime,
+          availableUntilTime: loaded.detail.availableUntilTime,
+          startsAt: loaded.detail.startsAt,
+          endsAt: loaded.detail.endsAt,
+          requiredEquipmentCodes: loaded.detail.requiredEquipmentCodes ?? []
+        },
+        branch: loaded.branch
+          ? { id: loaded.branch.id, name: loaded.branch.name, isOpen: loaded.branch.isOpen }
+          : null,
+        branchOverrideAvailable: loaded.branchOverrideAvailable,
+        restrictions: loaded.restrictions,
+        equipmentStatuses: loaded.equipmentStatuses,
+        ingredientStocks: loaded.ingredientStocks,
+        recipeItems: loaded.recipeItems,
+        optionQuantities: sel.optionQuantities,
+        quantity: body.quantity
+      });
+      if (!componentAvail.isAvailable) {
+        throw conflict(
+          'ITEM_UNAVAILABLE',
+          componentAvail.unavailableReason ?? `${loaded.detail.name} is unavailable.`
+        );
+      }
+
+      if (!eligible.allowModifiers && sel.optionValueIds.length > 0) {
+        throw badRequest(
+          'MODIFIERS_NOT_ALLOWED',
+          `Modifiers are disabled for ${loaded.detail.name} in ${bundle.name}.`
+        );
+      }
+
+      const resolvedOptionValueIds =
+        sel.optionValueIds.length > 0
+          ? sel.optionValueIds
+          : resolveDefaultBundleOptionIds(loaded.priceable, loaded.groups);
+
+      const pricing = validateAndPriceDrinkSelection({
+        product: loaded.priceable,
+        assignedGroups: loaded.groups,
+        selectedOptionValueIds: resolvedOptionValueIds,
+        optionQuantities: sel.optionQuantities,
+        quantity: 1
+      });
+      const modifierTotalCents = pricing.unitTotalCents - loaded.priceable.basePriceCents;
+
+      pricedComponents.push({
+        slotName: slot.slotName,
+        productId: sel.productId,
+        surchargeCents: eligible.surchargeCents,
+        rawBaseUnitPriceCents: loaded.priceable.basePriceCents,
+        modifierTotalCents,
+        optionPairs: pricing.selectedOptions.map((o) => ({
+          optionValueId: o.optionValueId,
+          quantity: o.quantity
+        })),
+        specialInstructions: sel.specialInstructions ?? null
+      });
+    }
+
+    const allocations = allocateBundleComponentPrices({
+      bundlePriceCents: bundle.bundlePriceCents,
+      components: pricedComponents.map((c) => ({
+        rawBaseUnitPriceCents: c.rawBaseUnitPriceCents,
+        surchargeCents: c.surchargeCents,
+        modifierTotalCents: c.modifierTotalCents,
+        quantity: body.quantity
+      }))
+    });
+
+    return { bundle, pricedComponents, allocations };
+  }
+
+  fastify.post('/api/cart/bundles', async (request, reply) => {
     const auth = await authenticateCustomer(request);
     const merchant = await requireActiveMerchant(db, request, reply);
     if (!merchant) return;
-    const body = parseBody(addCartItemSchema, request.body);
+    const body = parseBody(addBundleToCartSchema, request.body);
+    const branch = await resolveVerifiedMerchantBranch(db, merchant.merchantId, body.branchId);
+    const { bundle, pricedComponents, allocations } = await prepareBundleCartComponents(
+      merchant.merchantId,
+      branch,
+      body
+    );
 
-    const loaded = await loadProductDetailBySlugOrId(db, {
-      merchantId: merchant.merchantId,
-      id: body.productId
-    });
-    if (!loaded) {
-      throw notFound('PRODUCT_NOT_FOUND', 'Drink not found.');
-    }
-
-    const pricing = validateAndPriceDrinkSelection({
-      product: loaded.priceable,
-      assignedGroups: loaded.groups,
-      selectedOptionValueIds: body.optionValueIds,
-      quantity: body.quantity
-    });
-
-    const resolvedIds = pricing.selectedOptions.map((o) => o.optionValueId);
-    const targetSig = optionSignature(resolvedIds);
-    const targetNote = body.specialInstructions ?? null;
     const cartId = await getOrCreateCartId(db, merchant.merchantId, auth.customerId);
-
-    const existingItems = await db
-      .select()
-      .from(cartItems)
-      .where(and(eq(cartItems.cartId, cartId), eq(cartItems.productId, body.productId)));
-
-    let matchingItemId: string | null = null;
-    let existingQuantity = 0;
-
-    if (existingItems.length > 0) {
-      const existingIds = existingItems.map((i) => i.id);
-      const existingOpts = await db
-        .select()
-        .from(cartItemOptions)
-        .where(inArray(cartItemOptions.cartItemId, existingIds));
-
-      const optsByItem = new Map<string, string[]>();
-      for (const o of existingOpts) {
-        const arr = optsByItem.get(o.cartItemId) ?? [];
-        arr.push(o.optionValueId);
-        optsByItem.set(o.cartItemId, arr);
-      }
-
-      for (const candidate of existingItems) {
-        const sig = optionSignature(optsByItem.get(candidate.id) ?? []);
-        if (sig === targetSig && (candidate.specialInstructions ?? null) === targetNote) {
-          matchingItemId = candidate.id;
-          existingQuantity = candidate.quantity;
-          break;
-        }
-      }
-    }
+    const bundleInstanceKey = `bnd_${randomUUID()}`;
 
     await db.transaction(async (tx) => {
-      if (matchingItemId) {
-        const mergedQty = existingQuantity + body.quantity;
-        if (mergedQty > 20) {
-          throw badRequest('MAX_QUANTITY_EXCEEDED', 'Maximum quantity per drink line is 20.');
-        }
-        await tx
-          .update(cartItems)
-          .set({ quantity: mergedQty, updatedAt: new Date() })
-          .where(eq(cartItems.id, matchingItemId));
-      } else {
+      for (let i = 0; i < pricedComponents.length; i++) {
+        const comp = pricedComponents[i]!;
+        const alloc = allocations[i]!;
         const [inserted] = await tx
           .insert(cartItems)
           .values({
             cartId,
-            productId: body.productId,
+            productId: comp.productId,
             quantity: body.quantity,
-            specialInstructions: targetNote
+            specialInstructions: comp.specialInstructions,
+            bundleId: bundle.id,
+            bundleInstanceKey,
+            bundleNameSnapshot: bundle.name,
+            bundleSlotNameSnapshot: comp.slotName,
+            allocatedUnitPriceCents: alloc.allocatedBaseUnitCents
           })
           .returning({ id: cartItems.id });
 
-        if (!inserted) {
-          throw new Error('Failed to add cart item.');
-        }
-
-        if (resolvedIds.length > 0) {
+        if (comp.optionPairs.length > 0) {
           await tx.insert(cartItemOptions).values(
-            resolvedIds.map((optionValueId) => ({
-              cartItemId: inserted.id,
-              optionValueId
+            comp.optionPairs.map((pair) => ({
+              cartItemId: inserted!.id,
+              optionValueId: pair.optionValueId,
+              quantity: pair.quantity
             }))
           );
         }
       }
-
       await tx.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, cartId));
     });
 
-    const cart = await buildCartDto(db, merchant.merchantId, auth.customerId);
-    return reply.status(201).send({ cart });
+    const cart = await buildCartDto(db, merchant.merchantId, auth.customerId, branch, {
+      allowSyntheticTaxRules: env.ALLOW_SYNTHETIC_TAX_RULES
+    });
+    return reply.status(201).send({ cart, bundleInstanceKey });
   });
 
-  fastify.patch<{ Params: { itemId: string } }>(
+  fastify.put<{ Params: { bundleInstanceKey: string } }>(
+    '/api/cart/bundles/:bundleInstanceKey',
+    async (request, reply) => {
+      const auth = await authenticateCustomer(request);
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
+      const bundleInstanceKey = request.params.bundleInstanceKey.trim();
+      if (!bundleInstanceKey) {
+        throw badRequest('INVALID_BUNDLE_INSTANCE_KEY', 'bundleInstanceKey is required.');
+      }
+      const body = parseBody(addBundleToCartSchema, request.body);
+      const branch = await resolveVerifiedMerchantBranch(db, merchant.merchantId, body.branchId);
+      const cartId = await getOrCreateCartId(db, merchant.merchantId, auth.customerId);
+
+      const existingRows = await db
+        .select({ id: cartItems.id })
+        .from(cartItems)
+        .where(
+          and(eq(cartItems.cartId, cartId), eq(cartItems.bundleInstanceKey, bundleInstanceKey))
+        );
+      if (existingRows.length === 0) {
+        throw notFound('CART_BUNDLE_NOT_FOUND', 'Combo bundle was not found in your cart.');
+      }
+
+      const { bundle, pricedComponents, allocations } = await prepareBundleCartComponents(
+        merchant.merchantId,
+        branch,
+        body
+      );
+
+      await db.transaction(async (tx) => {
+        await tx
+          .delete(cartItems)
+          .where(
+            and(eq(cartItems.cartId, cartId), eq(cartItems.bundleInstanceKey, bundleInstanceKey))
+          );
+
+        for (let i = 0; i < pricedComponents.length; i++) {
+          const comp = pricedComponents[i]!;
+          const alloc = allocations[i]!;
+          const [inserted] = await tx
+            .insert(cartItems)
+            .values({
+              cartId,
+              productId: comp.productId,
+              quantity: body.quantity,
+              specialInstructions: comp.specialInstructions,
+              bundleId: bundle.id,
+              bundleInstanceKey,
+              bundleNameSnapshot: bundle.name,
+              bundleSlotNameSnapshot: comp.slotName,
+              allocatedUnitPriceCents: alloc.allocatedBaseUnitCents
+            })
+            .returning({ id: cartItems.id });
+
+          if (comp.optionPairs.length > 0) {
+            await tx.insert(cartItemOptions).values(
+              comp.optionPairs.map((pair) => ({
+                cartItemId: inserted!.id,
+                optionValueId: pair.optionValueId,
+                quantity: pair.quantity
+              }))
+            );
+          }
+        }
+        await tx.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, cartId));
+      });
+
+      const cart = await buildCartDto(db, merchant.merchantId, auth.customerId, branch, {
+        allowSyntheticTaxRules: env.ALLOW_SYNTHETIC_TAX_RULES
+      });
+      return { cart, bundleInstanceKey };
+    }
+  );
+
+  fastify.delete<{ Params: { bundleInstanceKey: string }; Querystring: { branchId?: string } }>(
+    '/api/cart/bundles/:bundleInstanceKey',
+    async (request, reply) => {
+      const auth = await authenticateCustomer(request);
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
+      const bundleInstanceKey = request.params.bundleInstanceKey.trim();
+      const branch = await resolveVerifiedMerchantBranch(
+        db,
+        merchant.merchantId,
+        request.query?.branchId
+      );
+      const cartId = await getOrCreateCartId(db, merchant.merchantId, auth.customerId);
+
+      const deleted = await db
+        .delete(cartItems)
+        .where(
+          and(eq(cartItems.cartId, cartId), eq(cartItems.bundleInstanceKey, bundleInstanceKey))
+        )
+        .returning({ id: cartItems.id });
+
+      if (deleted.length === 0) {
+        throw notFound('CART_BUNDLE_NOT_FOUND', 'Combo bundle was not found in your cart.');
+      }
+
+      await db.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, cartId));
+      const cart = await buildCartDto(db, merchant.merchantId, auth.customerId, branch, {
+        allowSyntheticTaxRules: env.ALLOW_SYNTHETIC_TAX_RULES
+      });
+      return { cart };
+    }
+  );
+
+  fastify.post('/api/cart/merge', async (request, reply) => {
+    const auth = await authenticateCustomer(request);
+    const merchant = await requireActiveMerchant(db, request, reply);
+    if (!merchant) return;
+    const body = parseBody(mergeCartSchema, request.body);
+    const branch = await resolveVerifiedMerchantBranch(db, merchant.merchantId, body.branchId);
+
+    if (body.guestCustomerId === auth.customerId) {
+      const cart = await buildCartDto(db, merchant.merchantId, auth.customerId, branch);
+      return { mergedCount: 0, cart };
+    }
+
+    const [guestCust] = await db
+      .select({ id: customers.id, isGuest: customers.isGuest })
+      .from(customers)
+      .where(eq(customers.id, body.guestCustomerId))
+      .limit(1);
+    if (!guestCust || !guestCust.isGuest) {
+      throw badRequest('INVALID_GUEST_CART_SOURCE', 'Guest customer source is not eligible to merge.');
+    }
+
+    const [guestCart] = await db
+      .select({ id: carts.id })
+      .from(carts)
+      .where(and(eq(carts.merchantId, merchant.merchantId), eq(carts.customerId, body.guestCustomerId)))
+      .limit(1);
+    if (!guestCart) {
+      const cart = await buildCartDto(db, merchant.merchantId, auth.customerId, branch);
+      return { mergedCount: 0, cart };
+    }
+
+    const targetCartId = await getOrCreateCartId(db, merchant.merchantId, auth.customerId);
+    let mergedCount = 0;
+
+    await db.transaction(async (tx) => {
+      const guestItems = await tx
+        .select()
+        .from(cartItems)
+        .where(eq(cartItems.cartId, guestCart.id));
+      if (guestItems.length === 0) return;
+
+      const guestItemIds = guestItems.map((i) => i.id);
+      const guestOpts = await tx
+        .select()
+        .from(cartItemOptions)
+        .where(inArray(cartItemOptions.cartItemId, guestItemIds));
+      const guestOptsByItem = new Map<string, Array<{ optionValueId: string; quantity: number }>>();
+      for (const o of guestOpts) {
+        const arr = guestOptsByItem.get(o.cartItemId) ?? [];
+        arr.push({ optionValueId: o.optionValueId, quantity: o.quantity });
+        guestOptsByItem.set(o.cartItemId, arr);
+      }
+
+      const targetItems = await tx
+        .select()
+        .from(cartItems)
+        .where(eq(cartItems.cartId, targetCartId));
+      const targetOpts =
+        targetItems.length > 0
+          ? await tx
+              .select()
+              .from(cartItemOptions)
+              .where(
+                inArray(
+                  cartItemOptions.cartItemId,
+                  targetItems.map((i) => i.id)
+                )
+              )
+          : [];
+      const targetOptsByItem = new Map<
+        string,
+        Array<{ optionValueId: string; quantity: number }>
+      >();
+      for (const o of targetOpts) {
+        const arr = targetOptsByItem.get(o.cartItemId) ?? [];
+        arr.push({ optionValueId: o.optionValueId, quantity: o.quantity });
+        targetOptsByItem.set(o.cartItemId, arr);
+      }
+
+      for (const gItem of guestItems) {
+        const gOpts = guestOptsByItem.get(gItem.id) ?? [];
+        const gSig = optionSignature(gOpts);
+        const match = !gItem.bundleInstanceKey
+          ? targetItems.find(
+              (t) =>
+                !t.bundleInstanceKey &&
+                t.productId === gItem.productId &&
+                (t.specialInstructions ?? null) === (gItem.specialInstructions ?? null) &&
+                optionSignature(targetOptsByItem.get(t.id) ?? []) === gSig
+            )
+          : undefined;
+
+        if (match) {
+          await tx
+            .update(cartItems)
+            .set({
+              quantity: Math.min(20, match.quantity + gItem.quantity),
+              updatedAt: new Date()
+            })
+            .where(eq(cartItems.id, match.id));
+        } else {
+          const [inserted] = await tx
+            .insert(cartItems)
+            .values({
+              cartId: targetCartId,
+              productId: gItem.productId,
+              quantity: gItem.quantity,
+              specialInstructions: gItem.specialInstructions,
+              bundleId: gItem.bundleId,
+              bundleInstanceKey: gItem.bundleInstanceKey,
+              bundleNameSnapshot: gItem.bundleNameSnapshot,
+              bundleSlotNameSnapshot: gItem.bundleSlotNameSnapshot,
+              allocatedUnitPriceCents: gItem.allocatedUnitPriceCents
+            })
+            .returning({ id: cartItems.id });
+          if (gOpts.length > 0) {
+            await tx.insert(cartItemOptions).values(
+              gOpts.map((pair) => ({
+                cartItemId: inserted!.id,
+                optionValueId: pair.optionValueId,
+                quantity: pair.quantity
+              }))
+            );
+          }
+        }
+        mergedCount += 1;
+      }
+
+      await tx.delete(cartItems).where(eq(cartItems.cartId, guestCart.id));
+      await tx.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, targetCartId));
+    });
+
+    const cart = await buildCartDto(db, merchant.merchantId, auth.customerId, branch);
+    return { mergedCount, cart };
+  });
+
+  fastify.patch<{ Params: { itemId: string }; Querystring: { branchId?: string } }>(
     '/api/cart/items/:itemId',
     async (request, reply) => {
       const auth = await authenticateCustomer(request);
@@ -315,6 +1459,11 @@ export function registerCartRoutes(
       if (!merchant) return;
       const itemId = parseUuid(request.params.itemId, 'itemId');
       const body = parseBody(updateCartItemSchema, request.body);
+      const branch = await resolveVerifiedMerchantBranch(
+        db,
+        merchant.merchantId,
+        body.branchId ?? request.query?.branchId
+      );
 
       const cartId = await getOrCreateCartId(db, merchant.merchantId, auth.customerId);
 
@@ -330,32 +1479,100 @@ export function registerCartRoutes(
 
       const loaded = await loadProductDetailBySlugOrId(db, {
         merchantId: merchant.merchantId,
-        id: existing.productId
+        id: existing.productId,
+        branchId: branch?.id
       });
       if (!loaded) {
         throw notFound('PRODUCT_NOT_FOUND', 'Drink no longer exists.');
       }
 
       let optionValueIds = body.optionValueIds;
+      let effectiveOptionQuantities = body.optionQuantities;
       if (optionValueIds === undefined) {
         const currentOpts = await db
-          .select({ optionValueId: cartItemOptions.optionValueId })
+          .select({
+            optionValueId: cartItemOptions.optionValueId,
+            quantity: cartItemOptions.quantity
+          })
           .from(cartItemOptions)
           .where(eq(cartItemOptions.cartItemId, itemId));
         optionValueIds = currentOpts.map((o) => o.optionValueId);
+        if (effectiveOptionQuantities === undefined) {
+          effectiveOptionQuantities = Object.fromEntries(
+            currentOpts.map((o) => [o.optionValueId, o.quantity])
+          );
+        }
       }
 
       const nextQty = body.quantity ?? existing.quantity;
-      const pricing = validateAndPriceDrinkSelection({
-        product: loaded.priceable,
-        assignedGroups: loaded.groups,
-        selectedOptionValueIds: optionValueIds,
+      const itemAvailability = evaluateUnifiedProductAvailability({
+        product: {
+          id: loaded.detail.id,
+          name: loaded.detail.name,
+          isAvailable: loaded.detail.isAvailable || loaded.availability.isAvailable,
+          isArchived: loaded.detail.isArchived,
+          availableFromTime: loaded.detail.availableFromTime,
+          availableUntilTime: loaded.detail.availableUntilTime,
+          startsAt: loaded.detail.startsAt,
+          endsAt: loaded.detail.endsAt,
+          requiredEquipmentCodes: loaded.detail.requiredEquipmentCodes ?? []
+        },
+        branch: loaded.branch
+          ? { id: loaded.branch.id, name: loaded.branch.name, isOpen: loaded.branch.isOpen }
+          : null,
+        branchOverrideAvailable: loaded.branchOverrideAvailable,
+        restrictions: loaded.restrictions,
+        equipmentStatuses: loaded.equipmentStatuses,
+        ingredientStocks: loaded.ingredientStocks,
+        recipeItems: loaded.recipeItems,
+        optionQuantities: effectiveOptionQuantities,
         quantity: nextQty
       });
 
-      const resolvedIds = pricing.selectedOptions.map((o) => o.optionValueId);
+      if (!loaded.availability.isAvailable || !itemAvailability.isAvailable) {
+        const blocking = !loaded.availability.isAvailable ? loaded.availability : itemAvailability;
+        throw conflict(
+          'ITEM_UNAVAILABLE',
+          blocking.unavailableReason ?? `${loaded.detail.name} is currently unavailable.`,
+          { reasonCode: blocking.reasonCode }
+        );
+      }
+
+      const pricing = validateAndPriceDrinkSelection({
+        product: {
+          ...loaded.priceable,
+          basePriceCents:
+            existing.allocatedUnitPriceCents !== null
+              ? existing.allocatedUnitPriceCents
+              : loaded.priceable.basePriceCents
+        },
+        assignedGroups: loaded.groups,
+        selectedOptionValueIds: optionValueIds,
+        optionQuantities: effectiveOptionQuantities,
+        quantity: nextQty
+      });
+
+      const resolvedPairs = pricing.selectedOptions.map((o) => ({
+        optionValueId: o.optionValueId,
+        quantity: o.quantity
+      }));
 
       await db.transaction(async (tx) => {
+        if (existing.bundleInstanceKey && body.quantity !== undefined) {
+          await tx
+            .update(cartItems)
+            .set({
+              quantity: nextQty,
+              updatedAt: new Date()
+            })
+            .where(
+              and(
+                eq(cartItems.cartId, cartId),
+                eq(cartItems.bundleInstanceKey, existing.bundleInstanceKey)
+              )
+            );
+        }
+
         await tx
           .update(cartItems)
           .set({
@@ -367,13 +1584,14 @@ export function registerCartRoutes(
           })
           .where(eq(cartItems.id, itemId));
 
-        if (body.optionValueIds !== undefined) {
+        if (body.optionValueIds !== undefined || body.optionQuantities !== undefined) {
           await tx.delete(cartItemOptions).where(eq(cartItemOptions.cartItemId, itemId));
-          if (resolvedIds.length > 0) {
+          if (resolvedPairs.length > 0) {
             await tx.insert(cartItemOptions).values(
-              resolvedIds.map((optionValueId) => ({
+              resolvedPairs.map((pair) => ({
                 cartItemId: itemId,
-                optionValueId
+                optionValueId: pair.optionValueId,
+                quantity: pair.quantity
               }))
             );
           }
@@ -382,32 +1600,60 @@ export function registerCartRoutes(
         await tx.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, cartId));
       });
 
-      const cart = await buildCartDto(db, merchant.merchantId, auth.customerId);
+      const cart = await buildCartDto(db, merchant.merchantId, auth.customerId, branch, {
+        allowSyntheticTaxRules: env.ALLOW_SYNTHETIC_TAX_RULES
+      });
       return { cart };
     }
   );
 
-  fastify.delete<{ Params: { itemId: string } }>(
+  fastify.delete<{ Params: { itemId: string }; Querystring: { branchId?: string } }>(
     '/api/cart/items/:itemId',
     async (request, reply) => {
       const auth = await authenticateCustomer(request);
       const merchant = await requireActiveMerchant(db, request, reply);
       if (!merchant) return;
       const itemId = parseUuid(request.params.itemId, 'itemId');
+      const branch = await resolveVerifiedMerchantBranch(
+        db,
+        merchant.merchantId,
+        request.query?.branchId
+      );
       const cartId = await getOrCreateCartId(db, merchant.merchantId, auth.customerId);
 
-      const deleted = await db
-        .delete(cartItems)
+      const [existing] = await db
+        .select({
+          id: cartItems.id,
+          bundleInstanceKey: cartItems.bundleInstanceKey
+        })
+        .from(cartItems)
         .where(and(eq(cartItems.id, itemId), eq(cartItems.cartId, cartId)))
-        .returning({ id: cartItems.id });
+        .limit(1);
 
-      if (deleted.length === 0) {
+      if (!existing) {
         throw notFound('CART_ITEM_NOT_FOUND', 'Cart item not found.');
+      }
+
+      if (existing.bundleInstanceKey) {
+        await db
+          .delete(cartItems)
+          .where(
+            and(
+              eq(cartItems.cartId, cartId),
+              eq(cartItems.bundleInstanceKey, existing.bundleInstanceKey)
+            )
+          );
+      } else {
+        await db
+          .delete(cartItems)
+          .where(and(eq(cartItems.id, itemId), eq(cartItems.cartId, cartId)));
       }
 
       await db.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, cartId));
 
-      const cart = await buildCartDto(db, merchant.merchantId, auth.customerId);
+      const cart = await buildCartDto(db, merchant.merchantId, auth.customerId, branch, {
+        allowSyntheticTaxRules: env.ALLOW_SYNTHETIC_TAX_RULES
+      });
       return { cart };
     }
   );

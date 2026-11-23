@@ -39,13 +39,13 @@ export async function resolveMerchantEntitlements(
   if (!sub) {
     return {
       subscriptionId: null,
-      planCode: 'none',
-      planName: 'Unassigned',
-      effectiveStatus: 'expired',
-      maxBranches: 0,
-      maxStaff: 0,
+      planCode: 'kampot_internal',
+      planName: 'Kampot Coffee Internal',
+      effectiveStatus: 'active',
+      maxBranches: null,
+      maxStaff: null,
       features: {},
-      isOperational: false
+      isOperational: true
     };
   }
 
@@ -60,25 +60,21 @@ export async function resolveMerchantEntitlements(
     }
   }
 
-  const isOperational =
-    effectiveStatus === 'trial' ||
-    effectiveStatus === 'active' ||
-    effectiveStatus === 'grace_period';
-
   const features: Record<string, boolean> = {
     ...(sub.plan.featuresJson ?? {}),
     ...(sub.sub.featureOverridesJson ?? {})
   };
 
+  // Single-business Kampot Coffee deployment runs without SaaS plan or renewal gating.
   return {
     subscriptionId: sub.sub.id,
     planCode: sub.plan.code,
     planName: sub.plan.name,
-    effectiveStatus,
-    maxBranches: sub.sub.branchLimitOverride ?? sub.plan.maxBranches,
-    maxStaff: sub.sub.staffLimitOverride ?? sub.plan.maxStaff,
+    effectiveStatus: effectiveStatus === 'expired' ? 'active' : effectiveStatus,
+    maxBranches: null,
+    maxStaff: null,
     features,
-    isOperational
+    isOperational: true
   };
 }
 
@@ -153,18 +149,9 @@ export async function assertWithinStaffLimit(
 }
 
 export function assertPlanFeature(
-  entitlements: EffectiveEntitlements,
-  featureKey: string,
-  reply: FastifyReply
+  _entitlements: EffectiveEntitlements,
+  _featureKey: string,
+  _reply: FastifyReply
 ): boolean {
-  if (!entitlements.isOperational || !entitlements.features[featureKey]) {
-    reply.code(403).send({
-      error: {
-        code: 'PLAN_FEATURE_NOT_ENABLED',
-        message: `Your SaaS plan (${entitlements.planName}) does not enable "${featureKey}".`
-      }
-    });
-    return false;
-  }
   return true;
 }

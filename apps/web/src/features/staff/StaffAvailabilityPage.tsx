@@ -5,6 +5,7 @@ import { formatUsdCents } from '@coffee/shared';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { StaffAvailabilitySkeleton } from '../../design-system/PageSkeletons.js';
+import { SelectField } from '../../design-system/SelectField.js';
 import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
@@ -14,6 +15,7 @@ export function StaffAvailabilityPage() {
   const qc = useQueryClient();
   const { showToast } = useToast();
 
+  const [selectedBranchId, setSelectedBranchId] = useState<string>('all');
   const [filterMode, setFilterMode] = useState<'all' | 'sold_out'>('all');
   const [searchTerm, setSearchTerm] = useState('');
 
@@ -31,6 +33,8 @@ export function StaffAvailabilityPage() {
       );
       void qc.invalidateQueries({ queryKey: ['staff-menu'] });
       void qc.invalidateQueries({ queryKey: ['menu'] });
+      void qc.invalidateQueries({ queryKey: ['product'] });
+      void qc.invalidateQueries({ queryKey: ['cart'] });
     },
     onError: (err) => {
       showToast(err instanceof ApiClientError ? err.message : 'Update failed.', 'error');
@@ -51,10 +55,77 @@ export function StaffAvailabilityPage() {
     }
   });
 
+  const locations = useMemo(
+    () =>
+      [...(staffMenuQuery.data?.locations ?? [])].sort((a, b) =>
+        a.name.localeCompare(b.name)
+      ),
+    [staffMenuQuery.data?.locations]
+  );
+
+  const selectedBranch = useMemo(
+    () => locations.find((l) => l.id === selectedBranchId) ?? null,
+    [locations, selectedBranchId]
+  );
+
+  const setBranchOverrideMutation = useMutation({
+    mutationFn: ({
+      locationId,
+      productId,
+      productName,
+      isAvailable
+    }: {
+      locationId: string;
+      productId: string;
+      productName: string;
+      isAvailable: boolean | null;
+    }) =>
+      api.staffMenu
+        .setBranchProductOverride(locationId, productId, { isAvailable })
+        .then((res) => ({ ...res, productName })),
+    onSuccess: (res) => {
+      const hidden = res.override.isAvailable === false;
+      showToast(
+        `${res.productName} ${hidden ? 'hidden' : 'offered'} at ${selectedBranch?.name ?? 'branch'}`
+      );
+      void qc.invalidateQueries({ queryKey: ['staff-menu'] });
+      void qc.invalidateQueries({ queryKey: ['menu'] });
+      void qc.invalidateQueries({ queryKey: ['product'] });
+      void qc.invalidateQueries({ queryKey: ['cart'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Update failed.', 'error');
+    }
+  });
+
   const activeProducts = useMemo(
     () => (staffMenuQuery.data?.products ?? []).filter((p) => !p.isArchived),
     [staffMenuQuery.data?.products]
   );
+
+  const overrideMap = useMemo(() => {
+    const map = new Map<string, boolean | null>();
+    if (!selectedBranch) return map;
+    for (const ov of staffMenuQuery.data?.branchOverrides ?? []) {
+      if (ov.branchId === selectedBranch.id) {
+        map.set(ov.productId, ov.isAvailable);
+      }
+    }
+    return map;
+  }, [staffMenuQuery.data?.branchOverrides, selectedBranch]);
+
+  const productItems = useMemo(() => {
+    return activeProducts.map((product) => {
+      const branchOverride = selectedBranch ? (overrideMap.get(product.id) ?? null) : null;
+      const isHiddenAtBranch = selectedBranch !== null && branchOverride === false;
+      const isEffectiveAvailable = product.isAvailable && !isHiddenAtBranch;
+      return {
+        product,
+        isHiddenAtBranch,
+        isEffectiveAvailable
+      };
+    });
+  }, [activeProducts, selectedBranch, overrideMap]);
 
   const modifierGroups = useMemo(
     () =>
@@ -67,20 +138,20 @@ export function StaffAvailabilityPage() {
   const q = searchTerm.trim().toLowerCase();
 
   const filteredProducts = useMemo(() => {
-    return activeProducts.filter((p) => {
-      if (filterMode === 'sold_out' && p.isAvailable) return false;
+    return productItems.filter(({ product, isEffectiveAvailable }) => {
+      if (filterMode === 'sold_out' && isEffectiveAvailable) return false;
       if (!q) return true;
       return (
-        p.name.toLowerCase().includes(q) ||
-        p.categoryName.toLowerCase().includes(q)
+        product.name.toLowerCase().includes(q) ||
+        product.categoryName.toLowerCase().includes(q)
       );
     });
-  }, [activeProducts, filterMode, q]);
+  }, [productItems, filterMode, q]);
 
   const productsScroll = useInfiniteScroll(filteredProducts, {
     initialCount: 24,
     step: 24,
-    resetKey: `${filterMode}:${q}`
+    resetKey: `${selectedBranchId}:${filterMode}:${q}`
   });
 
   const filteredModifierGroups = useMemo(() => {
@@ -100,13 +171,13 @@ export function StaffAvailabilityPage() {
   }, [modifierGroups, filterMode, q]);
 
   const summary = useMemo(() => {
-    const drinksInStock = activeProducts.filter((p) => p.isAvailable).length;
-    const drinksSoldOut = activeProducts.length - drinksInStock;
+    const drinksInStock = productItems.filter((item) => item.isEffectiveAvailable).length;
+    const drinksSoldOut = productItems.length - drinksInStock;
     const allModifiers = modifierGroups.flatMap((g) => g.values);
     const modsInStock = allModifiers.filter((v) => v.isAvailable).length;
     const modsSoldOut = allModifiers.length - modsInStock;
     return { drinksInStock, drinksSoldOut, modsInStock, modsSoldOut };
-  }, [activeProducts, modifierGroups]);
+  }, [productItems, modifierGroups]);
 
   if (staffMenuQuery.isLoading) {
     return <StaffAvailabilitySkeleton />;
@@ -125,12 +196,31 @@ export function StaffAvailabilityPage() {
             Availability
           </h1>
           <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-            Flip switches to immediately hide or restock drinks, milks, and add-ons.
+            {selectedBranch
+              ? `Showing branch menu visibility for ${selectedBranch.name}. Modifier options apply globally.`
+              : 'Flip switches to immediately hide or restock drinks, milks, and add-ons.'}
           </p>
         </div>
 
-        {/* Filter Pill + Search */}
+        {/* Branch Selector + Filter Pill + Search */}
         <div className="flex flex-wrap items-center gap-2.5">
+          {locations.length > 0 ? (
+            <div className="w-full sm:w-56">
+              <SelectField
+                aria-label="Branch scope"
+                value={selectedBranchId}
+                onChange={(e) => setSelectedBranchId(e.target.value)}
+              >
+                <option value="all">All Branches (Global Menu)</option>
+                {locations.map((loc) => (
+                  <option key={loc.id} value={loc.id}>
+                    {loc.name}
+                  </option>
+                ))}
+              </SelectField>
+            </div>
+          ) : null}
+
           <div
             className="inline-flex rounded-full p-1"
             style={{ backgroundColor: 'var(--bg-subtle)' }}
@@ -161,7 +251,7 @@ export function StaffAvailabilityPage() {
                 color: filterMode === 'sold_out' ? 'var(--text-primary)' : 'var(--text-secondary)'
               }}
             >
-              Sold Out ({summary.drinksSoldOut + summary.modsSoldOut})
+              {selectedBranch ? 'Unavailable' : 'Sold Out'} ({summary.drinksSoldOut + summary.modsSoldOut})
             </button>
           </div>
 
@@ -200,10 +290,15 @@ export function StaffAvailabilityPage() {
 
       {/* Summary Strip */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <SummaryMetric index={0} label="Drinks In Stock" value={summary.drinksInStock} accent="var(--accent-primary)" />
+        <SummaryMetric
+          index={0}
+          label={selectedBranch ? 'Offered at Branch' : 'Drinks In Stock'}
+          value={summary.drinksInStock}
+          accent="var(--accent-primary)"
+        />
         <SummaryMetric
           index={1}
-          label="Drinks Sold Out"
+          label={selectedBranch ? 'Hidden / Sold Out' : 'Drinks Sold Out'}
           value={summary.drinksSoldOut}
           accent={summary.drinksSoldOut > 0 ? 'var(--signal-danger)' : undefined}
         />
@@ -218,7 +313,13 @@ export function StaffAvailabilityPage() {
 
       {filteredProducts.length === 0 && filteredModifierGroups.length === 0 ? (
         <EmptyState
-          title={filterMode === 'sold_out' ? 'Everything is in stock' : 'No matching items'}
+          title={
+            filterMode === 'sold_out'
+              ? selectedBranch
+                ? 'Everything is offered at this branch'
+                : 'Everything is in stock'
+              : 'No matching items'
+          }
           message={
             filterMode === 'sold_out'
               ? 'All drinks, milks, and add-ons are currently available for customers.'
@@ -234,10 +335,23 @@ export function StaffAvailabilityPage() {
             Coffee Drinks ({filteredProducts.length})
           </h2>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {productsScroll.visibleItems.map((product) => {
-              const isBusy =
+            {productsScroll.visibleItems.map(({ product, isHiddenAtBranch, isEffectiveAvailable }) => {
+              const isBusyGlobal =
                 toggleProductMutation.isPending &&
                 toggleProductMutation.variables?.id === product.id;
+              const isBusyBranch =
+                setBranchOverrideMutation.isPending &&
+                setBranchOverrideMutation.variables?.productId === product.id;
+              const isBusy = selectedBranch ? isBusyBranch : isBusyGlobal;
+              const statusLabel = selectedBranch
+                ? !product.isAvailable
+                  ? 'Sold Out (Global)'
+                  : isHiddenAtBranch
+                    ? 'Hidden at Branch'
+                    : 'Offered'
+                : product.isAvailable
+                  ? 'In Stock'
+                  : 'Sold Out';
 
               return (
                 <div
@@ -249,13 +363,25 @@ export function StaffAvailabilityPage() {
                       src={product.imagePath}
                       alt={product.name}
                       className={`h-12 w-12 shrink-0 rounded-xl transition-opacity ${
-                        product.isAvailable ? '' : 'opacity-50 grayscale'
+                        isEffectiveAvailable ? '' : 'opacity-50 grayscale'
                       }`}
                     />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-[0.9375rem] font-bold">{product.name}</span>
-                        {!product.isAvailable ? <SoldOutBadge /> : null}
+                        {!product.isAvailable ? (
+                          <SoldOutBadge />
+                        ) : isHiddenAtBranch ? (
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[0.75rem] font-semibold"
+                            style={{
+                              backgroundColor: 'var(--bg-subtle)',
+                              color: 'var(--text-secondary)'
+                            }}
+                          >
+                            Hidden at Branch
+                          </span>
+                        ) : null}
                       </div>
                       <div className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
                         {product.categoryName} ·{' '}
@@ -270,21 +396,38 @@ export function StaffAvailabilityPage() {
                     <span
                       className="hidden text-[0.8125rem] font-semibold sm:inline"
                       style={{
-                        color: product.isAvailable ? 'var(--accent-primary)' : 'var(--signal-danger)'
+                        color: isEffectiveAvailable
+                          ? 'var(--accent-primary)'
+                          : !product.isAvailable
+                            ? 'var(--signal-danger)'
+                            : 'var(--text-secondary)'
                       }}
                     >
-                      {product.isAvailable ? 'In Stock' : 'Sold Out'}
+                      {statusLabel}
                     </span>
                     <AvailabilitySwitch
-                      checked={product.isAvailable}
-                      disabled={isBusy}
-                      label={`Toggle ${product.name} availability`}
-                      onChange={() =>
-                        toggleProductMutation.mutate({
-                          id: product.id,
-                          isAvailable: !product.isAvailable
-                        })
+                      checked={isEffectiveAvailable}
+                      disabled={isBusy || (selectedBranch !== null && !product.isAvailable)}
+                      label={
+                        selectedBranch
+                          ? `Toggle ${product.name} availability at ${selectedBranch.name}`
+                          : `Toggle ${product.name} availability`
                       }
+                      onChange={() => {
+                        if (selectedBranch) {
+                          setBranchOverrideMutation.mutate({
+                            locationId: selectedBranch.id,
+                            productId: product.id,
+                            productName: product.name,
+                            isAvailable: isHiddenAtBranch ? null : false
+                          });
+                        } else {
+                          toggleProductMutation.mutate({
+                            id: product.id,
+                            isAvailable: !product.isAvailable
+                          });
+                        }
+                      }}
                     />
                   </div>
                 </div>
@@ -368,7 +511,154 @@ export function StaffAvailabilityPage() {
           ))}
         </div>
       ) : null}
+
+      {selectedBranch ? <PilotAvailabilityPanel branchId={selectedBranch.id} /> : null}
     </div>
+  );
+}
+
+function PilotAvailabilityPanel({ branchId }: { branchId: string }) {
+  const qc = useQueryClient();
+  const { showToast } = useToast();
+
+  const pilotQuery = useQuery({
+    queryKey: ['staff-availability-pilot', branchId],
+    queryFn: () => api.staffAvailability.pilotOverview(branchId)
+  });
+
+  const eqMutation = useMutation({
+    mutationFn: (payload: {
+      equipmentCode: string;
+      equipmentName: string;
+      isOperational: boolean;
+    }) => api.staffAvailability.setEquipment({ branchId, ...payload }),
+    onSuccess: (res) => {
+      showToast(
+        `${res.equipment.equipmentName} marked ${res.equipment.isOperational ? 'Operational' : 'Offline'}`
+      );
+      void qc.invalidateQueries({ queryKey: ['staff-availability-pilot', branchId] });
+      void qc.invalidateQueries({ queryKey: ['menu'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Update failed.', 'error');
+    }
+  });
+
+  const stockMutation = useMutation({
+    mutationFn: (payload: {
+      ingredientCode: string;
+      ingredientName: string;
+      onHandQuantity: number;
+      reservedQuantity: number;
+    }) => api.staffAvailability.setIngredientStock({ branchId, ...payload }),
+    onSuccess: (res) => {
+      showToast(`${res.ingredient.ingredientName} stock updated`);
+      void qc.invalidateQueries({ queryKey: ['staff-availability-pilot', branchId] });
+      void qc.invalidateQueries({ queryKey: ['menu'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Update failed.', 'error');
+    }
+  });
+
+  const overview = pilotQuery.data?.overview;
+  if (!overview) return null;
+
+  return (
+    <section
+      className="surface-card space-y-4 rounded-3xl p-4 sm:p-5"
+      aria-label="Pilot availability engine controls"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-[0.9375rem] font-bold">
+            Pilot Availability Engine (Equipment &amp; Ingredient Stock)
+          </h2>
+          <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+            {overview.openDependencies[0]}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            const existing = overview.equipment.find((e) => e.equipmentCode === 'espresso_machine');
+            eqMutation.mutate({
+              equipmentCode: 'espresso_machine',
+              equipmentName: 'Primary Espresso Machine',
+              isOperational: existing ? !existing.isOperational : false
+            });
+          }}
+          className="min-h-[38px] rounded-full border px-3.5 text-[0.75rem] font-semibold cursor-pointer"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-primary)'
+          }}
+        >
+          Toggle Espresso Machine Pilot
+        </button>
+      </div>
+
+      {overview.equipment.length > 0 || overview.ingredients.length > 0 ? (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {overview.equipment.map((eq) => (
+            <div
+              key={eq.id}
+              className="flex items-center justify-between rounded-2xl border px-3.5 py-2.5 text-[0.8125rem]"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <div>
+                <div className="font-semibold">{eq.equipmentName}</div>
+                <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                  {eq.isOperational ? 'Operational' : 'Offline — blocks dependent drinks'}
+                </div>
+              </div>
+              <AvailabilitySwitch
+                checked={eq.isOperational}
+                disabled={eqMutation.isPending}
+                label={`Toggle ${eq.equipmentName}`}
+                onChange={() =>
+                  eqMutation.mutate({
+                    equipmentCode: eq.equipmentCode,
+                    equipmentName: eq.equipmentName,
+                    isOperational: !eq.isOperational
+                  })
+                }
+              />
+            </div>
+          ))}
+          {overview.ingredients.map((ing) => (
+            <div
+              key={ing.id}
+              className="flex items-center justify-between rounded-2xl border px-3.5 py-2.5 text-[0.8125rem]"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <div>
+                <div className="font-semibold">{ing.ingredientName}</div>
+                <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                  Available: {ing.availableQuantity} {ing.unit} (On hand {ing.onHandQuantity} − Reserved {ing.reservedQuantity})
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  stockMutation.mutate({
+                    ingredientCode: ing.ingredientCode,
+                    ingredientName: ing.ingredientName,
+                    onHandQuantity: ing.availableQuantity > 0 ? ing.reservedQuantity : ing.reservedQuantity + 500,
+                    reservedQuantity: ing.reservedQuantity
+                  })
+                }
+                className="rounded-full border px-3 py-1 text-[0.75rem] font-semibold cursor-pointer"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                {ing.availableQuantity > 0 ? 'Deplete Pilot' : 'Restock Pilot'}
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </section>
   );
 }
 

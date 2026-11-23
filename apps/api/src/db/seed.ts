@@ -986,6 +986,23 @@ export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
     groupIdByCode.set(grp.code, existingGroup.id);
 
     for (const val of grp.values) {
+      const seededAllergens =
+        val.code === 'whole' ||
+        val.code === 'skim' ||
+        val.code === 'salted_cold_foam' ||
+        val.code === 'cultured_butter' ||
+        val.code === 'whipped_cream_cheese'
+          ? (['dairy'] as const)
+          : val.code === 'soy'
+            ? (['soy'] as const)
+            : val.code === 'almond'
+              ? (['nuts'] as const)
+              : [];
+      const seededDietary =
+        val.code === 'soy' || val.code === 'oat' || val.code === 'almond'
+          ? (['vegan', 'dairy_free'] as const)
+          : [];
+
       await db
         .insert(optionValues)
         .values({
@@ -994,7 +1011,10 @@ export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
           label: val.label,
           priceDeltaCents: val.priceDeltaCents,
           onlyWhenIced: val.onlyWhenIced,
-          sortOrder: val.sortOrder
+          sortOrder: val.sortOrder,
+          maxQuantity: val.code === 'extra_shot' ? 4 : 1,
+          allergensJson: [...seededAllergens],
+          dietaryTagsJson: [...seededDietary]
         })
         .onConflictDoNothing({ target: [optionValues.optionGroupId, optionValues.code] });
 

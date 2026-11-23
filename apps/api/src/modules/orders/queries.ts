@@ -106,7 +106,8 @@ export async function loadOrdersDtos(
       id: opt.id,
       groupName: opt.groupNameSnapshot,
       optionLabel: opt.optionLabelSnapshot,
-      priceDeltaCents: opt.priceDeltaCentsSnapshot
+      priceDeltaCents: opt.priceDeltaCentsSnapshot,
+      quantity: opt.quantity
     });
     optionsByItemId.set(opt.orderItemId, list);
   }
@@ -123,6 +124,13 @@ export async function loadOrdersDtos(
       unitTotalCents: item.unitTotalCentsSnapshot,
       lineTotalCents: item.lineTotalCentsSnapshot,
       specialInstructions: item.specialInstructions,
+      ...(item.bundleId ? { bundleId: item.bundleId } : {}),
+      ...(item.bundleInstanceKey ? { bundleInstanceKey: item.bundleInstanceKey } : {}),
+      ...(item.bundleNameSnapshot ? { bundleNameSnapshot: item.bundleNameSnapshot } : {}),
+      ...(item.bundleSlotNameSnapshot ? { bundleSlotNameSnapshot: item.bundleSlotNameSnapshot } : {}),
+      ...(item.allocatedDiscountCentsSnapshot > 0
+        ? { allocatedDiscountCentsSnapshot: item.allocatedDiscountCentsSnapshot }
+        : {}),
       options: optionsByItemId.get(item.id) ?? []
     });
     itemsByOrderId.set(item.orderId, list);
@@ -289,6 +297,12 @@ export async function loadOrdersDtos(
       checkoutCurrency: o.checkoutCurrency.trim() === 'KHR' ? 'KHR' : 'USD',
       checkoutTotalMinor: o.checkoutTotalMinor > 0 ? o.checkoutTotalMinor : o.totalCents,
       exchangeRateKhrPerUsd: o.exchangeRateKhrPerUsd ?? null,
+      discountCents: o.discountCents ?? 0,
+      serviceChargeCents: o.serviceChargeCents ?? 0,
+      exclusiveTaxCents: o.exclusiveTaxCents ?? 0,
+      inclusiveTaxCents: o.inclusiveTaxCents ?? 0,
+      tipCents: o.tipCents ?? 0,
+      pricingBreakdown: o.pricingBreakdownJson ?? null,
       isGuestOrder: Boolean(o.isGuestOrder),
       estimatedPrepMinutes,
       estimatedReadyAt,

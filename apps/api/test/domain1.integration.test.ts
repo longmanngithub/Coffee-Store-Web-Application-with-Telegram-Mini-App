@@ -6,24 +6,40 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   convertUsdCentsToKhrRiel,
   type AdminCustomersListResponseDto,
+  type BranchProductOverrideDto,
+  type CartDto,
   type CutluyPaymentResponseDto,
   type MerchantRoleDto,
   type OrderDto,
   type PaymentIntentResponseDto,
   type PickupLocationDto,
   type ProductDetailDto,
+  type ProductSummaryDto,
   type PromoBannerDto
 } from '@coffee/shared';
 import { buildApp } from '../src/app.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import { reconcileDomain1State } from '../src/db/backfillDomain1.js';
 import { createDb, type AppDb } from '../src/db/client.js';
+import { runMigrations } from '../src/db/migrate.js';
 import {
+  merchantSubscriptions,
   paymentVerifications,
   platformRoleAssignments
 } from '../src/db/domain1Schema.js';
-import { KAMPOT_MERCHANT_ID } from '../src/db/merchantsSchema.js';
-import { authUsers, customers, orders, payments } from '../src/db/schema.js';
+import { merchantCustomDomains } from '../src/db/domain2Schema.js';
+import { KAMPOT_MERCHANT_ID, merchants } from '../src/db/merchantsSchema.js';
+import {
+  authUsers,
+  categories,
+  customers,
+  optionGroups,
+  optionValues,
+  orders,
+  payments,
+  pickupLocations,
+  products
+} from '../src/db/schema.js';
 import { seedDatabase } from '../src/db/seed.js';
 import type { EmailSender } from '../src/lib/email.js';
 import { generateTotpCode } from '../src/modules/auth/domain1Auth.js';
@@ -247,6 +263,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
     let cutluyGateway: FakeCutluyGateway;
 
     beforeAll(async () => {
+      await runMigrations(TEST_DATABASE_URL!);
       env = parseEnv({
         NODE_ENV: 'test',
         DATABASE_URL: TEST_DATABASE_URL!,
@@ -326,6 +343,23 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           cart_item_options,
           cart_items,
           carts,
+          customer_favorites,
+          merchant_custom_domains,
+          storefront_redirects,
+          storefront_pages,
+          storefront_collections,
+          media_assets,
+          branch_ingredient_stocks,
+          branch_equipment_status,
+          product_availability_restrictions,
+          product_bundle_slot_items,
+          product_bundle_slots,
+          product_bundles,
+          pricing_adjustment_approvals,
+          merchant_pricing_policies,
+          tax_categories,
+          scheduled_price_changes,
+          product_recipe_items,
           product_option_groups,
           option_values,
           option_groups,
@@ -392,20 +426,28 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         platformRole: null
       });
 
-      const blockedApps = await app.inject({
-        method: 'GET',
-        url: '/api/platform/applications',
-        headers: { cookie: adminCookie }
-      });
-      expect(blockedApps.statusCode).toBe(403);
-      expect(blockedApps.json().error.code).toBe('PLATFORM_OPERATOR_REQUIRED');
-
-      const blockedMerchants = await app.inject({
-        method: 'GET',
-        url: '/api/platform/merchants',
-        headers: { cookie: adminCookie }
-      });
-      expect(blockedMerchants.statusCode).toBe(403);
+      const [blockedApps, blockedMerchants, blockedDiscovery] = await Promise.all([
+        app.inject({
+          method: 'GET',
+          url: '/api/platform/applications',
+          headers: { cookie: adminCookie }
+        }),
+        app.inject({
+          method: 'GET',
+          url: '/api/platform/merchants',
+          headers: { cookie: adminCookie }
+        }),
+        app.inject({
+          method: 'GET',
+          url: '/api/discovery/merchants'
+        })
+      ]);
+      expect(blockedApps.statusCode).toBe(404);
+      expect(blockedApps.json().error.code).toBe('ENDPOINT_DISABLED');
+      expect(blockedMerchants.statusCode).toBe(404);
+      expect(blockedMerchants.json().error.code).toBe('ENDPOINT_DISABLED');
+      expect(blockedDiscovery.statusCode).toBe(404);
+      expect(blockedDiscovery.json().error.code).toBe('ENDPOINT_DISABLED');
 
       // D4: Historical orders with pickup_location_id IS NULL keep text snapshots untouched
       const [cust] = await db
@@ -450,158 +492,127 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       });
     });
 
-    it('2. provisions a second merchant via platform operator and enforces two-merchant, branch-scope, SaaS limit/expiry, and suspension isolation', async () => {
-      // Create a dedicated platform operator account explicitly
-      const opReg = await app.inject({
-        method: 'POST',
-        url: '/api/auth/sign-up/email',
-        headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
-        payload: {
-          email: 'operator@saas.local',
-          password: 'PlatformOp#2026!',
-          name: 'Platform Operator'
-        }
+    it('2. isolates stored foreign merchant (teststore) across all selectors, enforces Kampot branch RBAC scoping, and operates without a SaaS plan or renewal', async () => {
+      const kampotAdminCookie = await signInWeb(app, env.SEED_ADMIN_EMAIL, env.SEED_ADMIN_PASSWORD);
+
+      // Keep stored foreign merchant record in PostgreSQL, simulating existing `Test` / `teststore` row
+      const [testMerchant] = await db
+        .insert(merchants)
+        .values({ slug: 'teststore', name: 'Test', status: 'active' })
+        .returning({ id: merchants.id });
+      const [testBranch] = await db
+        .insert(pickupLocations)
+        .values({
+          merchantId: testMerchant!.id,
+          slug: 'teststore-branch-1',
+          name: 'Test Store — Main',
+          district: 'Daun Penh',
+          address: 'St 130',
+          pickupInstructions: 'Counter',
+          operatingHoursText: '07:00 - 20:00',
+          latitude: 11.5564,
+          longitude: 104.9282
+        })
+        .returning({ id: pickupLocations.id });
+      const [testCategory] = await db
+        .insert(categories)
+        .values({ merchantId: testMerchant!.id, slug: 'test-cat', name: 'Test Cat', sortOrder: 1 })
+        .returning({ id: categories.id });
+      await db.insert(products).values({
+        merchantId: testMerchant!.id,
+        categoryId: testCategory!.id,
+        slug: 'teststore-secret-brew',
+        name: 'TestStore Secret Brew',
+        description: 'Stored record that must remain inaccessible.',
+        basePriceCents: 400,
+        temperatureMode: 'hot_only'
       });
-      expect(opReg.statusCode).toBe(200);
-      const opCookie = extractCookieHeader(opReg.headers['set-cookie']);
-      const [opUser] = await db
-        .select({ id: authUsers.id })
-        .from(authUsers)
-        .where(eq(authUsers.email, 'operator@saas.local'))
-        .limit(1);
-      await db.insert(platformRoleAssignments).values({
-        authUserId: opUser!.id,
-        role: 'platform_super_admin',
-        isActive: true
+      await db.insert(merchantCustomDomains).values({
+        merchantId: testMerchant!.id,
+        hostname: 'teststore.example.com',
+        verificationToken: 'kc-verify-teststore',
+        verificationStatus: 'verified',
+        httpsStatus: 'provisioned',
+        isPrimary: true
       });
 
-      // Public intake submits merchant application for Phnom Penh Roasters
-      const submitRes = await app.inject({
-        method: 'POST',
-        url: '/api/platform/applications',
-        payload: {
-          businessName: 'Phnom Penh Roasters',
-          requestedSlug: 'phnom-penh-roasters',
-          ownerName: 'Dara Roaster',
-          ownerEmail: 'owner@ppr.test',
-          baseCurrency: 'USD',
-          countryCode: 'KH'
-        }
-      });
-      expect(submitRes.statusCode).toBe(201);
-      const applicationId = submitRes.json().application.id as string;
-
-      // Platform operator approves & activates under Starter plan (maxBranches: 3)
-      const reviewRes = await app.inject({
-        method: 'POST',
-        url: `/api/platform/applications/${applicationId}/review`,
-        headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: opCookie },
-        payload: {
-          decision: 'approve',
-          planCode: 'starter',
-          activateImmediately: true
-        }
-      });
-      expect(reviewRes.statusCode).toBe(200);
-      const provisionedMerchant = reviewRes.json().merchant as { id: string; slug: string };
-      const ownerTempPassword = reviewRes.json().ownerTemporaryPassword as string;
-      expect(provisionedMerchant.slug).toBe('phnom-penh-roasters');
-      expect(ownerTempPassword).toBeTruthy();
-
-      // New merchant has isolated storefront, branch, and empty catalog
-      const pprStore = await app.inject({ method: 'GET', url: '/api/m/phnom-penh-roasters/store' });
-      expect(pprStore.statusCode).toBe(200);
-      expect(pprStore.json().store.storeName).toBe('Phnom Penh Roasters');
-
-      const pprLocsRes = await app.inject({
-        method: 'GET',
-        url: '/api/m/phnom-penh-roasters/locations'
-      });
-      expect(pprLocsRes.statusCode).toBe(200);
-      const branch1 = (pprLocsRes.json().locations as PickupLocationDto[])[0]!;
-      expect(branch1).toBeTruthy();
-
-      const pprOwnerCookie = await signInWeb(app, 'owner@ppr.test', ownerTempPassword);
-
-      // Owner creates category & product strictly inside phnom-penh-roasters
-      const catRes = await app.inject({
-        method: 'POST',
-        url: '/api/m/phnom-penh-roasters/staff/categories',
-        headers: { cookie: pprOwnerCookie },
-        payload: { name: 'Single Origin', slug: 'single-origin', sortOrder: 1 }
-      });
-      expect(catRes.statusCode).toBe(201);
-      const pprCatId = catRes.json().category.id as string;
-
-      const prodRes = await app.inject({
-        method: 'POST',
-        url: '/api/m/phnom-penh-roasters/staff/products',
-        headers: { cookie: pprOwnerCookie },
-        payload: {
-          categoryId: pprCatId,
-          slug: 'mondulkiri-pour-over',
-          name: 'Mondulkiri Pour Over',
-          description: 'Washed highland beans brewed fresh.',
-          basePriceCents: 400,
-          temperatureMode: 'iced_only'
-        }
-      });
-      expect(prodRes.statusCode).toBe(201);
-      const pprProductId = prodRes.json().product.id as string;
-
-      const [pprMenu, kampotMenu] = await Promise.all([
-        app.inject({ method: 'GET', url: '/api/m/phnom-penh-roasters/menu' }),
-        app.inject({ method: 'GET', url: '/api/menu' })
+      // Verify direct URLs & API selectors targeting teststore are blocked across path, headers, query, and host
+      const selectorRejections = await Promise.all([
+        app.inject({ method: 'GET', url: '/api/m/teststore/store' }),
+        app.inject({ method: 'GET', url: '/api/m/teststore/menu' }),
+        app.inject({ method: 'GET', url: '/api/m/teststore/locations' }),
+        app.inject({
+          method: 'GET',
+          url: '/api/m/teststore/staff/orders',
+          headers: { cookie: kampotAdminCookie }
+        }),
+        app.inject({
+          method: 'GET',
+          url: '/api/menu',
+          headers: { 'x-merchant-slug': 'teststore' }
+        }),
+        app.inject({
+          method: 'GET',
+          url: '/api/menu',
+          headers: { 'x-merchant-id': testMerchant!.id }
+        }),
+        app.inject({ method: 'GET', url: '/api/store?merchantSlug=teststore' }),
+        app.inject({
+          method: 'GET',
+          url: '/api/storefront',
+          headers: { host: 'teststore.example.com', 'x-forwarded-proto': 'https' }
+        }),
+        app.inject({
+          method: 'GET',
+          url: '/api/storefront',
+          headers: { 'x-custom-domain': 'teststore.example.com', 'x-forwarded-proto': 'https' }
+        }),
+        app.inject({ method: 'GET', url: `/api/menu?branchId=${testBranch!.id}` })
       ]);
-      expect((pprMenu.json().products as Array<{ slug: string }>).map((p) => p.slug)).toEqual([
-        'mondulkiri-pour-over'
-      ]);
+      for (const rej of selectorRejections) {
+        expect(rej.statusCode).toBe(404);
+      }
+
+      // Kampot Coffee menu excludes teststore items
+      const kampotMenu = await app.inject({ method: 'GET', url: '/api/menu' });
+      expect(kampotMenu.statusCode).toBe(200);
       expect(
         (kampotMenu.json().products as Array<{ slug: string }>).some(
-          (p) => p.slug === 'mondulkiri-pour-over'
+          (p) => p.slug === 'teststore-secret-brew'
         )
       ).toBe(false);
 
-      // Cross-tenant staff isolation
-      const kampotAdminCookie = await signInWeb(app, env.SEED_ADMIN_EMAIL, env.SEED_ADMIN_PASSWORD);
-      const kampotOnPpr = await app.inject({
-        method: 'GET',
-        url: '/api/m/phnom-penh-roasters/staff/orders',
-        headers: { cookie: kampotAdminCookie }
-      });
-      expect(kampotOnPpr.statusCode).toBe(403);
-      expect(kampotOnPpr.json().error.code).toBe('MERCHANT_MEMBERSHIP_REQUIRED');
+      // Verify ordinary store operations work WITHOUT any SaaS subscription or renewal row
+      await db.delete(merchantSubscriptions).where(eq(merchantSubscriptions.merchantId, KAMPOT_MERCHANT_ID));
 
-      const pprOnKampot = await app.inject({
-        method: 'GET',
-        url: '/api/m/kampot-coffee/staff/orders',
-        headers: { cookie: pprOwnerCookie }
-      });
-      expect(pprOnKampot.statusCode).toBe(403);
-      expect(pprOnKampot.json().error.code).toBe('MERCHANT_MEMBERSHIP_REQUIRED');
+      const kampotLocsRes = await app.inject({ method: 'GET', url: '/api/locations' });
+      const kampotLocs = kampotLocsRes.json().locations as PickupLocationDto[];
+      const branch1 = kampotLocs[0]!;
+      const branch2 = kampotLocs[1]!;
 
-      // Branch-level scoping enforcement on second branch
-      const branch2Res = await app.inject({
+      const extraBranchRes = await app.inject({
         method: 'POST',
-        url: '/api/m/phnom-penh-roasters/staff/locations',
-        headers: { cookie: pprOwnerCookie },
+        url: '/api/staff/locations',
+        headers: { cookie: kampotAdminCookie },
         payload: {
-          slug: 'tk-roastery',
-          name: 'PPR — Toul Kork',
-          district: 'Toul Kork',
-          address: 'St 315, Phnom Penh',
-          pickupInstructions: 'Counter B'
+          slug: 'kampot-no-plan-branch',
+          name: 'Kampot Coffee — Chbar Ampov Pop-up',
+          district: 'Chbar Ampov',
+          address: 'National Road 1, Phnom Penh',
+          pickupInstructions: 'Main kiosk counter',
+          operatingHoursText: '07:00 - 20:00',
+          latitude: 11.531,
+          longitude: 104.956
         }
       });
-      expect(branch2Res.statusCode).toBe(201);
-      const branch2 = branch2Res.json().location as PickupLocationDto;
+      expect(extraBranchRes.statusCode).toBe(201);
 
       const branchStaffRes = await app.inject({
         method: 'POST',
-        url: '/api/m/phnom-penh-roasters/staff/users',
-        headers: { cookie: pprOwnerCookie },
+        url: '/api/staff/users',
+        headers: { cookie: kampotAdminCookie },
         payload: {
-          email: 'barista1@ppr.test',
+          email: 'barista-b1@coffee.local',
           displayName: 'Branch 1 Barista',
           role: 'staff',
           roleKey: 'barista',
@@ -611,63 +622,72 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         }
       });
       expect(branchStaffRes.statusCode).toBe(201);
-      const branch1BaristaCookie = await signInWeb(app, 'barista1@ppr.test', 'Branch1Pass#2026!');
+      const branch1BaristaCookie = await signInWeb(app, 'barista-b1@coffee.local', 'Branch1Pass#2026!');
 
-      // Customer creates orders at Branch 1 & Branch 2 on phnom-penh-roasters
-      const guestPpr = await app.inject({
+      // Guest places an order at Branch 1 and Branch 2 on Kampot Coffee without a SaaS subscription
+      const firstProduct = (kampotMenu.json().products as Array<{ id: string; slug: string }>)[0]!;
+      const detail = (
+        await app.inject({ method: 'GET', url: `/api/menu/${firstProduct.slug}?branchId=${branch1.id}` })
+      ).json().product as ProductDetailDto;
+      const defaultOptIds = detail.optionGroups
+        .filter((g) => g.isRequired && !g.onlyWhenIced && g.defaultOptionValueId)
+        .map((g) => g.defaultOptionValueId!);
+
+      const guestRes = await app.inject({
         method: 'POST',
-        url: '/api/m/phnom-penh-roasters/auth/guest',
-        payload: { displayName: 'PPR Guest', phone: '+855 12 333 444' }
+        url: '/api/auth/guest',
+        payload: { displayName: 'Kampot Guest', phone: '+855 12 333 444' }
       });
-      const guestCookie = extractCookieHeader(guestPpr.headers['set-cookie']);
+      expect(guestRes.statusCode).toBe(201);
+      const guestCookie = extractCookieHeader(guestRes.headers['set-cookie']);
 
       await app.inject({
         method: 'POST',
-        url: '/api/m/phnom-penh-roasters/cart/items',
+        url: '/api/cart/items',
         headers: { cookie: guestCookie },
-        payload: { productId: pprProductId, quantity: 1, optionValueIds: [] }
+        payload: { productId: firstProduct.id, branchId: branch1.id, quantity: 1, optionValueIds: defaultOptIds }
       });
-      const ord1 = (
-        await app.inject({
-          method: 'POST',
-          url: '/api/m/phnom-penh-roasters/orders',
-          headers: { cookie: guestCookie },
-          payload: { pickupName: 'PPR B1', contactPhone: '+855 12 333 444', pickupLocationId: branch1.id }
-        })
-      ).json().order as OrderDto;
+      const ord1Res = await app.inject({
+        method: 'POST',
+        url: '/api/orders',
+        headers: { cookie: guestCookie },
+        payload: { pickupName: 'Kampot B1', contactPhone: '+855 12 333 444', pickupLocationId: branch1.id }
+      });
+      expect(ord1Res.statusCode).toBe(201);
+      const ord1 = ord1Res.json().order as OrderDto;
 
       await app.inject({
         method: 'POST',
-        url: '/api/m/phnom-penh-roasters/cart/items',
+        url: '/api/cart/items',
         headers: { cookie: guestCookie },
-        payload: { productId: pprProductId, quantity: 1, optionValueIds: [] }
+        payload: { productId: firstProduct.id, branchId: branch2.id, quantity: 1, optionValueIds: defaultOptIds }
       });
       const ord2 = (
         await app.inject({
           method: 'POST',
-          url: '/api/m/phnom-penh-roasters/orders',
+          url: '/api/orders',
           headers: { cookie: guestCookie },
-          payload: { pickupName: 'PPR B2', contactPhone: '+855 12 333 444', pickupLocationId: branch2.id }
+          payload: { pickupName: 'Kampot B2', contactPhone: '+855 12 333 444', pickupLocationId: branch2.id }
         })
       ).json().order as OrderDto;
 
-      // Record cash payments as owner so orders enter paid queue
+      // Record cash payments via admin so orders enter paid queue
       await app.inject({
         method: 'POST',
-        url: `/api/m/phnom-penh-roasters/staff/orders/${ord1.id}/record-manual-payment`,
-        headers: { cookie: pprOwnerCookie },
+        url: `/api/staff/orders/${ord1.id}/record-manual-payment`,
+        headers: { cookie: kampotAdminCookie },
         payload: { method: 'cash' }
       });
       await app.inject({
         method: 'POST',
-        url: `/api/m/phnom-penh-roasters/staff/orders/${ord2.id}/record-manual-payment`,
-        headers: { cookie: pprOwnerCookie },
+        url: `/api/staff/orders/${ord2.id}/record-manual-payment`,
+        headers: { cookie: kampotAdminCookie },
         payload: { method: 'cash' }
       });
 
       const b1Adv = await app.inject({
         method: 'PATCH',
-        url: `/api/m/phnom-penh-roasters/staff/orders/${ord1.id}/status`,
+        url: `/api/staff/orders/${ord1.id}/status`,
         headers: { cookie: branch1BaristaCookie },
         payload: { status: 'preparing' }
       });
@@ -675,91 +695,12 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
 
       const b2Adv = await app.inject({
         method: 'PATCH',
-        url: `/api/m/phnom-penh-roasters/staff/orders/${ord2.id}/status`,
+        url: `/api/staff/orders/${ord2.id}/status`,
         headers: { cookie: branch1BaristaCookie },
         payload: { status: 'preparing' }
       });
       expect(b2Adv.statusCode).toBe(404);
       expect(b2Adv.json().error.code).toBe('ORDER_NOT_FOUND');
-
-      // SaaS branch limit & expiry enforcement
-      const plansRes = await app.inject({ method: 'GET', url: '/api/platform/plans' });
-      const starterPlanId = (plansRes.json().plans as Array<{ id: string; code: string }>).find(
-        (p) => p.code === 'starter'
-      )!.id;
-
-      await app.inject({
-        method: 'POST',
-        url: `/api/platform/merchants/${provisionedMerchant.id}/subscription`,
-        headers: { cookie: opCookie },
-        payload: { planId: starterPlanId, status: 'active', branchLimitOverride: 2 }
-      });
-
-      const limitBlocked = await app.inject({
-        method: 'POST',
-        url: '/api/m/phnom-penh-roasters/staff/locations',
-        headers: { cookie: pprOwnerCookie },
-        payload: {
-          slug: 'branch-3',
-          name: 'PPR 3',
-          district: 'Chbar Ampov',
-          address: 'NR 1',
-          pickupInstructions: 'Bar'
-        }
-      });
-      expect(limitBlocked.statusCode).toBe(403);
-      expect(limitBlocked.json().error.code).toBe('PLAN_BRANCH_LIMIT_REACHED');
-
-      await app.inject({
-        method: 'POST',
-        url: `/api/platform/merchants/${provisionedMerchant.id}/subscription`,
-        headers: { cookie: opCookie },
-        payload: { planId: starterPlanId, status: 'expired' }
-      });
-
-      const expiredBlocked = await app.inject({
-        method: 'POST',
-        url: '/api/m/phnom-penh-roasters/staff/locations',
-        headers: { cookie: pprOwnerCookie },
-        payload: {
-          slug: 'branch-4',
-          name: 'PPR 4',
-          district: 'Sen Sok',
-          address: 'St 1019',
-          pickupInstructions: 'Bar'
-        }
-      });
-      expect(expiredBlocked.statusCode).toBe(403);
-      expect(expiredBlocked.json().error.code).toBe('SUBSCRIPTION_INACTIVE');
-
-      // Suspension isolation: suspends phnom-penh-roasters without touching kampot-coffee
-      await app.inject({
-        method: 'PATCH',
-        url: `/api/platform/merchants/${provisionedMerchant.id}/status`,
-        headers: { cookie: opCookie },
-        payload: { status: 'suspended', reason: 'Manual review hold' }
-      });
-
-      const suspendedStore = await app.inject({
-        method: 'GET',
-        url: '/api/m/phnom-penh-roasters/store'
-      });
-      expect(suspendedStore.statusCode).toBe(404);
-
-      const kampotStillUp = await app.inject({ method: 'GET', url: '/api/store' });
-      expect(kampotStillUp.statusCode).toBe(200);
-
-      await app.inject({
-        method: 'PATCH',
-        url: `/api/platform/merchants/${provisionedMerchant.id}/status`,
-        headers: { cookie: opCookie },
-        payload: { status: 'active' }
-      });
-      const restoredStore = await app.inject({
-        method: 'GET',
-        url: '/api/m/phnom-penh-roasters/store'
-      });
-      expect(restoredStore.statusCode).toBe(200);
     });
 
     it('3. enforces D1 immediate paid transition, D2 Stripe Sandbox revenue exclusion, CutLuy staff verify, and manual cash/reversal verification ledger', async () => {
@@ -1621,5 +1562,748 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       });
       expect(hiddenDetailRes.statusCode).toBe(404);
     });
+
+    it('6. runs Domain 2 Slice 1 end-to-end: catalog/category/modifier edits, Branch A vs Branch B menu visibility without product duplication, cart add & branch-switch revalidation, order/receipt snapshot immutability, and second-merchant catalog isolation', async () => {
+      const adminCookie = await signInWeb(app, env.SEED_ADMIN_EMAIL, env.SEED_ADMIN_PASSWORD);
+
+      // 1. Inspect seeded Kampot Coffee branches & option groups via staff portal API
+      const initialStaffMenuRes = await app.inject({
+        method: 'GET',
+        url: '/api/staff/menu',
+        headers: { cookie: adminCookie }
+      });
+      expect(initialStaffMenuRes.statusCode).toBe(200);
+      const initialStaffMenu = initialStaffMenuRes.json() as {
+        locations: PickupLocationDto[];
+        branchOverrides: BranchProductOverrideDto[];
+        categories: Array<{ id: string; slug: string; name: string }>;
+        products: Array<{ id: string; slug: string; name: string; categoryId: string }>;
+        optionGroups: Array<{
+          id: string;
+          code: string;
+          name: string;
+          selectionType: string;
+          values: Array<{ id: string; code: string; label: string; priceDeltaCents: number }>;
+        }>;
+      };
+
+      const branchA = initialStaffMenu.locations.find((l) => l.slug === 'bkk1-flagship');
+      const branchB = initialStaffMenu.locations.find((l) => l.slug === 'toul-kork-tk');
+      expect(branchA).toBeTruthy();
+      expect(branchB).toBeTruthy();
+
+      const tempGroup = initialStaffMenu.optionGroups.find((g) => g.code === 'temperature')!;
+      const sizeGroup = initialStaffMenu.optionGroups.find((g) => g.code === 'size')!;
+      const milkGroup = initialStaffMenu.optionGroups.find((g) => g.code === 'milk')!;
+      const sweetnessGroup = initialStaffMenu.optionGroups.find((g) => g.code === 'sweetness')!;
+      expect(tempGroup && sizeGroup && milkGroup && sweetnessGroup).toBeTruthy();
+
+      const vHot = tempGroup.values.find((v) => v.code === 'hot') ?? tempGroup.values[0]!;
+      const vReg = sizeGroup.values.find((v) => v.code === 'regular') ?? sizeGroup.values[0]!;
+      const vLarge = sizeGroup.values.find((v) => v.code === 'large') ?? sizeGroup.values[sizeGroup.values.length - 1]!;
+      const vMilk = milkGroup.values.find((v) => v.code !== 'no_milk') ?? milkGroup.values[0]!;
+      const vSweet = sweetnessGroup.values.find((v) => v.code === '50') ?? sweetnessGroup.values[0]!;
+
+      // Authorized staff creates two categories and a single drink bound to existing modifier options
+      const cat1Res = await app.inject({
+        method: 'POST',
+        url: '/api/staff/categories',
+        headers: { cookie: adminCookie },
+        payload: { name: 'Slice 1 Signatures', slug: 'slice1-signatures', sortOrder: 50 }
+      });
+      expect(cat1Res.statusCode).toBe(201);
+      const cat1Id = cat1Res.json().category.id as string;
+
+      const cat2Res = await app.inject({
+        method: 'POST',
+        url: '/api/staff/categories',
+        headers: { cookie: adminCookie },
+        payload: { name: 'Slice 1 Seasonal', slug: 'slice1-seasonal', sortOrder: 51 }
+      });
+      expect(cat2Res.statusCode).toBe(201);
+      const cat2Id = cat2Res.json().category.id as string;
+
+      const createProdRes = await app.inject({
+        method: 'POST',
+        url: '/api/staff/products',
+        headers: { cookie: adminCookie },
+        payload: {
+          categoryId: cat1Id,
+          slug: 'kampot-pepper-cream-latte',
+          name: 'Kampot Pepper Cream Latte',
+          description: 'Double espresso topped with mildly spiced Kampot cream.',
+          basePriceCents: 450,
+          temperatureMode: 'hot_and_iced',
+          isAvailable: true,
+          optionGroupBindings: [
+            { optionGroupId: tempGroup.id, isRequired: true, defaultOptionValueId: vHot.id, sortOrder: 1 },
+            { optionGroupId: sizeGroup.id, isRequired: true, defaultOptionValueId: vReg.id, sortOrder: 2 },
+            { optionGroupId: milkGroup.id, isRequired: true, defaultOptionValueId: vMilk.id, sortOrder: 3 },
+            { optionGroupId: sweetnessGroup.id, isRequired: true, defaultOptionValueId: vSweet.id, sortOrder: 4 }
+          ]
+        }
+      });
+      expect(createProdRes.statusCode).toBe(201);
+      const createdProduct = createProdRes.json().product as ProductDetailDto;
+      const productId = createdProduct.id;
+
+      // Edit category & modifier option price before customer orders
+      const editInitialRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/staff/products/${productId}`,
+        headers: { cookie: adminCookie },
+        payload: {
+          categoryId: cat2Id,
+          name: 'Kampot Pepper Velvet Latte'
+        }
+      });
+      expect(editInitialRes.statusCode).toBe(200);
+      expect((editInitialRes.json().product as ProductDetailDto).categoryId).toBe(cat2Id);
+
+      // 2. Offer drink at Branch A and hide it at Branch B without duplicating the products row
+      const hideBRes = await app.inject({
+        method: 'PUT',
+        url: `/api/staff/locations/${branchB!.id}/products/${productId}`,
+        headers: { cookie: adminCookie },
+        payload: { isAvailable: false }
+      });
+      expect(hideBRes.statusCode).toBe(200);
+      expect(hideBRes.json().override).toMatchObject({
+        branchId: branchB!.id,
+        productId,
+        isAvailable: false
+      });
+
+      const afterOverrideStaffMenuRes = await app.inject({
+        method: 'GET',
+        url: '/api/staff/menu',
+        headers: { cookie: adminCookie }
+      });
+      expect(afterOverrideStaffMenuRes.statusCode).toBe(200);
+      const afterOverrideMenu = afterOverrideStaffMenuRes.json() as {
+        products: Array<{ id: string; slug: string }>;
+        branchOverrides: BranchProductOverrideDto[];
+      };
+      expect(afterOverrideMenu.products.filter((p) => p.id === productId)).toHaveLength(1);
+      expect(
+        afterOverrideMenu.branchOverrides.some(
+          (ov) => ov.branchId === branchB!.id && ov.productId === productId && ov.isAvailable === false
+        )
+      ).toBe(true);
+
+      // 3. Web & Telegram storefronts filter by branchId and set Cache-Control: no-store
+      const [webMenuARes, webMenuBRes, webDetailBRes] = await Promise.all([
+        app.inject({ method: 'GET', url: `/api/menu?branchId=${branchA!.id}` }),
+        app.inject({ method: 'GET', url: `/api/menu?branchId=${branchB!.id}` }),
+        app.inject({ method: 'GET', url: `/api/menu/kampot-pepper-cream-latte?branchId=${branchB!.id}` })
+      ]);
+      expect(webMenuARes.statusCode).toBe(200);
+      expect(webMenuARes.headers['cache-control']).toContain('no-store');
+      expect((webMenuARes.json().products as ProductSummaryDto[]).some((p) => p.id === productId)).toBe(true);
+
+      expect(webMenuBRes.statusCode).toBe(200);
+      expect(webMenuBRes.headers['cache-control']).toContain('no-store');
+      expect((webMenuBRes.json().products as ProductSummaryDto[]).some((p) => p.id === productId)).toBe(false);
+
+      expect(webDetailBRes.statusCode).toBe(200);
+      const detailB = webDetailBRes.json().product as ProductDetailDto;
+      expect(detailB.hiddenAtBranch).toBe(true);
+      expect(detailB.isAvailable).toBe(false);
+
+      // Authenticate a Telegram Mini App user using verified initData
+      const initFields: Record<string, string> = {
+        auth_date: String(Math.floor(Date.now() / 1000)),
+        query_id: 'Q-DOMAIN2-SLICE1',
+        user: JSON.stringify({
+          id: 77889911,
+          first_name: 'Sokha',
+          last_name: 'TMA',
+          username: 'sokha_tma',
+          allows_write_to_pm: true
+        })
+      };
+      const sortedEntries = Object.entries(initFields).sort(([a], [b]) => a.localeCompare(b));
+      const checkString = sortedEntries.map(([k, v]) => `${k}=${v}`).join('\n');
+      const secretKey = crypto.createHmac('sha256', 'WebAppData').update(env.TELEGRAM_BOT_TOKEN).digest();
+      const tmaHash = crypto.createHmac('sha256', secretKey).update(checkString).digest('hex');
+      const tmaParams = new URLSearchParams();
+      for (const [k, v] of sortedEntries) {
+        tmaParams.set(k, v);
+      }
+      tmaParams.set('hash', tmaHash);
+
+      const tmaAuthRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/telegram/verify',
+        payload: { initData: tmaParams.toString() }
+      });
+      expect(tmaAuthRes.statusCode).toBe(200);
+      const tmaToken = tmaAuthRes.json().sessionToken as string;
+      const tmaHeaders = { authorization: `Bearer ${tmaToken}` };
+
+      const [tmaMenuARes, tmaMenuBRes] = await Promise.all([
+        app.inject({
+          method: 'GET',
+          url: `/api/m/kampot-coffee/menu?branchId=${branchA!.id}`,
+          headers: tmaHeaders
+        }),
+        app.inject({
+          method: 'GET',
+          url: `/api/m/kampot-coffee/menu?branchId=${branchB!.id}`,
+          headers: tmaHeaders
+        })
+      ]);
+      expect((tmaMenuARes.json().products as ProductSummaryDto[]).some((p) => p.id === productId)).toBe(true);
+      expect((tmaMenuBRes.json().products as ProductSummaryDto[]).some((p) => p.id === productId)).toBe(false);
+
+      // Direct add to cart at Branch B is blocked with 409 ITEM_UNAVAILABLE (Web & TMA)
+      const guestRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/guest',
+        payload: { displayName: 'Web Slice1 Guest' }
+      });
+      const guestCookie = extractCookieHeader(guestRes.headers['set-cookie']);
+
+      const selectedOptionIds = [vHot.id, vLarge.id, vMilk.id, vSweet.id];
+      const [webBlockedAdd, tmaBlockedAdd] = await Promise.all([
+        app.inject({
+          method: 'POST',
+          url: '/api/cart/items',
+          headers: { cookie: guestCookie },
+          payload: {
+            productId,
+            quantity: 1,
+            optionValueIds: selectedOptionIds,
+            branchId: branchB!.id
+          }
+        }),
+        app.inject({
+          method: 'POST',
+          url: '/api/m/kampot-coffee/cart/items',
+          headers: tmaHeaders,
+          payload: {
+            productId,
+            quantity: 1,
+            optionValueIds: selectedOptionIds,
+            branchId: branchB!.id
+          }
+        })
+      ]);
+      expect(webBlockedAdd.statusCode).toBe(409);
+      expect(webBlockedAdd.json().error.code).toBe('ITEM_UNAVAILABLE');
+      expect(tmaBlockedAdd.statusCode).toBe(409);
+      expect(tmaBlockedAdd.json().error.code).toBe('ITEM_UNAVAILABLE');
+
+      // TMA user adds drink at Branch A, then switches to Branch B -> cart revalidates invalid!
+      const tmaAddARes = await app.inject({
+        method: 'POST',
+        url: '/api/m/kampot-coffee/cart/items',
+        headers: tmaHeaders,
+        payload: {
+          productId,
+          quantity: 1,
+          optionValueIds: selectedOptionIds,
+          branchId: branchA!.id
+        }
+      });
+      expect(tmaAddARes.statusCode).toBe(201);
+      const addedCart = tmaAddARes.json().cart as CartDto;
+      expect(addedCart.items[0]?.isValid).toBe(true);
+      const cartItemId = addedCart.items[0]!.id;
+
+      const revalidateAtBRes = await app.inject({
+        method: 'GET',
+        url: `/api/m/kampot-coffee/cart?branchId=${branchB!.id}`,
+        headers: tmaHeaders
+      });
+      expect(revalidateAtBRes.statusCode).toBe(200);
+      const cartAtB = revalidateAtBRes.json().cart as CartDto;
+      expect(cartAtB.items[0]?.isValid).toBe(false);
+      expect(cartAtB.items[0]?.unavailableReason).toContain('not offered at');
+
+      // Patch quantity & submit order while Branch B is selected must be blocked (409)
+      const patchAtBRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/m/kampot-coffee/cart/items/${cartItemId}`,
+        headers: tmaHeaders,
+        payload: { quantity: 2, branchId: branchB!.id }
+      });
+      expect(patchAtBRes.statusCode).toBe(409);
+      expect(patchAtBRes.json().error.code).toBe('ITEM_UNAVAILABLE');
+
+      const orderAtBRes = await app.inject({
+        method: 'POST',
+        url: '/api/m/kampot-coffee/orders',
+        headers: tmaHeaders,
+        payload: {
+          pickupName: 'Sokha TMA',
+          contactPhone: '+855 12 444 555',
+          pickupLocationId: branchB!.id
+        }
+      });
+      expect(orderAtBRes.statusCode).toBe(409);
+      expect(orderAtBRes.json().error.code).toBe('ITEM_UNAVAILABLE');
+
+      // Switching back to Branch A restores validity; staff hiding Branch A also invalidates cart
+      const hideARes = await app.inject({
+        method: 'PUT',
+        url: `/api/staff/locations/${branchA!.id}/products/${productId}`,
+        headers: { cookie: adminCookie },
+        payload: { isAvailable: false }
+      });
+      expect(hideARes.statusCode).toBe(200);
+
+      const cartAfterMenuChangeRes = await app.inject({
+        method: 'GET',
+        url: `/api/m/kampot-coffee/cart?branchId=${branchA!.id}`,
+        headers: tmaHeaders
+      });
+      expect((cartAfterMenuChangeRes.json().cart as CartDto).items[0]?.isValid).toBe(false);
+
+      // Re-offer at Branch A (isAvailable: null inherits global true) and place order at Branch A
+      const restoreARes = await app.inject({
+        method: 'PUT',
+        url: `/api/staff/locations/${branchA!.id}/products/${productId}`,
+        headers: { cookie: adminCookie },
+        payload: { isAvailable: null }
+      });
+      expect(restoreARes.statusCode).toBe(200);
+
+      const placeOrderARes = await app.inject({
+        method: 'POST',
+        url: '/api/m/kampot-coffee/orders',
+        headers: tmaHeaders,
+        payload: {
+          pickupName: 'Sokha TMA',
+          contactPhone: '+855 12 444 555',
+          pickupLocationId: branchA!.id
+        }
+      });
+      expect(placeOrderARes.statusCode).toBe(201);
+      const placedOrder = placeOrderARes.json().order as OrderDto;
+      const originalUnitTotalCents = placedOrder.items[0]!.unitTotalCents;
+      const originalTotalCents = placedOrder.totalCents;
+      const originalLargeLabel = vLarge.label;
+      const originalLargeDelta = vLarge.priceDeltaCents;
+      const originalBranchAName = branchA!.name;
+      const originalBranchAAddress = branchA!.address;
+
+      const markPaidRes = await app.inject({
+        method: 'POST',
+        url: `/api/staff/orders/${placedOrder.id}/record-manual-payment`,
+        headers: { cookie: adminCookie },
+        payload: { method: 'cash' }
+      });
+      expect(markPaidRes.statusCode).toBe(201);
+
+      // 4. Edit product name, base price, availability, modifier price, and branch details -> historical order snapshot intact
+      const [repriceProdRes, repriceOptRes, renameBranchRes] = await Promise.all([
+        app.inject({
+          method: 'PATCH',
+          url: `/api/staff/products/${productId}`,
+          headers: { cookie: adminCookie },
+          payload: {
+            name: 'Post-Order Renamed Reserve Latte',
+            basePriceCents: 799,
+            isAvailable: false
+          }
+        }),
+        app.inject({
+          method: 'PATCH',
+          url: `/api/staff/option-values/${vLarge.id}`,
+          headers: { cookie: adminCookie },
+          payload: {
+            label: 'Extra Giant 24 oz',
+            priceDeltaCents: originalLargeDelta + 200
+          }
+        }),
+        app.inject({
+          method: 'PATCH',
+          url: `/api/staff/locations/${branchA!.id}`,
+          headers: { cookie: adminCookie },
+          payload: {
+            name: 'BKK1 Flagship (Renovated)',
+            address: 'Moved Address #999'
+          }
+        })
+      ]);
+      expect(repriceProdRes.statusCode).toBe(200);
+      expect(repriceOptRes.statusCode).toBe(200);
+      expect(renameBranchRes.statusCode).toBe(200);
+
+      const historyOrderRes = await app.inject({
+        method: 'GET',
+        url: `/api/m/kampot-coffee/orders/${placedOrder.id}`,
+        headers: tmaHeaders
+      });
+      expect(historyOrderRes.statusCode).toBe(200);
+      const historyOrder = historyOrderRes.json().order as OrderDto;
+      expect(historyOrder.items[0]?.productName).toBe('Kampot Pepper Velvet Latte');
+      expect(historyOrder.items[0]?.unitTotalCents).toBe(originalUnitTotalCents);
+      expect(historyOrder.totalCents).toBe(originalTotalCents);
+      expect(historyOrder.pickupLocationName).toBe(originalBranchAName);
+      expect(historyOrder.pickupLocationAddress).toBe(originalBranchAAddress);
+      expect(
+        historyOrder.items[0]?.options.some(
+          (o) => o.optionLabel === originalLargeLabel && o.priceDeltaCents === originalLargeDelta
+        )
+      ).toBe(true);
+
+      // 5. Stored second merchant isolation + cross-tenant branchId rejection (single-business boundary)
+      const [srMerchant] = await db
+        .insert(merchants)
+        .values({ slug: 'teststore', name: 'Test', status: 'active' })
+        .returning({ id: merchants.id });
+      const [srBranchA] = await db
+        .insert(pickupLocations)
+        .values({
+          merchantId: srMerchant!.id,
+          slug: 'sr-branch-a',
+          name: 'Test Store — Branch A',
+          district: 'Chamkarmon',
+          address: 'St 21, Phnom Penh',
+          pickupInstructions: 'Counter A',
+          operatingHoursText: '07:00 - 20:00',
+          latitude: 11.5564,
+          longitude: 104.9282
+        })
+        .returning({ id: pickupLocations.id });
+      const [srCat] = await db
+        .insert(categories)
+        .values({ merchantId: srMerchant!.id, slug: 'roastery-classics', name: 'Roastery Classics', sortOrder: 1 })
+        .returning({ id: categories.id });
+      const [srProd] = await db
+        .insert(products)
+        .values({
+          merchantId: srMerchant!.id,
+          categoryId: srCat!.id,
+          slug: 'roastery-isolated-brew',
+          name: 'Roastery Isolated Brew',
+          description: 'Must never appear inside Kampot Coffee.',
+          basePriceCents: 425,
+          temperatureMode: 'iced_only'
+        })
+        .returning({ id: products.id });
+
+      const [kampotPublicMenu, crossBranchReject, blockedForeignMenu, blockedForeignOverride] =
+        await Promise.all([
+          app.inject({ method: 'GET', url: `/api/menu?branchId=${branchA!.id}` }),
+          app.inject({ method: 'GET', url: `/api/menu?branchId=${srBranchA!.id}` }),
+          app.inject({ method: 'GET', url: '/api/m/teststore/menu' }),
+          app.inject({
+            method: 'PUT',
+            url: `/api/m/teststore/staff/locations/${branchB!.id}/products/${productId}`,
+            headers: { cookie: adminCookie },
+            payload: { isAvailable: true }
+          })
+        ]);
+
+      expect((kampotPublicMenu.json().products as ProductSummaryDto[]).some((p) => p.id === srProd!.id)).toBe(false);
+      expect(crossBranchReject.statusCode).toBe(404);
+      expect(crossBranchReject.json().error.code).toBe('LOCATION_NOT_FOUND');
+      expect(blockedForeignMenu.statusCode).toBe(404);
+      expect(blockedForeignMenu.json().error.code).toBe('MERCHANT_NOT_FOUND_OR_INACTIVE');
+      expect(blockedForeignOverride.statusCode).toBe(404);
+    }, 20_000);
+
+    it('7. runs Domain 2 Slice 2 end-to-end: product recipes (BOM), allergens & dietary tags, multi-quantity modifiers, Cambodia serving windows across cart/checkout, order snapshot preservation, and second-merchant isolation', async () => {
+      const adminCookie = await signInWeb(app, env.SEED_ADMIN_EMAIL, env.SEED_ADMIN_PASSWORD);
+
+      const staffMenuRes = await app.inject({
+        method: 'GET',
+        url: '/api/staff/menu',
+        headers: { cookie: adminCookie }
+      });
+      expect(staffMenuRes.statusCode).toBe(200);
+      const staffMenu = staffMenuRes.json() as {
+        categories: Array<{ id: string }>;
+        locations: PickupLocationDto[];
+        optionGroups: Array<{
+          id: string;
+          code: string;
+          values: Array<{
+            id: string;
+            code: string;
+            label: string;
+            priceDeltaCents: number;
+            maxQuantity?: number;
+            allergens?: string[];
+            dietaryTags?: string[];
+          }>;
+        }>;
+      };
+
+      const categoryId = staffMenu.categories[0]!.id;
+      const branchA = staffMenu.locations.find((l) => l.slug === 'bkk1-flagship')!;
+      const tempGroup = staffMenu.optionGroups.find((g) => g.code === 'temperature')!;
+      const sizeGroup = staffMenu.optionGroups.find((g) => g.code === 'size')!;
+      const milkGroup = staffMenu.optionGroups.find((g) => g.code === 'milk')!;
+      const addonGroup = staffMenu.optionGroups.find((g) => g.code === 'addon')!;
+
+      const vHot = tempGroup.values.find((v) => v.code === 'hot')!;
+      const vReg = sizeGroup.values.find((v) => v.code === 'regular')!;
+      const vWholeMilk = milkGroup.values.find((v) => v.code === 'whole')!;
+      const vExtraShot = addonGroup.values.find((v) => v.code === 'extra_shot')!;
+
+      // Confirm seeded Slice 2 modifier metadata
+      expect(vExtraShot.maxQuantity).toBe(4);
+      expect(vWholeMilk.allergens).toContain('dairy');
+
+      // Compute deterministic Cambodia UTC+7 active and closed daily HH:MM windows
+      const now = new Date();
+      const cambodiaNowMin = (now.getUTCHours() * 60 + now.getUTCMinutes() + 420) % 1440;
+      const fmtHhMm = (m: number) => {
+        const hh = String(Math.floor(m / 60)).padStart(2, '0');
+        const mm = String(m % 60).padStart(2, '0');
+        return `${hh}:${mm}`;
+      };
+      const activeFrom = fmtHhMm((cambodiaNowMin + 1440 - 60) % 1440);
+      const activeUntil = fmtHhMm((cambodiaNowMin + 60) % 1440);
+      const closedFrom = fmtHhMm((cambodiaNowMin + 120) % 1440);
+      const closedUntil = fmtHhMm((cambodiaNowMin + 240) % 1440);
+
+      // 1. Create drink with recipe BOM, allergens/dietary tags, and active daypart window
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/staff/products',
+        headers: { cookie: adminCookie },
+        payload: {
+          categoryId,
+          slug: 'kampot-oat-brioche-latte',
+          name: 'Kampot Brioche Espresso Latte',
+          description: 'Morning signature espresso with house roasted brioche crumb.',
+          basePriceCents: 450,
+          temperatureMode: 'hot_and_iced',
+          isAvailable: true,
+          allergens: ['gluten'],
+          dietaryTags: ['vegetarian'],
+          availableFromTime: activeFrom,
+          availableUntilTime: activeUntil,
+          optionGroupBindings: [
+            { optionGroupId: tempGroup.id, isRequired: true, defaultOptionValueId: vHot.id, sortOrder: 1 },
+            { optionGroupId: sizeGroup.id, isRequired: true, defaultOptionValueId: vReg.id, sortOrder: 2 },
+            { optionGroupId: milkGroup.id, isRequired: true, defaultOptionValueId: vWholeMilk.id, sortOrder: 3 },
+            { optionGroupId: addonGroup.id, isRequired: false, defaultOptionValueId: null, sortOrder: 4 }
+          ],
+          recipeItems: [
+            {
+              ingredientCode: 'kampot_beans',
+              ingredientName: 'Kampot Espresso Beans',
+              unit: 'g',
+              quantityPerUnit: 18,
+              sortOrder: 1
+            },
+            {
+              ingredientCode: 'extra_shot_beans',
+              ingredientName: 'Extra Shot Espresso Dose',
+              unit: 'shot',
+              quantityPerUnit: 1,
+              optionValueId: vExtraShot.id,
+              sortOrder: 2
+            }
+          ]
+        }
+      });
+      expect(createRes.statusCode).toBe(201);
+      const created = createRes.json().product as ProductDetailDto;
+      expect(created.allergens).toEqual(['gluten']);
+      expect(created.dietaryTags).toEqual(['vegetarian']);
+      expect(created.outsideAvailabilityWindow).toBe(false);
+      expect(created.availabilityWindowLabel).toBe(`${activeFrom}–${activeUntil}`);
+      expect(created.recipeItems).toHaveLength(2);
+
+      // 2. Storefront exposes allergens, dietary tags, window, and multi-qty option limit
+      const detailRes = await app.inject({
+        method: 'GET',
+        url: `/api/menu/${created.slug}?branchId=${branchA.id}`
+      });
+      expect(detailRes.statusCode).toBe(200);
+      const detail = detailRes.json().product as ProductDetailDto;
+      expect(detail.isAvailable).toBe(true);
+      expect(detail.recipeItems).toHaveLength(2);
+      const detailExtraShot = detail.optionGroups
+        .find((g) => g.code === 'addon')!
+        .values.find((v) => v.id === vExtraShot.id)!;
+      expect(detailExtraShot.maxQuantity).toBe(4);
+
+      // 3. Cart enforces multi-qty cap (400 OPTION_MAX_QUANTITY_EXCEEDED) & multiplies unit delta
+      const guestRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/guest',
+        payload: { displayName: 'Slice2 Tester' }
+      });
+      const guestCookie = extractCookieHeader(guestRes.headers['set-cookie']);
+
+      const tooManyShotsRes = await app.inject({
+        method: 'POST',
+        url: '/api/cart/items',
+        headers: { cookie: guestCookie },
+        payload: {
+          productId: created.id,
+          quantity: 1,
+          branchId: branchA.id,
+          optionValueIds: [vHot.id, vReg.id, vWholeMilk.id, vExtraShot.id],
+          optionQuantities: { [vExtraShot.id]: 5 }
+        }
+      });
+      expect(tooManyShotsRes.statusCode).toBe(400);
+      expect(tooManyShotsRes.json().error.code).toBe('OPTION_MAX_QUANTITY_EXCEEDED');
+
+      const addMultiRes = await app.inject({
+        method: 'POST',
+        url: '/api/cart/items',
+        headers: { cookie: guestCookie },
+        payload: {
+          productId: created.id,
+          quantity: 1,
+          branchId: branchA.id,
+          optionValueIds: [vHot.id, vReg.id, vWholeMilk.id, vExtraShot.id],
+          optionQuantities: { [vExtraShot.id]: 2 }
+        }
+      });
+      expect(addMultiRes.statusCode).toBe(201);
+      const cartMulti = addMultiRes.json().cart as CartDto;
+      expect(cartMulti.items[0]?.unitTotalCents).toBe(450 + 2 * vExtraShot.priceDeltaCents);
+      const cartShotOpt = cartMulti.items[0]?.options.find((o) => o.optionValueId === vExtraShot.id);
+      expect(cartShotOpt).toMatchObject({
+        label: `2× ${vExtraShot.label}`,
+        priceDeltaCents: 2 * vExtraShot.priceDeltaCents,
+        quantity: 2
+      });
+
+      // 4. Switching serving window to closed marks cart invalid & blocks checkout (409 ITEM_UNAVAILABLE)
+      const closeWindowRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/staff/products/${created.id}`,
+        headers: { cookie: adminCookie },
+        payload: {
+          availableFromTime: closedFrom,
+          availableUntilTime: closedUntil
+        }
+      });
+      expect(closeWindowRes.statusCode).toBe(200);
+
+      const revalidatedCartRes = await app.inject({
+        method: 'GET',
+        url: `/api/cart?branchId=${branchA.id}`,
+        headers: { cookie: guestCookie }
+      });
+      expect(revalidatedCartRes.statusCode).toBe(200);
+      const revalidatedCart = revalidatedCartRes.json().cart as CartDto;
+      expect(revalidatedCart.items[0]?.isValid).toBe(false);
+      expect(revalidatedCart.items[0]?.unavailableReason).toContain(`${closedFrom}–${closedUntil}`);
+
+      const blockedOrderRes = await app.inject({
+        method: 'POST',
+        url: '/api/orders',
+        headers: { cookie: guestCookie },
+        payload: {
+          pickupName: 'Slice2 Tester',
+          contactPhone: '+855 12 777 888',
+          pickupLocationId: branchA.id
+        }
+      });
+      expect(blockedOrderRes.statusCode).toBe(409);
+      expect(blockedOrderRes.json().error.code).toBe('ITEM_UNAVAILABLE');
+
+      // 5. Reopen window, place order, edit modifier price later -> snapshot preserves 2x Extra Shot
+      await app.inject({
+        method: 'PATCH',
+        url: `/api/staff/products/${created.id}`,
+        headers: { cookie: adminCookie },
+        payload: {
+          availableFromTime: activeFrom,
+          availableUntilTime: activeUntil
+        }
+      });
+
+      const orderRes = await app.inject({
+        method: 'POST',
+        url: '/api/orders',
+        headers: { cookie: guestCookie },
+        payload: {
+          pickupName: 'Slice2 Tester',
+          contactPhone: '+855 12 777 888',
+          pickupLocationId: branchA.id
+        }
+      });
+      expect(orderRes.statusCode).toBe(201);
+      const order = orderRes.json().order as OrderDto;
+      const originalShotDelta = 2 * vExtraShot.priceDeltaCents;
+      expect(order.totalCents).toBe(450 + originalShotDelta);
+      expect(
+        order.items[0]?.options.find(
+          (o) => o.optionLabel === `2× ${vExtraShot.label}` && o.quantity === 2 && o.priceDeltaCents === originalShotDelta
+        )
+      ).toBeTruthy();
+
+      await app.inject({
+        method: 'PATCH',
+        url: `/api/staff/option-values/${vExtraShot.id}`,
+        headers: { cookie: adminCookie },
+        payload: { priceDeltaCents: vExtraShot.priceDeltaCents + 150, label: 'Triple Shot Repriced' }
+      });
+
+      const persistedOrderRes = await app.inject({
+        method: 'GET',
+        url: `/api/orders/${order.id}`,
+        headers: { cookie: guestCookie }
+      });
+      expect(persistedOrderRes.statusCode).toBe(200);
+      const persistedOrder = persistedOrderRes.json().order as OrderDto;
+      expect(
+        persistedOrder.items[0]?.options.some(
+          (o) => o.optionLabel === `2× ${vExtraShot.label}` && o.quantity === 2 && o.priceDeltaCents === originalShotDelta
+        )
+      ).toBe(true);
+
+      // 6. Stored second merchant cannot leak optionValueId into a Kampot Coffee recipeItems update (400 INVALID_RECIPE_OPTION)
+      const [srMerchant] = await db
+        .insert(merchants)
+        .values({ slug: 'teststore', name: 'Test', status: 'active' })
+        .returning({ id: merchants.id });
+      const [srGrp] = await db
+        .insert(optionGroups)
+        .values({
+          merchantId: srMerchant!.id,
+          code: 'sr_addon',
+          name: 'TestStore Addon',
+          selectionType: 'multi',
+          isRequired: false,
+          onlyWhenIced: false,
+          sortOrder: 1
+        })
+        .returning({ id: optionGroups.id });
+      const [srVal] = await db
+        .insert(optionValues)
+        .values({
+          merchantId: srMerchant!.id,
+          optionGroupId: srGrp!.id,
+          code: 'sr_shot',
+          label: 'TestStore Shot',
+          priceDeltaCents: 100,
+          sortOrder: 1
+        })
+        .returning({ id: optionValues.id });
+
+      const crossRecipeRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/staff/products/${created.id}`,
+        headers: { cookie: adminCookie },
+        payload: {
+          recipeItems: [
+            {
+              ingredientCode: 'shot',
+              ingredientName: 'Cross Shot',
+              unit: 'shot',
+              quantityPerUnit: 1,
+              optionValueId: srVal!.id
+            }
+          ]
+        }
+      });
+      expect(crossRecipeRes.statusCode).toBe(400);
+      expect(crossRecipeRes.json().error.code).toBe('INVALID_RECIPE_OPTION');
+    }, 20_000);
   }
 );

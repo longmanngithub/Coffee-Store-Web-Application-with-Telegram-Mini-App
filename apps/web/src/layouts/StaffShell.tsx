@@ -54,14 +54,18 @@ function formatRoleBadgeLabel(staff: {
 
 export function StaffShell() {
   const { staff, isLoading, logout } = useStaffAuth();
-  const { locale, toggleLocale, t } = useI18n();
+  const { locale, toggleLocale } = useI18n();
   const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
   const location = useLocation();
-  useStaffOrderStream(Boolean(staff));
+  useStaffOrderStream(Boolean(staff) && (!merchantSlug || merchantSlug.toLowerCase() === 'kampot-coffee'));
 
   useEffect(() => {
     setExplicitMerchantSlug(merchantSlug);
   }, [merchantSlug]);
+
+  if (merchantSlug && merchantSlug.toLowerCase() !== 'kampot-coffee') {
+    return <Navigate to="/staff/dashboard" replace />;
+  }
 
   const toStaff = (sub: string) => buildMerchantPath(`/staff${sub}`, merchantSlug);
   const toStore = buildMerchantPath('/', merchantSlug);
@@ -165,15 +169,6 @@ export function StaffShell() {
             >
               View Customer Storefront
             </Link>
-            {staff.platformRole ? (
-              <Link
-                to="/platform"
-                className="text-[0.8125rem] font-semibold underline-offset-4 hover:underline"
-                style={{ color: 'var(--accent-primary)' }}
-              >
-                {t('nav.platform')}
-              </Link>
-            ) : null}
             <Button
               variant="secondary"
               size="sm"

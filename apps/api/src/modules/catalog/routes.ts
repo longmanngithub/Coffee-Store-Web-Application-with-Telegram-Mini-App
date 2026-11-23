@@ -16,11 +16,13 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
+import { branchProductOverrides } from '../../db/domain1Schema.js';
 import {
   categories,
   optionGroups,
   optionValues,
   productOptionGroups,
+  productRecipeItems,
   products
 } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
@@ -32,13 +34,45 @@ import { recordAuditLog } from '../audit/logger.js';
 import { requireActiveMerchant, resolveRequestLocale } from '../tenancy/resolver.js';
 import {
   loadOptionGroupsForProducts,
+  loadPickupLocationById,
   loadPickupLocations,
   loadProductDetailBySlugOrId,
   loadProductSummaries,
   loadPromoBanners,
+  loadRecipeItemsForProducts,
   loadStoreSettings
 } from './queries.js';
 import { registerDomain2CatalogRoutes } from './domain2Routes.js';
+
+/** Marks bound option values as merchant-verified when the parent drink is verified. */
+async function markBoundOptionValuesVerified(
+  tx: Parameters<Parameters<AppDb['transaction']>[0]>[0],
+  merchantId: string,
+  productId: string,
+  explicitGroupIds?: string[]
+): Promise<void> {
+  const groupIds =
+    explicitGroupIds ??
+    (
+      await tx
+        .select({ optionGroupId: productOptionGroups.optionGroupId })
+        .from(productOptionGroups)
+        .where(eq(productOptionGroups.productId, productId))
+    ).map((r) => r.optionGroupId);
+  if (groupIds.length === 0) return;
+
+  await tx
+    .update(optionValues)
+    .set({ allergenClaimStatus: 'merchant_verified' })
+    .where(
+      and(
+        eq(optionValues.merchantId, merchantId),
+        inArray(optionValues.optionGroupId, groupIds),
+        eq(optionValues.allergenClaimStatus, 'unreviewed')
+      )
+    );
+}
+import { registerPricingBundlesAndAvailabilityRoutes } from './pricingBundlesRoutes.js';
 
 interface OptionGroupBindingInput {
   optionGroupId: string;
@@ -96,6 +130,7 @@ export function registerCatalogRoutes(
   betterAuth: BetterAuthInstance
 ): void {
   registerDomain2CatalogRoutes(fastify, db, env, betterAuth);
+  registerPricingBundlesAndAvailabilityRoutes(fastify, db, env, betterAuth);
 
   fastify.get<{ Querystring: { branchId?: string; search?: string } }>(
     '/api/menu',
@@ -103,7 +138,8 @@ export function registerCatalogRoutes(
       const merchant = await requireActiveMerchant(db, request, reply);
       if (!merchant) return;
       const locale = resolveRequestLocale(request, merchant.defaultLocale);
-      const branchId = request.query?.branchId?.trim() || undefined;
+      const rawBranchId = request.query?.branchId?.trim();
+      const branchId = rawBranchId ? parseUuid(rawBranchId, 'branchId') : undefined;
       const search = request.query?.search?.trim() || undefined;
 
       const [store, locations, banners, categoryRows, productRows] = await Promise.all([
@@ -120,11 +156,16 @@ export function registerCatalogRoutes(
           includeArchived: false,
           locale,
           branchId,
+          hideBranchUnavailable: true,
           search
         })
       ]);
 
-    reply.header('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+      if (branchId && !locations.some((loc) => loc.id === branchId)) {
+        throw notFound('LOCATION_NOT_FOUND', 'Selected pickup location was not found.');
+      }
+
+    reply.header('Cache-Control', 'no-store, no-cache, must-revalidate');
     const response: MenuResponseDto = {
       store,
       locations,
@@ -148,7 +189,14 @@ export function registerCatalogRoutes(
       const merchant = await requireActiveMerchant(db, request, reply);
       if (!merchant) return;
       const locale = resolveRequestLocale(request, merchant.defaultLocale);
-      const branchId = request.query?.branchId?.trim() || undefined;
+      const rawBranchId = request.query?.branchId?.trim();
+      const branchId = rawBranchId ? parseUuid(rawBranchId, 'branchId') : undefined;
+      if (branchId) {
+        const branch = await loadPickupLocationById(db, branchId, merchant.merchantId, locale);
+        if (!branch) {
+          throw notFound('LOCATION_NOT_FOUND', 'Selected pickup location was not found.');
+        }
+      }
       const slug = request.params.slug.trim();
       const loaded = await loadProductDetailBySlugOrId(db, {
         merchantId: merchant.merchantId,
@@ -159,7 +207,7 @@ export function registerCatalogRoutes(
       if (!loaded) {
         throw notFound('PRODUCT_NOT_FOUND', 'Drink not found.');
       }
-      reply.header('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+      reply.header('Cache-Control', 'no-store, no-cache, must-revalidate');
       return { product: loaded.detail };
     }
   );
@@ -171,24 +219,41 @@ export function registerCatalogRoutes(
     if (!scoped) return;
     const merchantId = scoped.merchant.merchantId;
 
-    const [categoryRows, productRows, allGroups, allValues] = await Promise.all([
-      db
-        .select()
-        .from(categories)
-        .where(and(eq(categories.merchantId, merchantId), eq(categories.isActive, true)))
-        .orderBy(asc(categories.sortOrder), asc(categories.name)),
-      loadProductSummaries(db, { merchantId, includeArchived: true }),
-      db
-        .select()
-        .from(optionGroups)
-        .where(eq(optionGroups.merchantId, merchantId))
-        .orderBy(asc(optionGroups.sortOrder)),
-      db
-        .select()
-        .from(optionValues)
-        .where(eq(optionValues.merchantId, merchantId))
-        .orderBy(asc(optionValues.sortOrder), asc(optionValues.label))
-    ]);
+    const [categoryRows, productRows, allGroups, allValues, allLocations, overrideRows] =
+      await Promise.all([
+        db
+          .select()
+          .from(categories)
+          .where(and(eq(categories.merchantId, merchantId), eq(categories.isActive, true)))
+          .orderBy(asc(categories.sortOrder), asc(categories.name)),
+        loadProductSummaries(db, {
+          merchantId,
+          includeArchived: true,
+          hideBranchUnavailable: false,
+          enforceAvailabilityWindow: false
+        }),
+        db
+          .select()
+          .from(optionGroups)
+          .where(eq(optionGroups.merchantId, merchantId))
+          .orderBy(asc(optionGroups.sortOrder)),
+        db
+          .select()
+          .from(optionValues)
+          .where(eq(optionValues.merchantId, merchantId))
+          .orderBy(asc(optionValues.sortOrder), asc(optionValues.label)),
+        loadPickupLocations(db, merchantId),
+        db
+          .select()
+          .from(branchProductOverrides)
+          .where(eq(branchProductOverrides.merchantId, merchantId))
+      ]);
+
+    const visibleLocations =
+      scoped.access.branchScopeMode === 'selected_branches'
+        ? allLocations.filter((loc) => scoped.access.allowedBranchIds.includes(loc.id))
+        : allLocations;
+    const visibleLocationIds = new Set(visibleLocations.map((loc) => loc.id));
 
     const valuesByGroupId = new Map<string, typeof allValues>();
     for (const v of allValues) {
@@ -197,12 +262,25 @@ export function registerCatalogRoutes(
       valuesByGroupId.set(v.optionGroupId, list);
     }
 
-    const groupMap = await loadOptionGroupsForProducts(
-      db,
-      productRows.map((p) => p.id)
-    );
+    const productIds = productRows.map((p) => p.id);
+    const [groupMap, recipeMap] = await Promise.all([
+      loadOptionGroupsForProducts(db, productIds),
+      loadRecipeItemsForProducts(db, productIds)
+    ]);
 
     return {
+      locations: visibleLocations,
+      branchOverrides: overrideRows
+        .filter((ov) => visibleLocationIds.has(ov.branchId))
+        .map((ov) => ({
+          id: ov.id,
+          merchantId: ov.merchantId,
+          branchId: ov.branchId,
+          productId: ov.productId,
+          isAvailable: ov.isAvailable,
+          priceOverrideCents: ov.priceOverrideCents,
+          updatedAt: ov.updatedAt.toISOString()
+        })),
       categories: categoryRows.map((c) => ({
         id: c.id,
         merchantId: c.merchantId,
@@ -213,7 +291,8 @@ export function registerCatalogRoutes(
       })),
       products: productRows.map((p) => ({
         ...p,
-        optionGroups: groupMap.get(p.id) ?? []
+        optionGroups: groupMap.get(p.id) ?? [],
+        recipeItems: recipeMap.get(p.id) ?? []
       })),
       optionGroups: allGroups.map((g) => ({
         id: g.id,
@@ -233,6 +312,10 @@ export function registerCatalogRoutes(
           onlyWhenIced: v.onlyWhenIced,
           isAvailable: v.isAvailable,
           sortOrder: v.sortOrder,
+          maxQuantity: v.maxQuantity,
+          allergens: v.allergensJson ?? [],
+          dietaryTags: v.dietaryTagsJson ?? [],
+          allergenClaimStatus: v.allergenClaimStatus ?? 'unreviewed',
           translationsJson: v.translationsJson ?? null
         }))
       }))
@@ -529,7 +612,10 @@ export function registerCatalogRoutes(
             priceDeltaCents: v.priceDeltaCents,
             onlyWhenIced: v.onlyWhenIced,
             isAvailable: v.isAvailable,
-            sortOrder: v.sortOrder
+            sortOrder: v.sortOrder,
+            maxQuantity: v.maxQuantity,
+            allergens: v.allergensJson ?? [],
+            dietaryTags: v.dietaryTagsJson ?? []
           }))
         }
       };
@@ -614,6 +700,8 @@ export function registerCatalogRoutes(
 
       const maxSort = existingValues.reduce((max, v) => Math.max(max, v.sortOrder), 0);
       const sortOrder = body.sortOrder ?? maxSort + 1;
+      const maxQuantity =
+        group.selectionType === 'single' ? 1 : (body.maxQuantity ?? 1);
 
       const [created] = await db
         .insert(optionValues)
@@ -625,7 +713,11 @@ export function registerCatalogRoutes(
           priceDeltaCents: body.priceDeltaCents,
           onlyWhenIced: body.onlyWhenIced,
           isAvailable: body.isAvailable,
-          sortOrder
+          sortOrder,
+          maxQuantity,
+          allergensJson: body.allergens ?? [],
+          dietaryTagsJson: body.dietaryTags ?? [],
+          allergenClaimStatus: body.allergenClaimStatus ?? 'unreviewed'
         })
         .returning();
 
@@ -642,7 +734,11 @@ export function registerCatalogRoutes(
           priceDeltaCents: created.priceDeltaCents,
           onlyWhenIced: created.onlyWhenIced,
           isAvailable: created.isAvailable,
-          sortOrder: created.sortOrder
+          sortOrder: created.sortOrder,
+          maxQuantity: created.maxQuantity,
+          allergens: created.allergensJson ?? [],
+          dietaryTags: created.dietaryTagsJson ?? [],
+          allergenClaimStatus: created.allergenClaimStatus ?? 'unreviewed'
         }
       });
     }
@@ -659,6 +755,27 @@ export function registerCatalogRoutes(
       const optionValueId = parseUuid(request.params.optionValueId, 'optionValueId');
       const body = parseBody(updateOptionValueSchema, request.body);
 
+      const [existing] = await db
+        .select({
+          id: optionValues.id,
+          selectionType: optionGroups.selectionType
+        })
+        .from(optionValues)
+        .innerJoin(optionGroups, eq(optionValues.optionGroupId, optionGroups.id))
+        .where(and(eq(optionValues.id, optionValueId), eq(optionValues.merchantId, merchantId)))
+        .limit(1);
+
+      if (!existing) {
+        throw notFound('OPTION_VALUE_NOT_FOUND', 'Option value not found.');
+      }
+
+      const nextMaxQty =
+        body.maxQuantity !== undefined
+          ? existing.selectionType === 'single'
+            ? 1
+            : body.maxQuantity
+          : undefined;
+
       const [updated] = await db
         .update(optionValues)
         .set({
@@ -666,7 +783,13 @@ export function registerCatalogRoutes(
           ...(body.priceDeltaCents !== undefined ? { priceDeltaCents: body.priceDeltaCents } : {}),
           ...(body.onlyWhenIced !== undefined ? { onlyWhenIced: body.onlyWhenIced } : {}),
           ...(body.isAvailable !== undefined ? { isAvailable: body.isAvailable } : {}),
-          ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {})
+          ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}),
+          ...(nextMaxQty !== undefined ? { maxQuantity: nextMaxQty } : {}),
+          ...(body.allergens !== undefined ? { allergensJson: body.allergens } : {}),
+          ...(body.dietaryTags !== undefined ? { dietaryTagsJson: body.dietaryTags } : {}),
+          ...(body.allergenClaimStatus !== undefined
+            ? { allergenClaimStatus: body.allergenClaimStatus }
+            : {})
         })
         .where(and(eq(optionValues.id, optionValueId), eq(optionValues.merchantId, merchantId)))
         .returning();
@@ -684,7 +807,11 @@ export function registerCatalogRoutes(
           priceDeltaCents: updated.priceDeltaCents,
           onlyWhenIced: updated.onlyWhenIced,
           isAvailable: updated.isAvailable,
-          sortOrder: updated.sortOrder
+          sortOrder: updated.sortOrder,
+          maxQuantity: updated.maxQuantity,
+          allergens: updated.allergensJson ?? [],
+          dietaryTags: updated.dietaryTagsJson ?? [],
+          allergenClaimStatus: updated.allergenClaimStatus ?? 'unreviewed'
         }
       };
     }
@@ -766,7 +893,8 @@ export function registerCatalogRoutes(
       const loaded = await loadProductDetailBySlugOrId(db, {
         merchantId,
         id: productId,
-        includeArchived: true
+        includeArchived: true,
+        enforceAvailabilityWindow: false
       });
       return { product: loaded!.detail };
     }
@@ -807,11 +935,72 @@ export function registerCatalogRoutes(
           priceDeltaCents: updated.priceDeltaCents,
           onlyWhenIced: updated.onlyWhenIced,
           isAvailable: updated.isAvailable,
-          sortOrder: updated.sortOrder
+          sortOrder: updated.sortOrder,
+          maxQuantity: updated.maxQuantity,
+          allergens: updated.allergensJson ?? [],
+          dietaryTags: updated.dietaryTagsJson ?? []
         }
       };
     }
   );
+
+  function validateProductWindowInputs(params: {
+    availableFromTime?: string | null;
+    availableUntilTime?: string | null;
+    startsAt?: Date | string | null;
+    endsAt?: Date | string | null;
+  }): { startDate: Date | null; endDate: Date | null } {
+    const hasFrom = Boolean(params.availableFromTime);
+    const hasUntil = Boolean(params.availableUntilTime);
+    if (hasFrom !== hasUntil) {
+      throw badRequest(
+        'INVALID_AVAILABILITY_WINDOW',
+        'Provide both Available From and Available Until times (HH:MM), or clear both.'
+      );
+    }
+    const startDate = params.startsAt
+      ? params.startsAt instanceof Date
+        ? params.startsAt
+        : new Date(params.startsAt)
+      : null;
+    const endDate = params.endsAt
+      ? params.endsAt instanceof Date
+        ? params.endsAt
+        : new Date(params.endsAt)
+      : null;
+    if (startDate && endDate && startDate.getTime() > endDate.getTime()) {
+      throw badRequest(
+        'INVALID_SEASONAL_WINDOW',
+        'Seasonal start date must be before or equal to the end date.'
+      );
+    }
+    return { startDate, endDate };
+  }
+
+  async function validateRecipeOptionLinks(
+    merchantId: string,
+    recipeItems: Array<{ optionValueId?: string | null }> | undefined
+  ): Promise<void> {
+    if (!recipeItems || recipeItems.length === 0) return;
+    const optionValueIds = Array.from(
+      new Set(
+        recipeItems
+          .map((item) => item.optionValueId)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    if (optionValueIds.length === 0) return;
+    const validValues = await db
+      .select({ id: optionValues.id })
+      .from(optionValues)
+      .where(and(eq(optionValues.merchantId, merchantId), inArray(optionValues.id, optionValueIds)));
+    if (validValues.length !== optionValueIds.length) {
+      throw badRequest(
+        'INVALID_RECIPE_OPTION',
+        'Recipe ingredient modifier link must belong to this merchant.'
+      );
+    }
+  }
 
   fastify.post('/api/staff/products', async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
@@ -841,6 +1030,14 @@ export function registerCatalogRoutes(
       throw conflict('SLUG_EXISTS', 'A drink with this slug already exists.');
     }
 
+    const { startDate, endDate } = validateProductWindowInputs({
+      availableFromTime: body.availableFromTime,
+      availableUntilTime: body.availableUntilTime,
+      startsAt: body.startsAt,
+      endsAt: body.endsAt
+    });
+    await validateRecipeOptionLinks(merchantId, body.recipeItems);
+
     const normalizedBindings = body.optionGroupBindings
       ? await resolveNormalizedBindings(db, merchantId, body.optionGroupBindings, body.temperatureMode)
       : undefined;
@@ -866,6 +1063,15 @@ export function registerCatalogRoutes(
           temperatureMode: body.temperatureMode,
           isAvailable: body.isAvailable,
           sortOrder: body.sortOrder,
+          allergensJson: body.allergens ?? [],
+          dietaryTagsJson: body.dietaryTags ?? [],
+          allergenClaimStatus: body.allergenClaimStatus ?? 'unreviewed',
+          requiredEquipmentCodesJson: body.requiredEquipmentCodes ?? [],
+          taxCategoryCode: body.taxCategoryCode ?? null,
+          availableFromTime: body.availableFromTime ?? null,
+          availableUntilTime: body.availableUntilTime ?? null,
+          startsAt: startDate,
+          endsAt: endDate,
           translationsJson: body.translationsJson ?? null
         })
         .returning({ id: products.id });
@@ -886,6 +1092,30 @@ export function registerCatalogRoutes(
         );
       }
 
+      if (body.allergenClaimStatus === 'merchant_verified') {
+        await markBoundOptionValuesVerified(
+          tx,
+          merchantId,
+          inserted.id,
+          normalizedBindings?.map((b) => b.optionGroupId)
+        );
+      }
+
+      if (body.recipeItems && body.recipeItems.length > 0) {
+        await tx.insert(productRecipeItems).values(
+          body.recipeItems.map((item, idx) => ({
+            merchantId,
+            productId: inserted.id,
+            optionValueId: item.optionValueId ?? null,
+            ingredientCode: item.ingredientCode,
+            ingredientName: item.ingredientName,
+            unit: item.unit,
+            quantityPerUnit: item.quantityPerUnit,
+            sortOrder: item.sortOrder ?? idx + 1
+          }))
+        );
+      }
+
       await recordAuditLog(tx as unknown as AppDb, {
         merchantId,
         actorUserId: scoped.staff.staffUserId,
@@ -902,7 +1132,8 @@ export function registerCatalogRoutes(
     const loaded = await loadProductDetailBySlugOrId(db, {
       merchantId,
       id: productId,
-      includeArchived: true
+      includeArchived: true,
+      enforceAvailabilityWindow: false
     });
     return reply.status(201).send({ product: loaded!.detail });
   });
@@ -950,6 +1181,24 @@ export function registerCatalogRoutes(
         }
       }
 
+      const nextFrom =
+        body.availableFromTime !== undefined ? body.availableFromTime : existing.availableFromTime;
+      const nextUntil =
+        body.availableUntilTime !== undefined
+          ? body.availableUntilTime
+          : existing.availableUntilTime;
+      const nextStartsAt =
+        body.startsAt !== undefined ? body.startsAt : existing.startsAt;
+      const nextEndsAt = body.endsAt !== undefined ? body.endsAt : existing.endsAt;
+
+      validateProductWindowInputs({
+        availableFromTime: nextFrom,
+        availableUntilTime: nextUntil,
+        startsAt: nextStartsAt,
+        endsAt: nextEndsAt
+      });
+      await validateRecipeOptionLinks(merchantId, body.recipeItems);
+
       const effectiveTempMode = body.temperatureMode ?? existing.temperatureMode;
       const normalizedBindings =
         body.optionGroupBindings !== undefined
@@ -988,6 +1237,29 @@ export function registerCatalogRoutes(
             ...(body.isAvailable !== undefined ? { isAvailable: body.isAvailable } : {}),
             ...(body.isArchived !== undefined ? { isArchived: body.isArchived } : {}),
             ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}),
+            ...(body.allergens !== undefined ? { allergensJson: body.allergens } : {}),
+            ...(body.dietaryTags !== undefined ? { dietaryTagsJson: body.dietaryTags } : {}),
+            ...(body.allergenClaimStatus !== undefined
+              ? { allergenClaimStatus: body.allergenClaimStatus }
+              : {}),
+            ...(body.requiredEquipmentCodes !== undefined
+              ? { requiredEquipmentCodesJson: body.requiredEquipmentCodes }
+              : {}),
+            ...(body.taxCategoryCode !== undefined
+              ? { taxCategoryCode: body.taxCategoryCode }
+              : {}),
+            ...(body.availableFromTime !== undefined
+              ? { availableFromTime: body.availableFromTime }
+              : {}),
+            ...(body.availableUntilTime !== undefined
+              ? { availableUntilTime: body.availableUntilTime }
+              : {}),
+            ...(body.startsAt !== undefined
+              ? { startsAt: body.startsAt ? new Date(body.startsAt) : null }
+              : {}),
+            ...(body.endsAt !== undefined
+              ? { endsAt: body.endsAt ? new Date(body.endsAt) : null }
+              : {}),
             ...(body.translationsJson !== undefined
               ? { translationsJson: body.translationsJson }
               : {}),
@@ -1011,12 +1283,42 @@ export function registerCatalogRoutes(
             );
           }
         }
+
+        if (body.allergenClaimStatus === 'merchant_verified') {
+          await markBoundOptionValuesVerified(
+            tx,
+            merchantId,
+            productId,
+            normalizedBindings?.map((b) => b.optionGroupId)
+          );
+        }
+
+        if (body.recipeItems !== undefined) {
+          await tx
+            .delete(productRecipeItems)
+            .where(eq(productRecipeItems.productId, productId));
+          if (body.recipeItems.length > 0) {
+            await tx.insert(productRecipeItems).values(
+              body.recipeItems.map((item, idx) => ({
+                merchantId,
+                productId,
+                optionValueId: item.optionValueId ?? null,
+                ingredientCode: item.ingredientCode,
+                ingredientName: item.ingredientName,
+                unit: item.unit,
+                quantityPerUnit: item.quantityPerUnit,
+                sortOrder: item.sortOrder ?? idx + 1
+              }))
+            );
+          }
+        }
       });
 
       const loaded = await loadProductDetailBySlugOrId(db, {
         merchantId,
         id: productId,
-        includeArchived: true
+        includeArchived: true,
+        enforceAvailabilityWindow: false
       });
       return { product: loaded!.detail };
     }

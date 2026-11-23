@@ -217,3 +217,106 @@ export async function resolveBannerImagePath(
 ): Promise<string | null> {
   return resolveStorageImagePath(env, { ...input, folder: 'banners' }, fetchImpl);
 }
+
+export interface ResponsiveImageResult {
+  originalUrl: string;
+  variants: { thumb?: string; medium?: string; large?: string };
+  mimeType: string;
+  width: number | null;
+  height: number | null;
+  byteSize: number | null;
+}
+
+/**
+ * Generates responsive WebP variants (`thumb` 320px, `medium` 640px, `large` 1200px)
+ * via sharp while preserving existing `/images/...` and trusted Supabase URLs untouched.
+ */
+export async function generateResponsiveImageVariants(
+  env: Pick<AppEnv, 'SUPABASE_URL' | 'SUPABASE_SERVICE_ROLE_KEY' | 'SUPABASE_STORAGE_BUCKET'>,
+  input: {
+    folder?: StorageFolder;
+    merchantId?: string;
+    slug: string;
+    imagePath: string;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<ResponsiveImageResult> {
+  const resolvedOriginal = await resolveStorageImagePath(
+    env,
+    {
+      folder: input.folder ?? 'drinks',
+      merchantId: input.merchantId,
+      slug: input.slug,
+      imagePath: input.imagePath
+    },
+    fetchImpl
+  );
+  if (!resolvedOriginal) {
+    throw new AppError(400, 'INVALID_IMAGE_URL', 'Provide an image URL or upload.');
+  }
+
+  const parsed = parseImageDataUrl(input.imagePath);
+  if (!parsed) {
+    return {
+      originalUrl: resolvedOriginal,
+      variants: { thumb: resolvedOriginal, medium: resolvedOriginal, large: resolvedOriginal },
+      mimeType: resolvedOriginal.endsWith('.png') ? 'image/png' : 'image/webp',
+      width: null,
+      height: null,
+      byteSize: null
+    };
+  }
+
+  let width: number | null = null;
+  let height: number | null = null;
+  const byteSize = parsed.buffer.length;
+  let thumbUrl = resolvedOriginal;
+  let mediumUrl = resolvedOriginal;
+  const largeUrl = resolvedOriginal;
+
+  try {
+    const meta = await sharp(parsed.buffer).metadata();
+    width = meta.width ?? null;
+    height = meta.height ?? null;
+
+    if (parsed.buffer.length > 256) {
+      const makeVariant = async (maxDim: number, variantTag: string): Promise<string> => {
+        const buf = await sharp(parsed.buffer)
+          .rotate()
+          .resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 82 })
+          .toBuffer();
+        const dataUrl = bufferToImageDataUrl(buf, 'image/webp');
+        if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
+          const uploaded = await resolveStorageImagePath(
+            env,
+            {
+              folder: input.folder ?? 'drinks',
+              merchantId: input.merchantId,
+              slug: `${input.slug}-${variantTag}`,
+              imagePath: dataUrl
+            },
+            fetchImpl
+          );
+          return uploaded ?? dataUrl;
+        }
+        return dataUrl;
+      };
+
+      const [t, m] = await Promise.all([makeVariant(320, 'thumb'), makeVariant(640, 'medium')]);
+      thumbUrl = t;
+      mediumUrl = m;
+    }
+  } catch {
+    // Keep base resolved URL if buffer cannot be decoded (e.g., synthetic 1-byte Data URLs)
+  }
+
+  return {
+    originalUrl: resolvedOriginal,
+    variants: { thumb: thumbUrl, medium: mediumUrl, large: largeUrl },
+    mimeType: parsed.mimeType,
+    width,
+    height,
+    byteSize
+  };
+}

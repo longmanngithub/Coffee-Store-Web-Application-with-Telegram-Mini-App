@@ -1,7 +1,8 @@
-# System Architecture — Kampot Coffee & Multi-Merchant SaaS Platform
+# System Architecture — Kampot Coffee
 
-> Status: **Domain 1 Multi-Tenant SaaS + OPA RBAC + Domain 2 Catalog/Media Upgrade**
-> Scale target: Kampot Coffee (55 Phnom Penh pickup branches) plus isolated onboarded merchants across a unified **Telegram Mini App**, **Standalone Web Storefront**, **Telegram Bot**, **Staff & Roles Portal** (`/staff/*`, `/m/:merchantSlug/staff/*`), and **Platform Console** (`/platform/*`).
+> Status: **Single-Business Kampot Coffee Release (Domain 1 + Domain 2 Modules 1–7, 9 Complete; SaaS Onboarding & Shared Marketplace Deferred)**
+> Scale target: Kampot Coffee (multi-branch Phnom Penh pickup network across 55 locations) across a unified **Telegram Mini App**, **Standalone Web Storefront** (`/`, `/m/kampot-coffee/*`), **Telegram Bot**, and **Staff & Roles Portal** (`/staff/*`, `/m/kampot-coffee/staff/*`).
+> Deployment lock: `ACTIVE_MERCHANT_SLUG=kampot-coffee` resolves all storefront and staff requests strictly to Kampot Coffee (`00000000-0000-4000-8000-000000000001`), blocks foreign merchant selectors across paths/headers/queries/hosts (`404`), bypasses SaaS plan/renewal gating, and deactivates `/api/platform/*` and `/api/discovery/*` (`404 ENDPOINT_DISABLED`).
 
 ---
 
@@ -111,7 +112,8 @@ telegram-bot/
 │   │       │   ├── schema.ts            # Core storefront, catalog, cart, order, payment & auth Drizzle tables (.enableRLS())
 │   │       │   ├── merchantsSchema.ts   # merchants table + KAMPOT_MERCHANT_ID constant
 │   │       │   ├── domain1Schema.ts     # Applications, SaaS plans/subscriptions, RBAC roles/memberships, verification ledger, MFA, privacy, audit
-│   │       │   ├── migrations/          # SQL migrations 0000 through 0008
+│   │       │   ├── domain2Schema.ts     # Recipes (BOM), pricing policies/taxes/schedules/adjustments, bundles/slots, availability, media, CMS, favorites
+│   │       │   ├── migrations/          # SQL migrations 0000 through 0010
 │   │       │   ├── backfillDomain1.ts   # Idempotent Kampot Coffee backfill + reconciliation checks
 │   │       │   ├── grantPlatformOperator.ts # Explicit CLI grant tool for Platform Operators
 │   │       │   ├── drinksCatalog.ts     # 13 categories, 3 promo banners, 160 drink & food items
@@ -122,7 +124,8 @@ telegram-bot/
 │   │       │   ├── auth.ts              # Better Auth config (Drizzle adapter, admin plugin, OAuth, scrypt)
 │   │       │   ├── email.ts             # Nodemailer Gmail SMTP sender (verification, OTP, reset, order status, alerts)
 │   │       │   ├── storage.ts           # sharp WebP processing + Supabase Storage CDN uploader + local fallback
-│   │       │   ├── pricing.ts           # Authoritative USD cent / KHR pricing & iced-only option enforcement
+│   │       │   ├── pricing.ts           # Authoritative USD/KHR pricing, bundle allocation, synthetic tax gate & iced-only option enforcement
+│   │       │   ├── availability.ts      # Unified Domain 2 availability engine (branch overrides, ICT windows, restrictions, pilot equipment/stock)
 │   │       │   ├── crypto.ts            # Session tokens & SHA-256 hashing
 │   │       │   ├── validation.ts        # Zod body/query & UUID helpers
 │   │       │   └── errors.ts            # AppError hierarchy
@@ -131,19 +134,22 @@ telegram-bot/
 │   │       │   ├── access/              # guard.ts, opaEngine.ts, policies/rbac.rego + rbac.wasm + rbacWasmBundle.ts
 │   │       │   ├── audit/               # Sensitive platform, merchant, role & verification audit logger
 │   │       │   ├── auth/                # routes.ts, domain1Auth.ts (OTP/MFA/sessions/guest), linking.ts, security.ts
-│   │       │   ├── cart/                # Merchant-scoped cart CRUD + option validation
-│   │       │   ├── catalog/             # queries.ts (pg_trgm search), routes.ts, domain2Routes.ts (CSV, reorder, banners)
-│   │       │   ├── entitlements/        # Manual SaaS plan limits, expiry & grace-period enforcement
+│   │       │   ├── cart/                # Merchant-scoped cart CRUD, combo unit integrity (PUT/DELETE /bundles), guest merge & validation
+│   │       │   ├── catalog/             # queries.ts (pg_trgm search), routes.ts, domain2Routes.ts (CSV, reorder, banners), pricingBundlesRoutes.ts
+│   │       │   ├── entitlements/        # Active-deployment single-business bypass & legacy SaaS plan helpers
+│   │       │   ├── favorites/           # Saved custom drink favorites & 1-tap add-to-cart validation
+│   │       │   ├── media/               # Staff Media Library with sharp WebP variants & in-use checks
 │   │       │   ├── notifications/       # Localized outbox + delivery status persistence
-│   │       │   ├── orders/              # Order creation (KC-1001+), customer history, confirm-pickup, queries
+│   │       │   ├── orders/              # Order creation (KC-1001+), combo/tax checkout validation, reorder & confirm-pickup
 │   │       │   ├── payments/            # routes.ts + verification.ts ledger (Stripe Sandbox, CutLuy evidence, manual Cash/KHQR)
-│   │       │   ├── platform/            # Platform Operator merchant onboarding, activation, suspension & subscriptions
+│   │       │   ├── platform/            # Deferred Platform Operator routes (disabled under single-business Kampot mode)
 │   │       │   ├── privacy/             # Consent tracking, verified export & PII anonymization
 │   │       │   ├── realtime/            # OrderRealtimeHub + tenant/branch-scoped SSE routes
 │   │       │   ├── staff/               # routes.ts, rbacRoutes.ts, customers.ts (excluding platform owners & staff)
 │   │       │   ├── store/               # /api/store, /api/locations, branch settings & exchange rates
+│   │       │   ├── storefront/          # CMS collections, published pages, redirects, XML sitemap & custom domain DNS/HTTPS
 │   │       │   ├── telegram/            # initData/widget HMAC verify, bot webhook, editable receipt notifier, setupBot.ts
-│   │       │   └── tenancy/             # resolver.ts (/api/m/:merchantSlug/* + x-merchant-slug + Kampot fallback)
+│   │       │   └── tenancy/             # resolver.ts (single-business ACTIVE_MERCHANT_SLUG=kampot-coffee enforcement)
 │   │       ├── app.ts                   # Fastify composition root (Helmet CSP, CORS, gzip, rate limit, URL rewrite)
 │   │       ├── vercel.ts                # Serverless Fastify handler wrapper
 │   │       └── server.ts                # Standalone Node.js server + graceful shutdown
@@ -156,17 +162,17 @@ telegram-bot/
 │           ├── hooks/                   # useInfiniteScroll.tsx
 │           ├── lib/                     # apiClient.ts, authClient.ts, i18n.tsx, tenantPath.ts, queryClient.ts, qrcode.ts, imageUpload.ts, stripe.ts, useOrderEvents.ts
 │           ├── features/
-│           │   ├── auth/                # AuthPage (no Apple sign-in), Domain1AccountPanels (OTP/MFA/sessions/privacy), Forgot/ResetPasswordPage
-│           │   ├── menu/                # MenuPage (PromoBanner + Fuse.js bilingual search), DrinkDetailPage (auto-guest Add to Cart)
-│           │   ├── cart/                # CartPage (Continue as Guest + tenant links)
+│           │   ├── auth/                # AuthPage (Account | Favorites tabs), Domain1AccountPanels, Forgot/ResetPasswordPage
+│           │   ├── cart/                # CartPage (Combo Unit card, Change/Remove Combo, guest flow)
 │           │   ├── checkout/            # CheckoutPage (CutLuy KHQR + Stripe Sandbox + Cash/External KHQR + KHR conversion)
-│           │   ├── orders/              # OrdersPage, OrderDetailPage (tracker, map sheet, SlideToConfirmPickup, ReceiptPrinter)
+│           │   ├── favorites/           # SavedFavoritesSection (used on Menu & User page Favorites tab)
+│           │   ├── menu/                # MenuPage (PromoBanner, Collections -> /drink/:slug, Bundles, Fuse.js), DrinkDetailPage, StorefrontCmsPage (/pages/:slug)
+│           │   ├── orders/              # OrdersPage, ReorderAction, OrderDetailPage (tracker, map sheet, SlideToConfirmPickup, ReceiptPrinter)
 │           │   ├── map/                 # StoreMapPage (OpenFreeMap + MapLibre GL JS + Nominatim + geo.ts)
 │           │   ├── legal/               # LegalPage (/legal/terms, /legal/privacy, /legal/compliance)
-│           │   ├── platform/            # PlatformConsolePage (/platform/* merchant onboarding & SaaS subscriptions)
-│           │   └── staff/               # StaffDashboardPage, StaffOrdersPage, StaffAvailabilityPage, StaffMenuPage, StaffCatalogTools, StaffUsersPage, StaffRolesPage, StaffSettingsPage
+│           │   └── staff/               # StaffDashboardPage, StaffOrdersPage, StaffAvailabilityPage, StaffMenuPage, StaffCatalogTools, StaffCommerceTools, StaffUsersPage, StaffRolesPage, StaffSettingsPage
 │           ├── layouts/                 # CustomerShell & StaffShell (formatted role badge beside logo)
-│           └── router.tsx               # Lazy-loaded routes supporting /m/:merchantSlug/*, /platform/*, and legacy routes
+│           └── router.tsx               # Lazy-loaded routes supporting Kampot Coffee, /pages/:slug, /m/kampot-coffee/*, and deferred redirects
 ```
 
 **Platform Isolation Rule:**
@@ -174,7 +180,7 @@ Only `apps/web/src/platform/telegram.ts` may access `window.Telegram.WebApp`. Al
 
 ---
 
-## 3. PostgreSQL Schema Specification (Migrations `0000`–`0008`, RLS Enabled)
+## 3. PostgreSQL Schema Specification (Migrations `0000`–`0010`, RLS Enabled)
 
 All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD` cents + converted `KHR` riel snapshots). All domain tables enable PostgreSQL Row-Level Security (`.enableRLS()`) to block unauthorized PostgREST/anon access on Supabase.
 

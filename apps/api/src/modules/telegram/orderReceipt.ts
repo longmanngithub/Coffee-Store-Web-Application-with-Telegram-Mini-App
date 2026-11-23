@@ -83,8 +83,8 @@ export async function notifyAndPersistOrderReceipt(params: {
     return;
   }
 
-  const pickupLocationName = branch?.name ?? fullOrder.pickupLocationName;
-  const pickupAddress = branch?.address ?? fullOrder.pickupLocationAddress ?? store.pickupAddress;
+  const pickupLocationName = fullOrder.pickupLocationName ?? branch?.name;
+  const pickupAddress = fullOrder.pickupLocationAddress ?? branch?.address ?? store.pickupAddress;
   const pickupInstructions = branch?.pickupInstructions ?? store.pickupInstructions;
   const operatingHoursText = branch?.operatingHoursText ?? store.operatingHoursText;
 
@@ -197,8 +197,8 @@ export async function notifyOrderIssueChannels(params: {
       : Promise.resolve(null)
   ]);
 
-  const pickupLocationName = branch?.name ?? fullOrder.pickupLocationName;
-  const pickupAddress = branch?.address ?? fullOrder.pickupLocationAddress ?? store.pickupAddress;
+  const pickupLocationName = fullOrder.pickupLocationName ?? branch?.name;
+  const pickupAddress = fullOrder.pickupLocationAddress ?? branch?.address ?? store.pickupAddress;
 
   const canSendTelegram = Boolean(
     tgRecipient && tgRecipient.allowsWriteToPm && telegramNotifier.notifyOrderIssueAlert

@@ -17,6 +17,13 @@ import {
   varchar
 } from 'drizzle-orm/pg-core';
 import { KAMPOT_MERCHANT_ID, merchants } from './merchantsSchema.js';
+import type {
+  AllergenClaimStatus,
+  AllergenTag,
+  CheckoutPricingBreakdownDto,
+  DietaryTag,
+  RecipeUnit
+} from '@coffee/shared';
 
 export { KAMPOT_MERCHANT_ID, KAMPOT_MERCHANT_SLUG, merchants } from './merchantsSchema.js';
 
@@ -366,6 +373,21 @@ export const products = pgTable(
     isAvailable: boolean('is_available').notNull().default(true),
     isArchived: boolean('is_archived').notNull().default(false),
     sortOrder: integer('sort_order').notNull().default(0),
+    allergensJson: jsonb('allergens_json').$type<AllergenTag[]>().notNull().default([]),
+    dietaryTagsJson: jsonb('dietary_tags_json').$type<DietaryTag[]>().notNull().default([]),
+    allergenClaimStatus: text('allergen_claim_status')
+      .$type<AllergenClaimStatus>()
+      .notNull()
+      .default('unreviewed'),
+    requiredEquipmentCodesJson: jsonb('required_equipment_codes_json')
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    taxCategoryCode: text('tax_category_code'),
+    availableFromTime: text('available_from_time'),
+    availableUntilTime: text('available_until_time'),
+    startsAt: timestamp('starts_at', { withTimezone: true }),
+    endsAt: timestamp('ends_at', { withTimezone: true }),
     translationsJson: jsonb('translations_json').$type<Record<string, unknown> | null>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
@@ -421,11 +443,47 @@ export const optionValues = pgTable(
     onlyWhenIced: boolean('only_when_iced').notNull().default(false),
     isAvailable: boolean('is_available').notNull().default(true),
     sortOrder: integer('sort_order').notNull().default(0),
+    maxQuantity: integer('max_quantity').notNull().default(1),
+    allergensJson: jsonb('allergens_json').$type<AllergenTag[]>().notNull().default([]),
+    dietaryTagsJson: jsonb('dietary_tags_json').$type<DietaryTag[]>().notNull().default([]),
+    allergenClaimStatus: text('allergen_claim_status')
+      .$type<AllergenClaimStatus>()
+      .notNull()
+      .default('unreviewed'),
     translationsJson: jsonb('translations_json').$type<Record<string, unknown> | null>()
   },
   (t) => [
     uniqueIndex('option_values_group_code_uq').on(t.optionGroupId, t.code),
     check('option_values_price_non_neg_check', sql`${t.priceDeltaCents} >= 0`)
+  ]
+).enableRLS();
+
+export const productRecipeItems = pgTable(
+  'product_recipe_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
+    productId: uuid('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    optionValueId: uuid('option_value_id').references(() => optionValues.id, {
+      onDelete: 'cascade'
+    }),
+    ingredientCode: text('ingredient_code').notNull(),
+    ingredientName: text('ingredient_name').notNull(),
+    unit: text('unit').$type<RecipeUnit>().notNull(),
+    quantityPerUnit: doublePrecision('quantity_per_unit').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    index('product_recipe_items_product_idx').on(t.productId, t.sortOrder),
+    index('product_recipe_items_merchant_idx').on(t.merchantId),
+    index('product_recipe_items_option_value_idx').on(t.optionValueId),
+    check('product_recipe_items_qty_pos_check', sql`${t.quantityPerUnit} > 0`)
   ]
 ).enableRLS();
 
@@ -479,6 +537,11 @@ export const cartItems = pgTable(
       .references(() => products.id, { onDelete: 'cascade' }),
     quantity: integer('quantity').notNull(),
     specialInstructions: varchar('special_instructions', { length: 200 }),
+    bundleId: uuid('bundle_id'),
+    bundleInstanceKey: text('bundle_instance_key'),
+    bundleNameSnapshot: text('bundle_name_snapshot'),
+    bundleSlotNameSnapshot: text('bundle_slot_name_snapshot'),
+    allocatedUnitPriceCents: integer('allocated_unit_price_cents'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
@@ -497,7 +560,8 @@ export const cartItemOptions = pgTable(
       .references(() => cartItems.id, { onDelete: 'cascade' }),
     optionValueId: uuid('option_value_id')
       .notNull()
-      .references(() => optionValues.id, { onDelete: 'cascade' })
+      .references(() => optionValues.id, { onDelete: 'cascade' }),
+    quantity: integer('quantity').notNull().default(1)
   },
   (t) => [
     primaryKey({ columns: [t.cartItemId, t.optionValueId] }),
@@ -544,6 +608,12 @@ export const orders = pgTable(
     checkoutCurrency: char('checkout_currency', { length: 3 }).notNull().default('USD'),
     checkoutTotalMinor: integer('checkout_total_minor').notNull().default(0),
     exchangeRateKhrPerUsd: integer('exchange_rate_khr_per_usd'),
+    discountCents: integer('discount_cents').notNull().default(0),
+    serviceChargeCents: integer('service_charge_cents').notNull().default(0),
+    exclusiveTaxCents: integer('exclusive_tax_cents').notNull().default(0),
+    inclusiveTaxCents: integer('inclusive_tax_cents').notNull().default(0),
+    tipCents: integer('tip_cents').notNull().default(0),
+    pricingBreakdownJson: jsonb('pricing_breakdown_json').$type<CheckoutPricingBreakdownDto | null>(),
     isGuestOrder: boolean('is_guest_order').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
@@ -577,7 +647,12 @@ export const orderItems = pgTable(
     quantity: integer('quantity').notNull(),
     unitTotalCentsSnapshot: integer('unit_total_cents_snapshot').notNull(),
     lineTotalCentsSnapshot: integer('line_total_cents_snapshot').notNull(),
-    specialInstructions: varchar('special_instructions', { length: 200 })
+    specialInstructions: varchar('special_instructions', { length: 200 }),
+    bundleId: uuid('bundle_id'),
+    bundleInstanceKey: text('bundle_instance_key'),
+    bundleNameSnapshot: text('bundle_name_snapshot'),
+    bundleSlotNameSnapshot: text('bundle_slot_name_snapshot'),
+    allocatedDiscountCentsSnapshot: integer('allocated_discount_cents_snapshot').notNull().default(0)
   },
   (t) => [
     index('order_items_order_idx').on(t.orderId),
@@ -598,7 +673,8 @@ export const orderItemOptions = pgTable(
       .references(() => orderItems.id, { onDelete: 'cascade' }),
     groupNameSnapshot: text('group_name_snapshot').notNull(),
     optionLabelSnapshot: text('option_label_snapshot').notNull(),
-    priceDeltaCentsSnapshot: integer('price_delta_cents_snapshot').notNull()
+    priceDeltaCentsSnapshot: integer('price_delta_cents_snapshot').notNull(),
+    quantity: integer('quantity').notNull().default(1)
   },
   (t) => [
     index('order_item_options_item_idx').on(t.orderItemId),

@@ -120,12 +120,14 @@ export function OptionCatalogEditor({
   const [addingChoiceGroupId, setAddingChoiceGroupId] = useState<string | null>(null);
   const [newChoiceLabel, setNewChoiceLabel] = useState('');
   const [newChoicePriceDollars, setNewChoicePriceDollars] = useState('0.00');
+  const [newChoiceMaxQuantity, setNewChoiceMaxQuantity] = useState('1');
   const [newChoiceIcedOnly, setNewChoiceIcedOnly] = useState(false);
 
   // Inline "Edit Choice" state
   const [editingValueId, setEditingValueId] = useState<string | null>(null);
   const [editChoiceLabel, setEditChoiceLabel] = useState('');
   const [editChoicePriceDollars, setEditChoicePriceDollars] = useState('0.00');
+  const [editChoiceMaxQuantity, setEditChoiceMaxQuantity] = useState('1');
   const [editChoiceIcedOnly, setEditChoiceIcedOnly] = useState(false);
   const [editChoiceAvailable, setEditChoiceAvailable] = useState(true);
   const [confirmDeleteValueId, setConfirmDeleteValueId] = useState<string | null>(null);
@@ -228,12 +230,19 @@ export function OptionCatalogEditor({
   });
 
   const createValueMutation = useMutation({
-    mutationFn: (groupId: string) =>
-      api.staffMenu.createOptionValue(groupId, {
+    mutationFn: (groupId: string) => {
+      const grp = optionGroups.find((g) => g.id === groupId);
+      const parsedMaxQty =
+        grp?.selectionType === 'multi'
+          ? Math.max(1, Math.min(10, Number.parseInt(newChoiceMaxQuantity, 10) || 1))
+          : 1;
+      return api.staffMenu.createOptionValue(groupId, {
         label: newChoiceLabel.trim(),
         priceDeltaCents: parsePriceDeltaCents(newChoicePriceDollars),
-        onlyWhenIced: newChoiceIcedOnly
-      }),
+        onlyWhenIced: newChoiceIcedOnly,
+        ...(parsedMaxQty > 1 ? { maxQuantity: parsedMaxQty } : {})
+      });
+    },
     onSuccess: (res, groupId) => {
       const val = res.optionValue;
       updateCachedMenu((prev) => ({
@@ -252,6 +261,7 @@ export function OptionCatalogEditor({
       invalidateCatalogQueries();
       setNewChoiceLabel('');
       setNewChoicePriceDollars('0.00');
+      setNewChoiceMaxQuantity('1');
       setNewChoiceIcedOnly(false);
       setAddingChoiceGroupId(null);
       showToast(`Added choice "${val.label}"`);
@@ -265,13 +275,20 @@ export function OptionCatalogEditor({
   });
 
   const updateValueMutation = useMutation({
-    mutationFn: (val: OptionValueDto) =>
-      api.staffMenu.updateOptionValue(val.id, {
+    mutationFn: (val: OptionValueDto) => {
+      const grp = optionGroups.find((g) => g.id === val.optionGroupId);
+      const parsedMaxQty =
+        grp?.selectionType === 'multi'
+          ? Math.max(1, Math.min(10, Number.parseInt(editChoiceMaxQuantity, 10) || 1))
+          : undefined;
+      return api.staffMenu.updateOptionValue(val.id, {
         label: editChoiceLabel.trim(),
         priceDeltaCents: parsePriceDeltaCents(editChoicePriceDollars),
         onlyWhenIced: editChoiceIcedOnly,
-        isAvailable: editChoiceAvailable
-      }),
+        isAvailable: editChoiceAvailable,
+        ...(parsedMaxQty !== undefined ? { maxQuantity: parsedMaxQty } : {})
+      });
+    },
     onSuccess: (res) => {
       const updated = res.optionValue;
       updateCachedMenu((prev) => ({
@@ -328,6 +345,7 @@ export function OptionCatalogEditor({
     setEditingValueId(val.id);
     setEditChoiceLabel(val.label);
     setEditChoicePriceDollars((val.priceDeltaCents / 100).toFixed(2));
+    setEditChoiceMaxQuantity(String(val.maxQuantity ?? 1));
     setEditChoiceIcedOnly(val.onlyWhenIced);
     setEditChoiceAvailable(val.isAvailable);
     setConfirmDeleteValueId(null);
@@ -663,7 +681,11 @@ export function OptionCatalogEditor({
                               }}
                             >
                               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-                                <div className="space-y-1 sm:col-span-7">
+                                <div
+                                  className={`space-y-1 ${
+                                    grp.selectionType === 'multi' ? 'sm:col-span-5' : 'sm:col-span-7'
+                                  }`}
+                                >
                                   <label
                                     htmlFor={`edit-choice-label-${val.id}`}
                                     className="block text-[0.75rem] font-semibold"
@@ -683,7 +705,11 @@ export function OptionCatalogEditor({
                                     }}
                                   />
                                 </div>
-                                <div className="space-y-1 sm:col-span-5">
+                                <div
+                                  className={`space-y-1 ${
+                                    grp.selectionType === 'multi' ? 'sm:col-span-4' : 'sm:col-span-5'
+                                  }`}
+                                >
                                   <label
                                     htmlFor={`edit-choice-price-${val.id}`}
                                     className="block text-[0.75rem] font-semibold"
@@ -705,6 +731,31 @@ export function OptionCatalogEditor({
                                     }}
                                   />
                                 </div>
+                                {grp.selectionType === 'multi' ? (
+                                  <div className="space-y-1 sm:col-span-3">
+                                    <label
+                                      htmlFor={`edit-choice-maxqty-${val.id}`}
+                                      className="block text-[0.75rem] font-semibold"
+                                    >
+                                      Max Qty
+                                    </label>
+                                    <input
+                                      id={`edit-choice-maxqty-${val.id}`}
+                                      type="number"
+                                      min="1"
+                                      max="10"
+                                      step="1"
+                                      value={editChoiceMaxQuantity}
+                                      onChange={(e) => setEditChoiceMaxQuantity(e.target.value)}
+                                      className="tabular-nums min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem]"
+                                      style={{
+                                        backgroundColor: 'var(--bg-canvas)',
+                                        borderColor: 'var(--border-subtle)',
+                                        color: 'var(--text-primary)'
+                                      }}
+                                    />
+                                  </div>
+                                ) : null}
                               </div>
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex flex-wrap items-center gap-2">
@@ -839,6 +890,17 @@ export function OptionCatalogEditor({
                                     Iced only
                                   </span>
                                 ) : null}
+                                {grp.selectionType === 'multi' && (val.maxQuantity ?? 1) > 1 ? (
+                                  <span
+                                    className="rounded-full px-2 py-0.5 text-[0.75rem] font-medium"
+                                    style={{
+                                      backgroundColor: 'var(--bg-subtle)',
+                                      color: 'var(--text-secondary)'
+                                    }}
+                                  >
+                                    Max {val.maxQuantity}×
+                                  </span>
+                                ) : null}
                               </div>
                             )}
 
@@ -903,7 +965,11 @@ export function OptionCatalogEditor({
                       }}
                     >
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-                        <div className="space-y-1 sm:col-span-7">
+                        <div
+                          className={`space-y-1 ${
+                            grp.selectionType === 'multi' ? 'sm:col-span-5' : 'sm:col-span-7'
+                          }`}
+                        >
                           <label
                             htmlFor={`new-choice-label-${grp.id}`}
                             className="block text-[0.75rem] font-semibold"
@@ -932,7 +998,11 @@ export function OptionCatalogEditor({
                             }}
                           />
                         </div>
-                        <div className="space-y-1 sm:col-span-5">
+                        <div
+                          className={`space-y-1 ${
+                            grp.selectionType === 'multi' ? 'sm:col-span-4' : 'sm:col-span-5'
+                          }`}
+                        >
                           <label
                             htmlFor={`new-choice-price-${grp.id}`}
                             className="block text-[0.75rem] font-semibold"
@@ -954,6 +1024,31 @@ export function OptionCatalogEditor({
                             }}
                           />
                         </div>
+                        {grp.selectionType === 'multi' ? (
+                          <div className="space-y-1 sm:col-span-3">
+                            <label
+                              htmlFor={`new-choice-maxqty-${grp.id}`}
+                              className="block text-[0.75rem] font-semibold"
+                            >
+                              Max Qty
+                            </label>
+                            <input
+                              id={`new-choice-maxqty-${grp.id}`}
+                              type="number"
+                              min="1"
+                              max="10"
+                              step="1"
+                              value={newChoiceMaxQuantity}
+                              onChange={(e) => setNewChoiceMaxQuantity(e.target.value)}
+                              className="tabular-nums min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem]"
+                              style={{
+                                backgroundColor: 'var(--bg-canvas)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)'
+                              }}
+                            />
+                          </div>
+                        ) : null}
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <BinaryOptionSwitch
@@ -994,6 +1089,7 @@ export function OptionCatalogEditor({
                         setAddingChoiceGroupId(grp.id);
                         setNewChoiceLabel('');
                         setNewChoicePriceDollars('0.00');
+                        setNewChoiceMaxQuantity('1');
                         setNewChoiceIcedOnly(grp.onlyWhenIced);
                       }}
                     >

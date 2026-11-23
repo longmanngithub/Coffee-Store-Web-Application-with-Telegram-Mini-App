@@ -5,6 +5,13 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: z.string().trim().min(1, 'DATABASE_URL is required'),
   TEST_DATABASE_URL: z.string().trim().optional(),
+  ACTIVE_MERCHANT_SLUG: z
+    .string()
+    .trim()
+    .min(2)
+    .max(80)
+    .regex(/^[a-z0-9-]+$/)
+    .default('kampot-coffee'),
   FRONTEND_ORIGIN: z.string().trim().min(1).default('http://localhost:5173'),
   COOKIE_SECURE: z.preprocess(
     (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
@@ -75,7 +82,14 @@ const envSchema = z.object({
   SUPABASE_SERVICE_ROLE_KEY: z.string().trim().min(1).optional(),
   SUPABASE_STORAGE_BUCKET: z.string().trim().min(1).default('drink-images'),
   OPA_URL: z.string().trim().url().optional(),
-  OPA_POLICY_PATH: z.string().trim().min(1).default('/v1/data/coffee/rbac')
+  OPA_POLICY_PATH: z.string().trim().min(1).default('/v1/data/coffee/rbac'),
+  ALLOW_SYNTHETIC_TAX_RULES: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((v) => (v === undefined ? undefined : v === 'true'))
+  )
 });
 
 const DEV_ONLY_AUTH_SECRET = 'dev-only-better-auth-secret-change-in-production-32chars';
@@ -86,11 +100,13 @@ const DISALLOWED_PRODUCTION_AUTH_SECRETS = new Set([
 
 export type AppEnv = Omit<
   z.infer<typeof envSchema>,
-  'FRONTEND_ORIGIN' | 'BETTER_AUTH_SECRET' | 'COOKIE_SECURE'
+  'FRONTEND_ORIGIN' | 'BETTER_AUTH_SECRET' | 'COOKIE_SECURE' | 'ALLOW_SYNTHETIC_TAX_RULES'
 > & {
+  ACTIVE_MERCHANT_SLUG: string;
   FRONTEND_ORIGINS: string[];
   BETTER_AUTH_SECRET: string;
   COOKIE_SECURE: boolean;
+  ALLOW_SYNTHETIC_TAX_RULES: boolean;
 };
 
 export function parseEnv(source: Record<string, string | undefined>): AppEnv {
@@ -122,6 +138,8 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
   }
 
   const resolvedCookieSecure = parsed.COOKIE_SECURE ?? parsed.NODE_ENV === 'production';
+  const allowSyntheticTaxRules =
+    parsed.ALLOW_SYNTHETIC_TAX_RULES ?? parsed.NODE_ENV !== 'production';
 
   const originSet = new Set(
     parsed.FRONTEND_ORIGIN.split(',')
@@ -146,6 +164,7 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
     NODE_ENV: parsed.NODE_ENV,
     DATABASE_URL: parsed.DATABASE_URL,
     TEST_DATABASE_URL: parsed.TEST_DATABASE_URL,
+    ACTIVE_MERCHANT_SLUG: parsed.ACTIVE_MERCHANT_SLUG,
     FRONTEND_ORIGINS: origins,
     COOKIE_SECURE: resolvedCookieSecure,
     STRIPE_SECRET_KEY: parsed.STRIPE_SECRET_KEY,
@@ -177,6 +196,7 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
     SUPABASE_SERVICE_ROLE_KEY: parsed.SUPABASE_SERVICE_ROLE_KEY,
     SUPABASE_STORAGE_BUCKET: parsed.SUPABASE_STORAGE_BUCKET,
     OPA_URL: parsed.OPA_URL,
-    OPA_POLICY_PATH: parsed.OPA_POLICY_PATH
+    OPA_POLICY_PATH: parsed.OPA_POLICY_PATH,
+    ALLOW_SYNTHETIC_TAX_RULES: allowSyntheticTaxRules
   };
 }

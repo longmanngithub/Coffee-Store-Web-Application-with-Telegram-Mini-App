@@ -1,12 +1,15 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import {
   resolveLocalizedField,
+  type AllergenClaimStatus,
   type OptionGroupDto,
   type OptionSelectionType,
   type PickupLocationDto,
   type ProductDetailDto,
+  type ProductRecipeItemDto,
   type ProductSummaryDto,
   type PromoBannerDto,
+  type RecipeUnit,
   type StoreSettingsDto,
   type SupportedCurrency,
   type SupportedLocale,
@@ -21,16 +24,37 @@ import {
   merchantSubscriptions
 } from '../../db/domain1Schema.js';
 import {
+  merchantPricingPolicies,
+  pricingAdjustmentApprovals,
+  scheduledPriceChanges,
+  taxCategories
+} from '../../db/domain2Schema.js';
+import {
   categories,
   optionGroups,
   optionValues,
   pickupLocations,
   productOptionGroups,
+  productRecipeItems,
   products,
   promoBanners,
   storeSettings
 } from '../../db/schema.js';
-import type { PriceableOptionGroup, PriceableProduct } from '../../lib/pricing.js';
+import {
+  evaluateUnifiedProductAvailability,
+  loadBranchAvailabilityContext,
+  type UnifiedAvailabilityResult,
+  type UnifiedEquipmentInput,
+  type UnifiedIngredientStockInput,
+  type UnifiedRestrictionInput
+} from '../../lib/availability.js';
+import {
+  resolveEffectiveProductBasePrice,
+  type PriceableOptionGroup,
+  type PriceableProduct,
+  type ScheduledPriceCandidate,
+  type TaxCategoryRuleInput
+} from '../../lib/pricing.js';
 
 function mapPickupLocationDto(
   row: typeof pickupLocations.$inferSelect,
@@ -204,6 +228,165 @@ export async function loadStoreSettings(
   };
 }
 
+export async function loadRecipeItemsForProducts(
+  db: DbOrTx,
+  productIds: string[]
+): Promise<Map<string, ProductRecipeItemDto[]>> {
+  const map = new Map<string, ProductRecipeItemDto[]>();
+  if (productIds.length === 0) {
+    return map;
+  }
+
+  const rows = await db
+    .select()
+    .from(productRecipeItems)
+    .where(inArray(productRecipeItems.productId, productIds))
+    .orderBy(asc(productRecipeItems.sortOrder), asc(productRecipeItems.ingredientName));
+
+  for (const row of rows) {
+    const list = map.get(row.productId) ?? [];
+    list.push({
+      id: row.id,
+      productId: row.productId,
+      optionValueId: row.optionValueId,
+      ingredientCode: row.ingredientCode,
+      ingredientName: row.ingredientName,
+      unit: row.unit as RecipeUnit,
+      quantityPerUnit: row.quantityPerUnit,
+      sortOrder: row.sortOrder
+    });
+    map.set(row.productId, list);
+  }
+
+  return map;
+}
+
+export async function loadScheduledPriceChangesForProducts(
+  db: DbOrTx,
+  merchantId: string,
+  productIds: string[]
+): Promise<Map<string, ScheduledPriceCandidate[]>> {
+  const map = new Map<string, ScheduledPriceCandidate[]>();
+  if (productIds.length === 0) {
+    return map;
+  }
+
+  const rows = await db
+    .select()
+    .from(scheduledPriceChanges)
+    .where(
+      and(
+        eq(scheduledPriceChanges.merchantId, merchantId),
+        inArray(scheduledPriceChanges.productId, productIds),
+        eq(scheduledPriceChanges.isActive, true)
+      )
+    );
+
+  for (const row of rows) {
+    const list = map.get(row.productId) ?? [];
+    list.push({
+      productId: row.productId,
+      branchId: row.branchId,
+      priceCents: row.priceCents,
+      label: row.label,
+      startsAt: row.startsAt,
+      endsAt: row.endsAt,
+      isActive: row.isActive
+    });
+    map.set(row.productId, list);
+  }
+  return map;
+}
+
+export async function loadMerchantPricingContext(
+  db: DbOrTx,
+  merchantId: string
+): Promise<{
+  policy: {
+    merchantId: string;
+    defaultTaxCategoryCode: string | null;
+    serviceChargeBps: number;
+    serviceChargeLabel: string;
+    allowTips: boolean;
+    maxDiscountBpsWithoutApproval: number;
+    updatedAt: string;
+  };
+  taxCategories: TaxCategoryRuleInput[];
+  taxCategoryRows: Array<typeof taxCategories.$inferSelect>;
+  exchangeRate: { rate: number; roundingStep: number };
+}> {
+  const [[policyRow], taxRows, exchangeRate] = await Promise.all([
+    db
+      .select()
+      .from(merchantPricingPolicies)
+      .where(eq(merchantPricingPolicies.merchantId, merchantId))
+      .limit(1),
+    db
+      .select()
+      .from(taxCategories)
+      .where(eq(taxCategories.merchantId, merchantId))
+      .orderBy(asc(taxCategories.code)),
+    loadLatestMerchantExchangeRate(db, merchantId)
+  ]);
+
+  const policy = policyRow
+    ? {
+        merchantId: policyRow.merchantId,
+        defaultTaxCategoryCode: policyRow.defaultTaxCategoryCode,
+        serviceChargeBps: policyRow.serviceChargeBps,
+        serviceChargeLabel: policyRow.serviceChargeLabel,
+        allowTips: policyRow.allowTips,
+        maxDiscountBpsWithoutApproval: policyRow.maxDiscountBpsWithoutApproval,
+        updatedAt: policyRow.updatedAt.toISOString()
+      }
+    : {
+        merchantId,
+        defaultTaxCategoryCode: null,
+        serviceChargeBps: 0,
+        serviceChargeLabel: 'Service Charge',
+        allowTips: true,
+        maxDiscountBpsWithoutApproval: 1000,
+        updatedAt: new Date(0).toISOString()
+      };
+
+  return {
+    policy,
+    taxCategories: taxRows.map((t) => ({
+      code: t.code,
+      name: t.name,
+      rateBps: t.rateBps,
+      treatment: t.treatment as TaxCategoryRuleInput['treatment'],
+      isSyntheticStaging: t.isSyntheticStaging,
+      isActive: t.isActive
+    })),
+    taxCategoryRows: taxRows,
+    exchangeRate
+  };
+}
+
+export async function loadApprovedPricingAdjustment(
+  db: DbOrTx,
+  merchantId: string,
+  code: string
+): Promise<typeof pricingAdjustmentApprovals.$inferSelect | null> {
+  const normalized = code.trim().toUpperCase();
+  if (!normalized) return null;
+  const [row] = await db
+    .select()
+    .from(pricingAdjustmentApprovals)
+    .where(
+      and(
+        eq(pricingAdjustmentApprovals.merchantId, merchantId),
+        eq(pricingAdjustmentApprovals.code, normalized)
+      )
+    )
+    .limit(1);
+  if (!row || row.consumedOrderId || row.expiresAt.getTime() < Date.now()) {
+    return null;
+  }
+  return row;
+}
+
 export async function loadProductSummaries(
   db: AppDb,
   options: {
@@ -211,11 +394,15 @@ export async function loadProductSummaries(
     includeArchived?: boolean;
     locale?: SupportedLocale;
     branchId?: string;
+    hideBranchUnavailable?: boolean;
+    enforceAvailabilityWindow?: boolean;
+    now?: Date;
     search?: string;
   } = {}
 ): Promise<ProductSummaryDto[]> {
   const merchantId = options.merchantId ?? KAMPOT_MERCHANT_ID;
   const locale = options.locale ?? 'en';
+  const now = options.now ?? new Date();
 
   const whereCond = options.includeArchived
     ? eq(products.merchantId, merchantId)
@@ -233,27 +420,72 @@ export async function loadProductSummaries(
     .where(whereCond)
     .orderBy(asc(categories.sortOrder), asc(products.sortOrder), asc(products.name));
 
+  const productIds = rows.map((r) => r.product.id);
+  const [branch, overrideRows, scheduledMap, recipeMap, availCtx] = await Promise.all([
+    options.branchId ? loadPickupLocationById(db, options.branchId, merchantId, locale) : null,
+    options.branchId && rows.length > 0
+      ? db
+          .select()
+          .from(branchProductOverrides)
+          .where(
+            and(
+              eq(branchProductOverrides.merchantId, merchantId),
+              eq(branchProductOverrides.branchId, options.branchId)
+            )
+          )
+      : Promise.resolve([]),
+    loadScheduledPriceChangesForProducts(db, merchantId, productIds),
+    loadRecipeItemsForProducts(db, productIds),
+    loadBranchAvailabilityContext(db, merchantId, productIds, options.branchId)
+  ]);
+
   const overrideMap = new Map<string, { isAvailable: boolean | null; priceOverrideCents: number | null }>();
-  if (options.branchId && rows.length > 0) {
-    const overrides = await db
-      .select()
-      .from(branchProductOverrides)
-      .where(
-        and(
-          eq(branchProductOverrides.merchantId, merchantId),
-          eq(branchProductOverrides.branchId, options.branchId)
-        )
-      );
-    for (const ov of overrides) {
-      overrideMap.set(ov.productId, {
-        isAvailable: ov.isAvailable,
-        priceOverrideCents: ov.priceOverrideCents
-      });
-    }
+  for (const ov of overrideRows) {
+    overrideMap.set(ov.productId, {
+      isAvailable: ov.isAvailable,
+      priceOverrideCents: ov.priceOverrideCents
+    });
   }
 
-  const mapped = rows.map((r) => {
+  const filteredRows =
+    options.branchId && options.hideBranchUnavailable !== false
+      ? rows.filter((r) => overrideMap.get(r.product.id)?.isAvailable !== false)
+      : rows;
+
+  const mapped: ProductSummaryDto[] = filteredRows.map((r) => {
     const ov = overrideMap.get(r.product.id);
+    const priced = resolveEffectiveProductBasePrice({
+      productId: r.product.id,
+      productBasePriceCents: r.product.basePriceCents,
+      branchId: options.branchId ?? null,
+      branchOverridePriceCents: ov?.priceOverrideCents ?? null,
+      scheduledPrices: scheduledMap.get(r.product.id) ?? [],
+      now
+    });
+
+    const enforceWindow = options.enforceAvailabilityWindow !== false;
+    const avail = evaluateUnifiedProductAvailability({
+      product: {
+        id: r.product.id,
+        name: r.product.name,
+        isAvailable: r.product.isAvailable,
+        isArchived: r.product.isArchived,
+        availableFromTime: r.product.availableFromTime,
+        availableUntilTime: r.product.availableUntilTime,
+        startsAt: r.product.startsAt,
+        endsAt: r.product.endsAt,
+        requiredEquipmentCodes: r.product.requiredEquipmentCodesJson ?? []
+      },
+      branch: branch ? { id: branch.id, name: branch.name, isOpen: branch.isOpen } : null,
+      branchOverrideAvailable: ov?.isAvailable ?? null,
+      restrictions: availCtx.restrictionsByProductId.get(r.product.id) ?? [],
+      equipmentStatuses: availCtx.equipmentStatuses,
+      ingredientStocks: availCtx.ingredientStocks,
+      recipeItems: recipeMap.get(r.product.id) ?? [],
+      enforceWindow,
+      now
+    });
+
     return {
       id: r.product.id,
       merchantId: r.product.merchantId,
@@ -274,12 +506,28 @@ export async function loadProductSummaries(
         'description'
       ),
       imagePath: r.product.imagePath,
-      basePriceCents: ov?.priceOverrideCents ?? r.product.basePriceCents,
+      basePriceCents: priced.effectiveBasePriceCents,
+      scheduledPriceCents: priced.scheduledPriceCents,
+      activePriceLabel: priced.activePriceLabel,
       currency: r.product.currency.trim(),
       temperatureMode: r.product.temperatureMode as TemperatureMode,
-      isAvailable: ov?.isAvailable ?? r.product.isAvailable,
+      isAvailable: avail.isAvailable,
       isArchived: r.product.isArchived,
       sortOrder: r.product.sortOrder,
+      allergens: r.product.allergensJson ?? [],
+      dietaryTags: r.product.dietaryTagsJson ?? [],
+      allergenClaimStatus:
+        (r.product.allergenClaimStatus as AllergenClaimStatus) ?? 'unreviewed',
+      requiredEquipmentCodes: r.product.requiredEquipmentCodesJson ?? [],
+      taxCategoryCode: r.product.taxCategoryCode ?? null,
+      availabilityReasonCode: avail.reasonCode,
+      unavailableReason: avail.unavailableReason,
+      availableFromTime: r.product.availableFromTime ?? null,
+      availableUntilTime: r.product.availableUntilTime ?? null,
+      startsAt: r.product.startsAt ? r.product.startsAt.toISOString() : null,
+      endsAt: r.product.endsAt ? r.product.endsAt.toISOString() : null,
+      outsideAvailabilityWindow: avail.outsideWindow,
+      availabilityWindowLabel: avail.windowLabel,
       translationsJson: r.product.translationsJson ?? null
     };
   });
@@ -290,7 +538,7 @@ export async function loadProductSummaries(
   }
 
   return mapped.filter((item, idx) => {
-    const raw = rows[idx]!;
+    const raw = filteredRows[idx]!;
     const km =
       item.translationsJson &&
       typeof item.translationsJson.km === 'object' &&
@@ -361,6 +609,10 @@ export async function loadOptionGroupsForProducts(
         onlyWhenIced: v.onlyWhenIced,
         isAvailable: v.isAvailable,
         sortOrder: v.sortOrder,
+        maxQuantity: v.maxQuantity,
+        allergens: v.allergensJson ?? [],
+        dietaryTags: v.dietaryTagsJson ?? [],
+        allergenClaimStatus: (v.allergenClaimStatus as AllergenClaimStatus) ?? 'unreviewed',
         translationsJson: v.translationsJson ?? null
       });
       valuesByGroupId.set(v.optionGroupId, list);
@@ -396,14 +648,26 @@ export async function loadProductDetailBySlugOrId(
     includeArchived?: boolean;
     locale?: SupportedLocale;
     branchId?: string;
+    enforceAvailabilityWindow?: boolean;
+    now?: Date;
   }
 ): Promise<{
   detail: ProductDetailDto;
   priceable: PriceableProduct;
   groups: PriceableOptionGroup[];
+  hiddenAtBranch: boolean;
+  recipeItems: ProductRecipeItemDto[];
+  availability: UnifiedAvailabilityResult;
+  branch: PickupLocationDto | null;
+  branchOverrideAvailable: boolean | null;
+  restrictions: UnifiedRestrictionInput[];
+  equipmentStatuses: UnifiedEquipmentInput[];
+  ingredientStocks: UnifiedIngredientStockInput[];
+  taxCategoryCode: string | null;
 } | null> {
   const merchantId = lookup.merchantId ?? KAMPOT_MERCHANT_ID;
   const locale = lookup.locale ?? 'en';
+  const now = lookup.now ?? new Date();
 
   const identityCond = lookup.id
     ? eq(products.id, lookup.id)
@@ -426,29 +690,64 @@ export async function loadProductDetailBySlugOrId(
     return null;
   }
 
-  let effectivePrice = row.product.basePriceCents;
-  let effectiveAvailable = row.product.isAvailable;
+  const [branch, overrideRows, scheduledMap, groupMap, recipeMap, availCtx] = await Promise.all([
+    lookup.branchId ? loadPickupLocationById(db, lookup.branchId, merchantId, locale) : null,
+    lookup.branchId
+      ? db
+          .select()
+          .from(branchProductOverrides)
+          .where(
+            and(
+              eq(branchProductOverrides.merchantId, merchantId),
+              eq(branchProductOverrides.branchId, lookup.branchId),
+              eq(branchProductOverrides.productId, row.product.id)
+            )
+          )
+          .limit(1)
+      : Promise.resolve([]),
+    loadScheduledPriceChangesForProducts(db, merchantId, [row.product.id]),
+    loadOptionGroupsForProducts(db, [row.product.id], locale),
+    loadRecipeItemsForProducts(db, [row.product.id]),
+    loadBranchAvailabilityContext(db, merchantId, [row.product.id], lookup.branchId)
+  ]);
 
-  if (lookup.branchId) {
-    const [ov] = await db
-      .select()
-      .from(branchProductOverrides)
-      .where(
-        and(
-          eq(branchProductOverrides.merchantId, merchantId),
-          eq(branchProductOverrides.branchId, lookup.branchId),
-          eq(branchProductOverrides.productId, row.product.id)
-        )
-      )
-      .limit(1);
-    if (ov) {
-      if (ov.priceOverrideCents !== null) effectivePrice = ov.priceOverrideCents;
-      if (ov.isAvailable !== null) effectiveAvailable = ov.isAvailable;
-    }
-  }
+  const ov = overrideRows[0];
+  const hiddenAtBranch = Boolean(ov && ov.isAvailable === false);
+  const priced = resolveEffectiveProductBasePrice({
+    productId: row.product.id,
+    productBasePriceCents: row.product.basePriceCents,
+    branchId: lookup.branchId ?? null,
+    branchOverridePriceCents: ov?.priceOverrideCents ?? null,
+    scheduledPrices: scheduledMap.get(row.product.id) ?? [],
+    now
+  });
 
-  const groupMap = await loadOptionGroupsForProducts(db, [row.product.id], locale);
   const groups = groupMap.get(row.product.id) ?? [];
+  const recipeItems = recipeMap.get(row.product.id) ?? [];
+  const restrictions = availCtx.restrictionsByProductId.get(row.product.id) ?? [];
+
+  const enforceWindow = lookup.enforceAvailabilityWindow !== false;
+  const availability = evaluateUnifiedProductAvailability({
+    product: {
+      id: row.product.id,
+      name: row.product.name,
+      isAvailable: row.product.isAvailable,
+      isArchived: row.product.isArchived,
+      availableFromTime: row.product.availableFromTime,
+      availableUntilTime: row.product.availableUntilTime,
+      startsAt: row.product.startsAt,
+      endsAt: row.product.endsAt,
+      requiredEquipmentCodes: row.product.requiredEquipmentCodesJson ?? []
+    },
+    branch: branch ? { id: branch.id, name: branch.name, isOpen: branch.isOpen } : null,
+    branchOverrideAvailable: ov?.isAvailable ?? null,
+    restrictions,
+    equipmentStatuses: availCtx.equipmentStatuses,
+    ingredientStocks: availCtx.ingredientStocks,
+    recipeItems,
+    enforceWindow,
+    now
+  });
 
   const detail: ProductDetailDto = {
     id: row.product.id,
@@ -470,24 +769,57 @@ export async function loadProductDetailBySlugOrId(
       'description'
     ),
     imagePath: row.product.imagePath,
-    basePriceCents: effectivePrice,
+    basePriceCents: priced.effectiveBasePriceCents,
+    scheduledPriceCents: priced.scheduledPriceCents,
+    activePriceLabel: priced.activePriceLabel,
     currency: row.product.currency.trim(),
     temperatureMode: row.product.temperatureMode as TemperatureMode,
-    isAvailable: effectiveAvailable,
+    isAvailable: availability.isAvailable,
+    ...(hiddenAtBranch ? { hiddenAtBranch: true } : {}),
     isArchived: row.product.isArchived,
     sortOrder: row.product.sortOrder,
+    allergens: row.product.allergensJson ?? [],
+    dietaryTags: row.product.dietaryTagsJson ?? [],
+    allergenClaimStatus:
+      (row.product.allergenClaimStatus as AllergenClaimStatus) ?? 'unreviewed',
+    requiredEquipmentCodes: row.product.requiredEquipmentCodesJson ?? [],
+    taxCategoryCode: row.product.taxCategoryCode ?? null,
+    availabilityReasonCode: availability.reasonCode,
+    unavailableReason: availability.unavailableReason,
+    availableFromTime: row.product.availableFromTime ?? null,
+    availableUntilTime: row.product.availableUntilTime ?? null,
+    startsAt: row.product.startsAt ? row.product.startsAt.toISOString() : null,
+    endsAt: row.product.endsAt ? row.product.endsAt.toISOString() : null,
+    outsideAvailabilityWindow: availability.outsideWindow,
+    availabilityWindowLabel: availability.windowLabel,
     translationsJson: row.product.translationsJson ?? null,
-    optionGroups: groups
+    optionGroups: groups,
+    recipeItems
   };
 
   const priceable: PriceableProduct = {
     id: row.product.id,
     name: row.product.name,
-    basePriceCents: effectivePrice,
+    basePriceCents: priced.effectiveBasePriceCents,
     temperatureMode: row.product.temperatureMode as TemperatureMode,
-    isAvailable: effectiveAvailable,
-    isArchived: row.product.isArchived
+    isAvailable: availability.isAvailable,
+    isArchived: row.product.isArchived,
+    outsideAvailabilityWindow: enforceWindow ? availability.outsideWindow : false,
+    availabilityWindowReason: availability.unavailableReason
   };
 
-  return { detail, priceable, groups };
+  return {
+    detail,
+    priceable,
+    groups,
+    hiddenAtBranch,
+    recipeItems,
+    availability,
+    branch,
+    branchOverrideAvailable: ov?.isAvailable ?? null,
+    restrictions,
+    equipmentStatuses: availCtx.equipmentStatuses,
+    ingredientStocks: availCtx.ingredientStocks,
+    taxCategoryCode: row.product.taxCategoryCode ?? null
+  };
 }

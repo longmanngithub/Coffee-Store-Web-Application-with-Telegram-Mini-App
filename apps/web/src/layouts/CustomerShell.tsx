@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Home, MapPin, ReceiptText, ShoppingBag, User } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation, useParams } from 'react-router';
+import { Link, NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router';
 import { BrandMark } from '../design-system/BrandMark.js';
 import { Button } from '../design-system/Button.js';
 import { ErrorBanner } from '../design-system/Feedback.js';
 import { StoreOpenBadge } from '../design-system/StatusBadge.js';
 import { useCustomerAuth } from '../features/auth/CustomerAuthContext.js';
+import { useOptionalPickupLocation } from '../features/map/PickupLocationContext.js';
 import { api, setExplicitMerchantSlug } from '../lib/apiClient.js';
 import { useI18n } from '../lib/i18n.js';
 import { buildMerchantPath } from '../lib/tenantPath.js';
@@ -29,6 +30,7 @@ export function CustomerShell() {
   const { customer, authError, refreshCustomer } = useCustomerAuth();
   const { locale, toggleLocale, t } = useI18n();
   const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
+  const isForeignMerchant = Boolean(merchantSlug && merchantSlug.toLowerCase() !== 'kampot-coffee');
   const queryClient = useQueryClient();
   const location = useLocation();
   const normalizedPath = location.pathname.replace(/^\/m\/[a-z0-9-]+/i, '') || '/';
@@ -38,16 +40,17 @@ export function CustomerShell() {
   const activeMobileTab = getActiveMobileTab(location.pathname);
 
   useEffect(() => {
+    if (isForeignMerchant) return;
     setExplicitMerchantSlug(merchantSlug);
     void queryClient.invalidateQueries({ queryKey: ['store'] });
     void queryClient.invalidateQueries({ queryKey: ['menu'] });
     void queryClient.invalidateQueries({ queryKey: ['cart'] });
     void queryClient.invalidateQueries({ queryKey: ['orders'] });
-  }, [merchantSlug, queryClient]);
+  }, [merchantSlug, isForeignMerchant, queryClient]);
 
   const toTenant = (p: string) => buildMerchantPath(p, merchantSlug);
 
-  useCustomerOrderStream(Boolean(customer));
+  useCustomerOrderStream(Boolean(customer) && !isForeignMerchant);
 
   const dockRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Record<MobileTabKey, HTMLAnchorElement | null>>({
@@ -96,18 +99,24 @@ export function CustomerShell() {
   }, [measureActivePill]);
 
   const activeKey = merchantSlug ?? 'kampot-coffee';
+  const branchId = useOptionalPickupLocation()?.selectedLocation?.id;
   const storeQuery = useQuery({
     queryKey: ['store', activeKey, locale],
     queryFn: () => api.store.get(),
     select: (data) => data.store,
+    enabled: !isForeignMerchant,
     staleTime: 30_000
   });
 
   const cartQuery = useQuery({
-    queryKey: ['cart', activeKey],
-    queryFn: async () => (await api.cart.get()).cart,
-    enabled: Boolean(customer)
+    queryKey: ['cart', activeKey, branchId ?? null],
+    queryFn: async () => (await api.cart.get(branchId ? { branchId } : undefined)).cart,
+    enabled: Boolean(customer) && !isForeignMerchant
   });
+
+  if (isForeignMerchant) {
+    return <Navigate to="/" replace />;
+  }
 
   const store = storeQuery.data;
   const cartCount = cartQuery.data?.totalItemsCount ?? 0;
@@ -279,15 +288,6 @@ export function CustomerShell() {
               >
                 {t('nav.staff')}
               </Link>
-              {customer?.platformRole ? (
-                <Link
-                  to="/platform"
-                  className="font-semibold underline-offset-4 hover:underline"
-                  style={{ color: 'var(--accent-primary)' }}
-                >
-                  {t('nav.platform')}
-                </Link>
-              ) : null}
             </div>
           </div>
         </footer>

@@ -247,6 +247,10 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
   return <CustomerAuthContext.Provider value={value}>{children}</CustomerAuthContext.Provider>;
 }
 
+export function useOptionalCustomerAuth(): CustomerAuthContextValue | null {
+  return useContext(CustomerAuthContext);
+}
+
 export function useCustomerAuth(): CustomerAuthContextValue {
   const ctx = useContext(CustomerAuthContext);
   if (!ctx) {

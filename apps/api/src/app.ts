@@ -17,19 +17,22 @@ import { registerAuthRoutes } from './modules/auth/routes.js';
 import { registerDomain1AuthRoutes } from './modules/auth/domain1Auth.js';
 import { registerCartRoutes } from './modules/cart/routes.js';
 import { registerCatalogRoutes } from './modules/catalog/routes.js';
+import { registerFavoritesRoutes } from './modules/favorites/routes.js';
+import { registerMediaRoutes } from './modules/media/routes.js';
 import { registerOrderRoutes } from './modules/orders/routes.js';
 import { RealCutluyGateway, type CutluyGateway } from './modules/payments/cutluyGateway.js';
 import { RealStripeGateway, type StripeGateway } from './modules/payments/gateway.js';
 import { registerPaymentRoutes } from './modules/payments/routes.js';
-import { registerPlatformRoutes } from './modules/platform/routes.js';
 import { registerPrivacyRoutes } from './modules/privacy/routes.js';
 import { OrderRealtimeHub } from './modules/realtime/hub.js';
 import { registerRealtimeRoutes } from './modules/realtime/routes.js';
 import { registerStaffRoutes } from './modules/staff/routes.js';
 import { registerStoreRoutes } from './modules/store/routes.js';
+import { registerStorefrontCmsRoutes } from './modules/storefront/routes.js';
 import { DefaultTelegramBotClient, type TelegramBotClient } from './modules/telegram/bot.js';
 import { DefaultTelegramNotifier, type TelegramNotifier } from './modules/telegram/notifier.js';
 import { registerTelegramRoutes } from './modules/telegram/routes.js';
+import { configureSingleMerchantDeployment } from './modules/tenancy/resolver.js';
 
 export interface BuildAppOptions {
   env: AppEnv;
@@ -45,6 +48,11 @@ export interface BuildAppOptions {
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
   const { env, db } = options;
+
+  configureSingleMerchantDeployment({
+    activeMerchantSlug: env.ACTIVE_MERCHANT_SLUG,
+    frontendOrigins: env.FRONTEND_ORIGINS
+  });
 
   const fastify = Fastify({
     trustProxy: true,
@@ -230,11 +238,28 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     enableRateLimit: options.enableRateLimit !== false
   });
   registerDomain1AuthRoutes(fastify, db, env, betterAuth, emailSender);
-  registerPlatformRoutes(fastify, db, env, betterAuth, emailSender);
   registerPrivacyRoutes(fastify, db, env, betterAuth);
   registerStoreRoutes(fastify, db, env, betterAuth);
   registerCatalogRoutes(fastify, db, env, betterAuth);
   registerCartRoutes(fastify, db, env, betterAuth);
+  registerMediaRoutes(fastify, db, env, betterAuth);
+  registerStorefrontCmsRoutes(fastify, db, env, betterAuth);
+  registerFavoritesRoutes(fastify, db, env, betterAuth);
+
+  // Deactivate deferred SaaS platform administration/onboarding and cross-business marketplace discovery.
+  const sendDeferredEndpointDisabled = async (_request: unknown, reply: any) => {
+    return reply.code(404).send({
+      error: {
+        code: 'ENDPOINT_DISABLED',
+        message:
+          'This deployment is scoped exclusively to Kampot Coffee. Cross-business marketplace discovery and SaaS platform administration are deactivated.'
+      }
+    });
+  };
+  fastify.all('/api/platform', sendDeferredEndpointDisabled);
+  fastify.all('/api/platform/*', sendDeferredEndpointDisabled);
+  fastify.all('/api/discovery', sendDeferredEndpointDisabled);
+  fastify.all('/api/discovery/*', sendDeferredEndpointDisabled);
   registerOrderRoutes(
     fastify,
     db,

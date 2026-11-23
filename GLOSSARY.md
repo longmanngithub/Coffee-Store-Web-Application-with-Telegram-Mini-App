@@ -63,3 +63,51 @@ _Avoid_: Staff Verification, Settled Revenue
 **Staff-Verified Payment**:
 A real cash, external bank/QR, or CutLuy KHQR payment explicitly verified and recorded by an authorized staff member in the verification ledger.
 _Avoid_: Sandbox Payment, Auto-Paid
+
+## Catalog & Branch Menus
+
+**Branch Menu Override**:
+A merchant's branch-specific rule that offers, hides, or reprices an existing catalog product at a designated branch without duplicating the underlying product.
+_Avoid_: Duplicate Product, Cloned Menu Item
+
+**Availability Window (Daypart & Seasonal)**:
+Optional daily operating hours (`HH:MM` Cambodia time, ICT/UTC+7) and/or seasonal date range governing when a catalog product is actively orderable across storefronts and carts.
+_Avoid_: Permanent Archive, Stock Out
+
+**Multi-Quantity Modifier**:
+A configurable multi-select modifier option (such as `Extra Espresso Shot`) allowing a customer to select `1×` up to a product-option cap (`maxQuantity`) per cup with linear price multiplication.
+_Avoid_: Duplicate Modifier Options, Free-Text Quantity
+
+**Allergen & Dietary Profile**:
+Structured bilingual metadata attached to base products and modifier choices (e.g., `dairy`, `soy`, `nuts`, `vegan`) dynamically combined to reflect each customized drink cup.
+_Avoid_: Unstructured Warning Prose Only
+
+**Recipe BOM (`product_recipe_items`)**:
+Structured ingredient bill of materials linking base products or optional modifiers to measurable ingredient quantities and units (`g`, `ml`, `shot`, `pump`) for downstream inventory tracking.
+_Avoid_: Unstructured Prep Note, Inventory Ledger
+
+## Pricing, Bundles, Availability & Commerce Suite
+
+**Allergen Claim Status**:
+Explicit provenance badge (`unreviewed` vs `merchant_verified`) separating unreviewed imported metadata from staff-confirmed dietary and allergen claims.
+_Avoid_: Guaranteed Medical Safety Claim
+
+**Scheduled Price Change**:
+Time-bounded price override targeting either an entire merchant or a single branch, automatically taking precedence over static base prices during checkout and cart revalidation.
+_Avoid_: Ad-Hoc Discount, Permanent Price Edit
+
+**Synthetic Staging Tax Category**:
+Configurable inclusive or exclusive tax rate (marked `isSyntheticStaging: true`, defaulting to `0 bps` until formally approved) used to exercise Cambodia/multi-rate pricing math cleanly without fabricating statutory tax policy.
+_Avoid_: Live Statutory Tax Filing
+
+**Product Bundle**:
+A fixed or configurable multi-slot combo deal offering eligible product substitutions, per-slot surcharges, branch availability validation for every component, and proportional item-level price allocation.
+_Avoid_: Unvalidated Free-Text Package
+
+**Unified Availability Engine**:
+Single server-side evaluator combining merchant/branch visibility, operating hours, daypart/seasonal windows, manual staff restrictions, branch equipment readiness, and pilot ingredient stock/reservations across storefront, cart, bundles, and checkout.
+_Avoid_: Duplicated Client-Only Sold-Out Checks
+
+**Storefront Collection & Custom Domain**:
+Merchant-owned CMS content blocks with draft/scheduled/published status, XML sitemaps, URL redirects, and verified custom hostname mapping enforcing HTTPS in controlled hosting environments.
+_Avoid_: Unverified Host Header Spoofing

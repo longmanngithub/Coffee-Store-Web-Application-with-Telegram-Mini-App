@@ -1,13 +1,16 @@
 import { z } from 'zod';
 import {
   ADMIN_CUSTOMER_PLATFORM_FILTERS,
+  ALLERGEN_TAGS,
   BRANCH_SCOPE_MODES,
+  DIETARY_TAGS,
   DOMAIN1_PERMISSIONS,
   MANUAL_PAYMENT_METHODS,
   MARKETING_CONSENT_STATUSES,
   MERCHANT_STATUSES,
   OPTION_SELECTION_TYPES,
   ORDER_STATUSES,
+  RECIPE_UNITS,
   SAAS_SUBSCRIPTION_STATUSES,
   STAFF_ROLES,
   SUPPORTED_CURRENCIES,
@@ -54,6 +57,8 @@ export const addCartItemSchema = z.object({
   productId: z.string().uuid(),
   quantity: z.number().int().min(1).max(20),
   optionValueIds: z.array(z.string().uuid()).max(30).default([]),
+  optionQuantities: z.record(z.string().uuid(), z.number().int().min(1).max(10)).optional(),
+  branchId: z.string().uuid().optional(),
   specialInstructions: z
     .string()
     .trim()
@@ -67,6 +72,8 @@ export const updateCartItemSchema = z
   .object({
     quantity: z.number().int().min(1).max(20).optional(),
     optionValueIds: z.array(z.string().uuid()).max(30).optional(),
+    optionQuantities: z.record(z.string().uuid(), z.number().int().min(1).max(10)).optional(),
+    branchId: z.string().uuid().optional(),
     specialInstructions: z
       .string()
       .trim()
@@ -82,7 +89,9 @@ export const updateCartItemSchema = z
     (data) =>
       data.quantity !== undefined ||
       data.optionValueIds !== undefined ||
-      data.specialInstructions !== undefined,
+      data.optionQuantities !== undefined ||
+      data.specialInstructions !== undefined ||
+      data.branchId !== undefined,
     { message: 'At least one field must be updated.' }
   );
 
@@ -90,7 +99,10 @@ export const createOrderSchema = z.object({
   pickupName: z.string().trim().min(1).max(80),
   contactPhone: phoneSchema,
   pickupLocationId: z.string().uuid().optional(),
-  checkoutCurrency: z.enum(SUPPORTED_CURRENCIES).optional()
+  checkoutCurrency: z.enum(SUPPORTED_CURRENCIES).optional(),
+  tipCents: z.number().int().min(0).max(50000).optional(),
+  adjustmentCode: z.string().trim().min(1).max(40).optional(),
+  expectedTotalCents: z.number().int().min(0).max(100_000_000).optional()
 });
 
 export const updateCustomerProfileSchema = z
@@ -192,6 +204,25 @@ export const productImagePathSchema = z
     'Provide a valid image file or HTTPS URL.'
   );
 
+export const daypartTimeSchema = z
+  .string()
+  .trim()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use 24-hour HH:MM format.');
+
+export const productRecipeItemInputSchema = z.object({
+  ingredientCode: z
+    .string()
+    .trim()
+    .min(1)
+    .max(60)
+    .regex(/^[a-z0-9_]+$/, 'Ingredient code must use lowercase letters, numbers, and underscores.'),
+  ingredientName: z.string().trim().min(1).max(100),
+  unit: z.enum(RECIPE_UNITS),
+  quantityPerUnit: z.number().positive().max(100000),
+  optionValueId: z.string().uuid().nullable().optional(),
+  sortOrder: z.number().int().min(0).max(1000).optional().default(0)
+});
+
 export const createProductSchema = z.object({
   categoryId: z.string().uuid(),
   slug: z
@@ -208,6 +239,16 @@ export const createProductSchema = z.object({
   isAvailable: z.boolean().optional().default(true),
   sortOrder: z.number().int().min(0).max(1000).optional().default(0),
   optionGroupBindings: z.array(productOptionBindingSchema).max(20).optional(),
+  allergens: z.array(z.enum(ALLERGEN_TAGS)).max(20).optional(),
+  dietaryTags: z.array(z.enum(DIETARY_TAGS)).max(20).optional(),
+  allergenClaimStatus: z.enum(['unreviewed', 'merchant_verified']).optional(),
+  requiredEquipmentCodes: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+  taxCategoryCode: z.string().trim().max(40).nullable().optional(),
+  availableFromTime: daypartTimeSchema.nullable().optional(),
+  availableUntilTime: daypartTimeSchema.nullable().optional(),
+  startsAt: z.string().datetime().nullable().optional(),
+  endsAt: z.string().datetime().nullable().optional(),
+  recipeItems: z.array(productRecipeItemInputSchema).max(40).optional(),
   translationsJson: translationsJsonSchema
 });
 
@@ -229,6 +270,16 @@ export const updateProductSchema = z.object({
   isArchived: z.boolean().optional(),
   sortOrder: z.number().int().min(0).max(1000).optional(),
   optionGroupBindings: z.array(productOptionBindingSchema).max(20).optional(),
+  allergens: z.array(z.enum(ALLERGEN_TAGS)).max(20).optional(),
+  dietaryTags: z.array(z.enum(DIETARY_TAGS)).max(20).optional(),
+  allergenClaimStatus: z.enum(['unreviewed', 'merchant_verified']).optional(),
+  requiredEquipmentCodes: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+  taxCategoryCode: z.string().trim().max(40).nullable().optional(),
+  availableFromTime: daypartTimeSchema.nullable().optional(),
+  availableUntilTime: daypartTimeSchema.nullable().optional(),
+  startsAt: z.string().datetime().nullable().optional(),
+  endsAt: z.string().datetime().nullable().optional(),
+  recipeItems: z.array(productRecipeItemInputSchema).max(40).optional(),
   translationsJson: translationsJsonSchema
 });
 
@@ -301,7 +352,11 @@ export const createOptionValueSchema = z.object({
   priceDeltaCents: z.number().int().min(0).max(50000).default(0),
   onlyWhenIced: z.boolean().default(false),
   isAvailable: z.boolean().default(true),
-  sortOrder: z.number().int().min(0).max(1000).optional()
+  sortOrder: z.number().int().min(0).max(1000).optional(),
+  maxQuantity: z.number().int().min(1).max(10).optional(),
+  allergens: z.array(z.enum(ALLERGEN_TAGS)).max(20).optional(),
+  dietaryTags: z.array(z.enum(DIETARY_TAGS)).max(20).optional(),
+  allergenClaimStatus: z.enum(['unreviewed', 'merchant_verified']).optional()
 });
 
 export const updateOptionValueSchema = z
@@ -310,7 +365,11 @@ export const updateOptionValueSchema = z
     priceDeltaCents: z.number().int().min(0).max(50000).optional(),
     onlyWhenIced: z.boolean().optional(),
     isAvailable: z.boolean().optional(),
-    sortOrder: z.number().int().min(0).max(1000).optional()
+    sortOrder: z.number().int().min(0).max(1000).optional(),
+    maxQuantity: z.number().int().min(1).max(10).optional(),
+    allergens: z.array(z.enum(ALLERGEN_TAGS)).max(20).optional(),
+    dietaryTags: z.array(z.enum(DIETARY_TAGS)).max(20).optional(),
+    allergenClaimStatus: z.enum(['unreviewed', 'merchant_verified']).optional()
   })
   .refine((data) => Object.keys(data).length > 0, {
     message: 'At least one option value field must be provided.'
@@ -599,4 +658,252 @@ export const upsertExchangeRateSchema = z.object({
 export const branchProductOverrideSchema = z.object({
   isAvailable: z.boolean().nullable().optional(),
   priceOverrideCents: z.number().int().min(0).max(100000).nullable().optional()
+});
+
+// ---------------------------------------------------------------------------
+// Domain 2 — Modules 3–9 Schemas
+// ---------------------------------------------------------------------------
+
+export const createScheduledPriceSchema = z.object({
+  productId: z.string().uuid(),
+  branchId: z.string().uuid().nullable().optional(),
+  priceCents: z.number().int().min(0).max(100000),
+  label: z.string().trim().min(1).max(100),
+  startsAt: z.string().datetime(),
+  endsAt: z.string().datetime(),
+  isActive: z.boolean().optional().default(true)
+});
+
+export const upsertTaxCategorySchema = z.object({
+  code: z.string().trim().min(1).max(40).regex(/^[a-z0-9_]+$/),
+  name: z.string().trim().min(1).max(100),
+  rateBps: z.number().int().min(0).max(5000),
+  treatment: z.enum(['inclusive', 'exclusive']),
+  isSyntheticStaging: z.boolean().optional().default(true),
+  isActive: z.boolean().optional().default(true)
+});
+
+export const updatePricingPolicySchema = z.object({
+  defaultTaxCategoryCode: z.string().trim().max(40).nullable().optional(),
+  serviceChargeBps: z.number().int().min(0).max(3000).optional(),
+  serviceChargeLabel: z.string().trim().min(1).max(80).optional(),
+  allowTips: z.boolean().optional(),
+  maxDiscountBpsWithoutApproval: z.number().int().min(0).max(10000).optional(),
+  taxCategories: z.array(upsertTaxCategorySchema).max(20).optional()
+});
+
+export const approvePricingAdjustmentSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(3)
+    .max(40)
+    .regex(/^[A-Z0-9_-]+$/i)
+    .transform((v) => v.toUpperCase()),
+  discountCents: z.number().int().min(1).max(100000),
+  reason: z.string().trim().min(3).max(240),
+  expiresInHours: z.number().int().min(1).max(720).optional().default(24)
+});
+
+export const upsertBundleSchema = z.object({
+  slug: slugParamSchema,
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(500).optional().default(''),
+  imagePath: productImagePathSchema.nullable().optional(),
+  bundleType: z.enum(['fixed', 'configurable']).optional().default('configurable'),
+  bundlePriceCents: z.number().int().min(0).max(500000),
+  isActive: z.boolean().optional().default(true),
+  availableFromTime: daypartTimeSchema.nullable().optional(),
+  availableUntilTime: daypartTimeSchema.nullable().optional(),
+  startsAt: z.string().datetime().nullable().optional(),
+  endsAt: z.string().datetime().nullable().optional(),
+  sortOrder: z.number().int().min(0).max(1000).optional().default(0),
+  translationsJson: translationsJsonSchema,
+  slots: z
+    .array(
+      z.object({
+        slotCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+        slotName: z.string().trim().min(1).max(100),
+        minSelect: z.number().int().min(1).max(5).optional().default(1),
+        maxSelect: z.number().int().min(1).max(5).optional().default(1),
+        sortOrder: z.number().int().min(0).max(100).optional().default(0),
+        items: z
+          .array(
+            z.object({
+              productId: z.string().uuid(),
+              isDefault: z.boolean().optional().default(false),
+              surchargeCents: z.number().int().min(0).max(100000).optional().default(0),
+              allowModifiers: z.boolean().optional().default(true),
+              sortOrder: z.number().int().min(0).max(100).optional().default(0)
+            })
+          )
+          .min(1)
+          .max(30)
+      })
+    )
+    .min(1)
+    .max(10)
+});
+
+export const addBundleToCartSchema = z.object({
+  bundleId: z.string().uuid(),
+  branchId: z.string().uuid().optional(),
+  quantity: z.number().int().min(1).max(10).optional().default(1),
+  selections: z
+    .array(
+      z.object({
+        slotId: z.string().uuid(),
+        productId: z.string().uuid(),
+        optionValueIds: z.array(z.string().uuid()).max(30).optional().default([]),
+        optionQuantities: z.record(z.string().uuid(), z.number().int().min(1).max(10)).optional(),
+        specialInstructions: z.string().trim().max(200).nullable().optional()
+      })
+    )
+    .min(1)
+    .max(20)
+});
+
+export const upsertAvailabilityRestrictionSchema = z.object({
+  productId: z.string().uuid(),
+  branchId: z.string().uuid().nullable().optional(),
+  isActive: z.boolean(),
+  reasonCode: z.string().trim().min(1).max(60).optional().default('manual_sold_out'),
+  note: z.string().trim().max(240).nullable().optional(),
+  untilAt: z.string().datetime().nullable().optional()
+});
+
+export const upsertBranchEquipmentSchema = z.object({
+  branchId: z.string().uuid(),
+  equipmentCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  equipmentName: z.string().trim().min(1).max(100),
+  isOperational: z.boolean(),
+  note: z.string().trim().max(240).nullable().optional()
+});
+
+export const upsertBranchIngredientStockSchema = z.object({
+  branchId: z.string().uuid(),
+  ingredientCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  ingredientName: z.string().trim().min(1).max(100),
+  unit: z.enum(RECIPE_UNITS).optional().default('g'),
+  onHandQuantity: z.number().min(0).max(1_000_000),
+  reservedQuantity: z.number().min(0).max(1_000_000).optional().default(0),
+  isTrackingEnabled: z.boolean().optional().default(true)
+});
+
+export const createMediaAssetSchema = z.object({
+  folder: z.enum(['drinks', 'foods', 'banners', 'logos', 'gallery']).default('drinks'),
+  title: z.string().trim().min(1).max(120),
+  altText: z.string().trim().min(1).max(240),
+  altTextKm: z.string().trim().max(240).nullable().optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20).optional().default([]),
+  imagePath: productImagePathSchema
+});
+
+export const updateMediaAssetSchema = z.object({
+  folder: z.enum(['drinks', 'foods', 'banners', 'logos', 'gallery']).optional(),
+  title: z.string().trim().min(1).max(120).optional(),
+  altText: z.string().trim().min(1).max(240).optional(),
+  altTextKm: z.string().trim().max(240).nullable().optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+  isArchived: z.boolean().optional()
+});
+
+export const replaceMediaAssetSchema = z.object({
+  imagePath: productImagePathSchema,
+  altText: z.string().trim().min(1).max(240).optional(),
+  altTextKm: z.string().trim().max(240).nullable().optional()
+});
+
+const storefrontSeoMetaSchema = z
+  .object({
+    metaTitle: z.string().trim().max(120).nullable().optional(),
+    metaDescription: z.string().trim().max(320).nullable().optional(),
+    ogImageUrl: productImagePathSchema.nullable().optional(),
+    canonicalPath: z.string().trim().max(200).nullable().optional(),
+    noIndex: z.boolean().optional()
+  })
+  .nullable()
+  .optional();
+
+export const upsertStorefrontCollectionSchema = z.object({
+  slug: slugParamSchema,
+  title: z.string().trim().min(1).max(120),
+  subtitle: z.string().trim().max(240).nullable().optional(),
+  description: z.string().trim().max(1000).nullable().optional(),
+  heroMediaAssetId: z.string().uuid().nullable().optional(),
+  heroImagePath: productImagePathSchema.nullable().optional(),
+  productIds: z.array(z.string().uuid()).max(100).optional().default([]),
+  status: z.enum(['draft', 'scheduled', 'published']).optional().default('published'),
+  startsAt: z.string().datetime().nullable().optional(),
+  endsAt: z.string().datetime().nullable().optional(),
+  seoMeta: storefrontSeoMetaSchema,
+  sortOrder: z.number().int().min(0).max(1000).optional().default(0),
+  translationsJson: translationsJsonSchema
+});
+
+export const upsertStorefrontPageSchema = z.object({
+  slug: slugParamSchema,
+  title: z.string().trim().min(1).max(120),
+  summary: z.string().trim().max(400).nullable().optional(),
+  sections: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(60),
+        kind: z.enum(['hero', 'story', 'collection_ref', 'hours_locations', 'custom_html']),
+        heading: z.string().trim().min(1).max(160),
+        body: z.string().trim().max(5000),
+        imageUrl: productImagePathSchema.nullable().optional(),
+        ctaLabel: z.string().trim().max(80).nullable().optional(),
+        ctaHref: z.string().trim().max(240).nullable().optional()
+      })
+    )
+    .max(30)
+    .optional()
+    .default([]),
+  status: z.enum(['draft', 'scheduled', 'published']).optional().default('published'),
+  startsAt: z.string().datetime().nullable().optional(),
+  endsAt: z.string().datetime().nullable().optional(),
+  seoMeta: storefrontSeoMetaSchema,
+  translationsJson: translationsJsonSchema
+});
+
+export const upsertStorefrontRedirectSchema = z.object({
+  fromPath: z.string().trim().min(1).max(200).startsWith('/'),
+  toPath: z.string().trim().min(1).max(200).startsWith('/'),
+  statusCode: z.union([z.literal(301), z.literal(302)]).optional().default(301),
+  isActive: z.boolean().optional().default(true)
+});
+
+export const createCustomDomainSchema = z.object({
+  hostname: z
+    .string()
+    .trim()
+    .min(3)
+    .max(253)
+    .toLowerCase()
+    .regex(/^[a-z0-9.-]+\.[a-z]{2,}$/, 'Enter a valid domain hostname (e.g. order.kampotcoffee.com).'),
+  isPrimary: z.boolean().optional().default(false)
+});
+
+export const verifyCustomDomainSchema = z.object({
+  verificationToken: z.string().trim().min(4).max(120)
+});
+
+export const mergeCartSchema = z.object({
+  guestCustomerId: z.string().uuid(),
+  branchId: z.string().uuid().optional()
+});
+
+export const createFavoriteSchema = z.object({
+  productId: z.string().uuid(),
+  label: z.string().trim().min(1).max(120).optional(),
+  optionValueIds: z.array(z.string().uuid()).max(30).optional().default([]),
+  optionQuantities: z.record(z.string().uuid(), z.number().int().min(1).max(10)).optional(),
+  specialInstructions: z.string().trim().max(200).nullable().optional()
+});
+
+export const reorderSchema = z.object({
+  branchId: z.string().uuid().optional(),
+  confirmChanges: z.boolean().optional().default(false),
+  previewOnly: z.boolean().optional().default(false)
 });
