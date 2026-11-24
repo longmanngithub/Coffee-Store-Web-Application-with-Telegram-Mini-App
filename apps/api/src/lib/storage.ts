@@ -80,7 +80,7 @@ export async function optimizeParsedImage(parsed: ParsedImageDataUrl): Promise<P
   }
 }
 
-export type StorageFolder = 'drinks' | 'foods' | 'banners';
+export type StorageFolder = 'drinks' | 'foods' | 'banners' | 'checklists';
 
 /**
  * Uploads base64 Data URLs to Supabase Storage when SUPABASE_URL and
@@ -319,4 +319,454 @@ export async function generateResponsiveImageVariants(
     height,
     byteSize
   };
+}
+
+export interface PrivateEvidenceUploadResult {
+  storageMode: 'db_private' | 'supabase_private';
+  privateBucket: string | null;
+  privateObjectKey: string | null;
+  contentBase64: string | null;
+  mimeType: string;
+  width: number | null;
+  height: number | null;
+  byteSize: number;
+}
+
+type PrivateEvidenceStorageEnv = Pick<
+  AppEnv,
+  | 'SUPABASE_URL'
+  | 'SUPABASE_SERVICE_ROLE_KEY'
+  | 'SUPABASE_STORAGE_BUCKET'
+  | 'SUPABASE_PRIVATE_EVIDENCE_BUCKET'
+>;
+
+export function resolvePrivateEvidenceBucketConfig(env: PrivateEvidenceStorageEnv):
+  | { mode: 'db_private'; publicBucket: string }
+  | {
+      mode: 'supabase_private';
+      baseUrl: string;
+      serviceRoleKey: string;
+      privateBucket: string;
+      publicBucket: string;
+    } {
+  const publicBucket = (env.SUPABASE_STORAGE_BUCKET || 'drink-images').trim();
+  const privateBucket = env.SUPABASE_PRIVATE_EVIDENCE_BUCKET?.trim() || null;
+
+  if (!privateBucket) {
+    // No separate private Supabase bucket configured -> always fall back to DB-backed private storage.
+    // Never write checklist staff evidence into the public catalog bucket (SUPABASE_STORAGE_BUCKET).
+    return { mode: 'db_private', publicBucket };
+  }
+
+  if (privateBucket === publicBucket) {
+    throw new AppError(
+      500,
+      'PRIVATE_STORAGE_MISCONFIGURED',
+      'SUPABASE_PRIVATE_EVIDENCE_BUCKET must be a dedicated non-public bucket distinct from SUPABASE_STORAGE_BUCKET.'
+    );
+  }
+
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+    return { mode: 'db_private', publicBucket };
+  }
+
+  return {
+    mode: 'supabase_private',
+    baseUrl: env.SUPABASE_URL.replace(/\/+$/, ''),
+    serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
+    privateBucket,
+    publicBucket
+  };
+}
+
+export async function assertPrivateSupabaseObjectUnauthenticatedDenied(
+  cfg: { baseUrl: string; serviceRoleKey: string; privateBucket: string },
+  objectKey: string,
+  fetchImpl: typeof fetch = fetch,
+  opts: { deleteOnLeak?: boolean } = {}
+): Promise<void> {
+  const encodedBucket = encodeURIComponent(cfg.privateBucket);
+  const probeUrls = [
+    `${cfg.baseUrl}/storage/v1/object/public/${encodedBucket}/${objectKey}`,
+    `${cfg.baseUrl}/storage/v1/object/${encodedBucket}/${objectKey}`
+  ];
+
+  for (const probeUrl of probeUrls) {
+    let probeRes: Response;
+    try {
+      probeRes = await fetchImpl(probeUrl, { method: 'GET' });
+    } catch {
+      throw new AppError(
+        502,
+        'PRIVATE_STORAGE_VERIFICATION_FAILED',
+        'Unable to verify unauthenticated access denial on private evidence bucket.'
+      );
+    }
+    if (probeRes.ok) {
+      if (opts.deleteOnLeak) {
+        try {
+          await fetchImpl(`${cfg.baseUrl}/storage/v1/object/${encodedBucket}/${objectKey}`, {
+            method: 'DELETE',
+            headers: {
+              Authorization: `Bearer ${cfg.serviceRoleKey}`,
+              apikey: cfg.serviceRoleKey
+            }
+          });
+        } catch {
+          // Best-effort cleanup of leaked object before failing safely
+        }
+      }
+      throw new AppError(
+        502,
+        'PRIVATE_STORAGE_BUCKET_NOT_PRIVATE',
+        'Configured SUPABASE_PRIVATE_EVIDENCE_BUCKET allowed unauthenticated HTTP read access; upload rejected safely.'
+      );
+    }
+  }
+}
+
+export function buildPublicCatalogObjectUrl(
+  env: Pick<AppEnv, 'SUPABASE_URL' | 'SUPABASE_STORAGE_BUCKET'>,
+  objectKey: string
+): string | null {
+  if (!env.SUPABASE_URL || !objectKey) return null;
+  const baseUrl = env.SUPABASE_URL.replace(/\/+$/, '');
+  const publicBucket = encodeURIComponent((env.SUPABASE_STORAGE_BUCKET || 'drink-images').trim());
+  const normalizedKey = objectKey.replace(/^\/+/, '');
+  return `${baseUrl}/storage/v1/object/public/${publicBucket}/${normalizedKey}`;
+}
+
+/**
+ * Optimizes and stores sensitive staff evidence privately without exposing public CDN URLs.
+ * Uses a dedicated private Supabase bucket when SUPABASE_PRIVATE_EVIDENCE_BUCKET is configured
+ * (and verifies unauthenticated access is denied); otherwise stores optimized bytes privately
+ * in PostgreSQL (`db_private`). Never stores evidence inside the public catalog bucket.
+ */
+export async function storePrivateEvidenceBuffer(
+  env: PrivateEvidenceStorageEnv,
+  input: {
+    merchantId: string;
+    branchId: string;
+    slug: string;
+    buffer: Buffer;
+    mimeType: string;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<PrivateEvidenceUploadResult> {
+  if (!input.buffer || input.buffer.length === 0) {
+    throw new AppError(400, 'INVALID_IMAGE_DATA_URL', 'Evidence payload is empty.');
+  }
+  const normalizedMime =
+    input.mimeType.toLowerCase() === 'image/jpg' ? 'image/jpeg' : input.mimeType.toLowerCase();
+  const rawParsed: ParsedImageDataUrl = {
+    mimeType: normalizedMime,
+    extension: EXT_BY_MIME[normalizedMime] ?? 'webp',
+    buffer: input.buffer
+  };
+  const optimized = await optimizeParsedImage(rawParsed);
+  let width: number | null = null;
+  let height: number | null = null;
+  try {
+    const meta = await sharp(optimized.buffer).metadata();
+    width = meta.width ?? null;
+    height = meta.height ?? null;
+  } catch {
+    // Allow minimal synthetic image buffers in tests
+  }
+
+  const cfg = resolvePrivateEvidenceBucketConfig(env);
+  if (cfg.mode === 'supabase_private') {
+    const safeSlug =
+      input.slug
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'evidence';
+    const objectKey = `merchants/${input.merchantId}/branches/${input.branchId}/checklists/${safeSlug}-${Date.now()}-${randomUUID().slice(0, 8)}.${optimized.extension}`;
+    const encodedBucket = encodeURIComponent(cfg.privateBucket);
+    const uploadUrl = `${cfg.baseUrl}/storage/v1/object/${encodedBucket}/${objectKey}`;
+    const response = await fetchImpl(uploadUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.serviceRoleKey}`,
+        apikey: cfg.serviceRoleKey,
+        'Content-Type': optimized.mimeType,
+        'x-upsert': 'true',
+        'cache-control': 'private, no-store'
+      },
+      body: new Uint8Array(optimized.buffer)
+    });
+    if (!response.ok) {
+      throw new AppError(502, 'STORAGE_UPLOAD_FAILED', 'Unable to store private checklist evidence.');
+    }
+
+    await assertPrivateSupabaseObjectUnauthenticatedDenied(cfg, objectKey, fetchImpl, {
+      deleteOnLeak: true
+    });
+
+    const readback = await fetchPrivateSupabaseObject(env, objectKey, fetchImpl, cfg.privateBucket);
+    if (!readback || readback.buffer.length === 0) {
+      throw new AppError(
+        502,
+        'PRIVATE_EVIDENCE_VERIFICATION_FAILED',
+        'Uploaded private checklist evidence could not be read back with service credentials.'
+      );
+    }
+
+    return {
+      storageMode: 'supabase_private',
+      privateBucket: cfg.privateBucket,
+      privateObjectKey: objectKey,
+      contentBase64: null,
+      mimeType: optimized.mimeType,
+      width,
+      height,
+      byteSize: optimized.buffer.length
+    };
+  }
+
+  return {
+    storageMode: 'db_private',
+    privateBucket: null,
+    privateObjectKey: null,
+    contentBase64: bufferToImageDataUrl(optimized.buffer, optimized.mimeType),
+    mimeType: optimized.mimeType,
+    width,
+    height,
+    byteSize: optimized.buffer.length
+  };
+}
+
+/**
+ * Optimizes and stores sensitive staff evidence privately without exposing public CDN URLs.
+ */
+export async function storePrivateEvidenceImage(
+  env: PrivateEvidenceStorageEnv,
+  input: {
+    merchantId: string;
+    branchId: string;
+    slug: string;
+    imagePath: string;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<PrivateEvidenceUploadResult> {
+  const rawParsed = parseImageDataUrl(input.imagePath);
+  if (!rawParsed) {
+    throw new AppError(
+      400,
+      'INVALID_IMAGE_DATA_URL',
+      'Checklist evidence must be uploaded as a valid image payload.'
+    );
+  }
+  return storePrivateEvidenceBuffer(
+    env,
+    {
+      merchantId: input.merchantId,
+      branchId: input.branchId,
+      slug: input.slug,
+      buffer: rawParsed.buffer,
+      mimeType: rawParsed.mimeType
+    },
+    fetchImpl
+  );
+}
+
+export async function fetchPrivateSupabaseObject(
+  env: PrivateEvidenceStorageEnv,
+  objectKey: string,
+  fetchImpl: typeof fetch = fetch,
+  bucketNameOverride?: string | null
+): Promise<{ buffer: Buffer; contentType: string } | null> {
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) return null;
+  const resolvedBucket =
+    bucketNameOverride?.trim() ||
+    env.SUPABASE_PRIVATE_EVIDENCE_BUCKET?.trim() ||
+    env.SUPABASE_STORAGE_BUCKET ||
+    'drink-images';
+  const baseUrl = env.SUPABASE_URL.replace(/\/+$/, '');
+  const bucket = encodeURIComponent(resolvedBucket);
+  const url = `${baseUrl}/storage/v1/object/${bucket}/${objectKey}`;
+  const res = await fetchImpl(url, {
+    headers: {
+      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+      apikey: env.SUPABASE_SERVICE_ROLE_KEY
+    }
+  });
+  if (!res.ok) return null;
+  const arr = await res.arrayBuffer();
+  return {
+    buffer: Buffer.from(arr),
+    contentType: res.headers.get('content-type') || 'image/webp'
+  };
+}
+
+function isAllowedLegacyEvidenceOrigin(
+  env: Pick<AppEnv, 'SUPABASE_URL' | 'NODE_ENV'>,
+  rawUrl: string
+): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new AppError(400, 'INVALID_LEGACY_EVIDENCE_URL', 'Legacy evidence URL is malformed.');
+  }
+  const isLoopback =
+    parsed.hostname === '127.0.0.1' ||
+    parsed.hostname === 'localhost' ||
+    parsed.hostname === '[::1]';
+  if (parsed.protocol === 'http:' && isLoopback && env.NODE_ENV !== 'production') {
+    return parsed;
+  }
+  if (parsed.protocol === 'https:' && env.SUPABASE_URL) {
+    const allowedOrigin = new URL(env.SUPABASE_URL).origin;
+    if (parsed.origin === allowedOrigin) {
+      return parsed;
+    }
+  }
+  if (parsed.protocol === 'https:' && env.NODE_ENV === 'test' && parsed.pathname.includes('/storage/v1/object/public/')) {
+    return parsed;
+  }
+  throw new AppError(
+    400,
+    'UNTRUSTED_LEGACY_EVIDENCE_ORIGIN',
+    'Legacy checklist evidence migration only reads from the configured Supabase Storage origin or non-production local fixtures.'
+  );
+}
+
+export async function fetchLegacyPublicEvidenceObject(
+  env: Pick<AppEnv, 'SUPABASE_URL' | 'NODE_ENV'>,
+  legacyPublicUrl: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<{ buffer: Buffer; mimeType: string }> {
+  isAllowedLegacyEvidenceOrigin(env, legacyPublicUrl);
+  const res = await fetchImpl(legacyPublicUrl, { method: 'GET' });
+  if (!res.ok) {
+    throw new AppError(
+      502,
+      'LEGACY_EVIDENCE_FETCH_FAILED',
+      `Unable to download legacy public evidence object (HTTP ${res.status}).`
+    );
+  }
+  const buffer = Buffer.from(await res.arrayBuffer());
+  if (buffer.length === 0) {
+    throw new AppError(502, 'LEGACY_EVIDENCE_EMPTY', 'Downloaded legacy public evidence object was empty.');
+  }
+  const rawCt = (res.headers.get('content-type') || 'image/webp').split(';')[0]!.trim().toLowerCase();
+  const mimeType = rawCt.startsWith('image/') ? rawCt : 'image/webp';
+  return { buffer, mimeType };
+}
+
+export async function verifyPrivateStoredEvidenceObject(
+  env: PrivateEvidenceStorageEnv,
+  priv: {
+    storageMode: 'db_private' | 'supabase_private' | 'legacy_public_revoked';
+    privateBucket?: string | null;
+    contentBase64: string | null;
+    privateObjectKey: string | null;
+    byteSize: number;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<boolean> {
+  if (priv.storageMode === 'db_private') {
+    if (!priv.contentBase64) return false;
+    const parsed = parseImageDataUrl(priv.contentBase64);
+    return Boolean(parsed && parsed.buffer.length > 0 && parsed.buffer.length === priv.byteSize);
+  }
+  const publicBucket = (env.SUPABASE_STORAGE_BUCKET || 'drink-images').trim();
+  if (
+    priv.storageMode === 'supabase_private' &&
+    priv.privateObjectKey &&
+    priv.privateBucket &&
+    priv.privateBucket !== publicBucket &&
+    env.SUPABASE_URL &&
+    env.SUPABASE_SERVICE_ROLE_KEY
+  ) {
+    const obj = await fetchPrivateSupabaseObject(
+      env,
+      priv.privateObjectKey,
+      fetchImpl,
+      priv.privateBucket
+    );
+    if (!obj || obj.buffer.length === 0 || obj.buffer.length !== priv.byteSize) {
+      return false;
+    }
+    await assertPrivateSupabaseObjectUnauthenticatedDenied(
+      {
+        baseUrl: env.SUPABASE_URL.replace(/\/+$/, ''),
+        serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
+        privateBucket: priv.privateBucket
+      },
+      priv.privateObjectKey,
+      fetchImpl
+    );
+    return true;
+  }
+  return false;
+}
+
+export async function revokeLegacyPublicEvidenceObject(
+  env: Pick<
+    AppEnv,
+    'SUPABASE_URL' | 'SUPABASE_SERVICE_ROLE_KEY' | 'SUPABASE_STORAGE_BUCKET' | 'NODE_ENV'
+  >,
+  legacyPublicUrl: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<{ revoked: true; verifyStatus: number }> {
+  const parsed = isAllowedLegacyEvidenceOrigin(env, legacyPublicUrl);
+  const isLoopback =
+    parsed.hostname === '127.0.0.1' ||
+    parsed.hostname === 'localhost' ||
+    parsed.hostname === '[::1]';
+  const configuredSupabaseOrigin = env.SUPABASE_URL ? new URL(env.SUPABASE_URL).origin : null;
+
+  let deleteRes: Response;
+  if (
+    configuredSupabaseOrigin &&
+    env.SUPABASE_SERVICE_ROLE_KEY &&
+    parsed.origin === configuredSupabaseOrigin &&
+    parsed.pathname.includes('/storage/v1/object/public/')
+  ) {
+    const match = /\/storage\/v1\/object\/public\/([^/]+)\/(.+)$/.exec(parsed.pathname);
+    if (!match) {
+      throw new AppError(400, 'INVALID_LEGACY_PUBLIC_KEY', 'Could not parse bucket/object key from legacy URL.');
+    }
+    const baseUrl = env.SUPABASE_URL!.replace(/\/+$/, '');
+    const deleteUrl = `${baseUrl}/storage/v1/object/${match[1]}/${match[2]}`;
+    deleteRes = await fetchImpl(deleteUrl, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+        apikey: env.SUPABASE_SERVICE_ROLE_KEY
+      }
+    });
+  } else if (isLoopback && env.NODE_ENV !== 'production') {
+    deleteRes = await fetchImpl(legacyPublicUrl, { method: 'DELETE' });
+  } else if (env.NODE_ENV === 'test' && parsed.pathname.includes('/storage/v1/object/public/')) {
+    deleteRes = await fetchImpl(legacyPublicUrl, { method: 'DELETE' });
+  } else {
+    throw new AppError(
+      409,
+      'SUPABASE_CREDENTIALS_REQUIRED_FOR_PUBLIC_REVOCATION',
+      'Supabase Storage service-role credentials are required to revoke live public objects.'
+    );
+  }
+
+  if (!deleteRes.ok && deleteRes.status !== 404) {
+    throw new AppError(
+      502,
+      'LEGACY_PUBLIC_REVOCATION_FAILED',
+      `Failed to revoke legacy public object (HTTP ${deleteRes.status}).`
+    );
+  }
+
+  // Verify unauthenticated GET to the old public URL is now denied/absent
+  const verifyRes = await fetchImpl(legacyPublicUrl, { method: 'GET' });
+  if (verifyRes.ok) {
+    throw new AppError(
+      502,
+      'LEGACY_PUBLIC_STILL_ACCESSIBLE',
+      `Legacy public evidence URL still returned HTTP ${verifyRes.status} after revocation.`
+    );
+  }
+
+  return { revoked: true, verifyStatus: verifyRes.status };
 }

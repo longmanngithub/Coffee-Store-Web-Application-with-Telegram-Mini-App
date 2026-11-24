@@ -32,6 +32,30 @@ const TEMPLATES: Record<
     'marketing.promo': (p) => ({
       subject: 'Kampot Coffee Updates',
       body: p.messageText ?? 'Special seasonal drinks are now available.'
+    }),
+    'ops.shift_published': (p) => ({
+      subject: 'New shift schedule published',
+      body: p.messageText ?? 'Your branch shift schedule has been published.'
+    }),
+    'ops.swap_decided': (p) => ({
+      subject: 'Shift swap update',
+      body: p.messageText ?? 'Your shift swap request has been reviewed.'
+    }),
+    'ops.leave_decided': (p) => ({
+      subject: 'Leave request update',
+      body: p.messageText ?? 'Your leave request has been reviewed.'
+    }),
+    'ops.checklist_missed': (p) => ({
+      subject: 'Overdue operating checklist alert',
+      body: p.messageText ?? 'An assigned branch checklist is overdue for completion.'
+    }),
+    'ops.cert_expiring': (p) => ({
+      subject: 'Training certification expiry notice',
+      body: p.messageText ?? 'A staff training certification is expiring soon or expired.'
+    }),
+    'ops.equipment_maintenance': (p) => ({
+      subject: 'Equipment maintenance restriction update',
+      body: p.messageText ?? 'Branch equipment maintenance status was updated.'
     })
   },
   km: {
@@ -50,6 +74,30 @@ const TEMPLATES: Record<
     'marketing.promo': (p) => ({
       subject: 'ដំណឹងប្រូម៉ូសិនថ្មី',
       body: p.messageText ?? 'ភេសជ្ជៈពិសេសប្រចាំរដូវកាលមានលក់ហើយ!'
+    }),
+    'ops.shift_published': (p) => ({
+      subject: 'បានផ្សព្វផ្សាយកាលវិភាគវេនថ្មី',
+      body: p.messageText ?? 'កាលវិភាគវេនធ្វើការរបស់អ្នកនៅសាខាត្រូវបានផ្សព្វផ្សាយហើយ។'
+    }),
+    'ops.swap_decided': (p) => ({
+      subject: 'បច្ចុប្បន្នភាពសំណើប្តូរវេន',
+      body: p.messageText ?? 'សំណើប្តូរវេនរបស់អ្នកត្រូវបានពិនិត្យហើយ។'
+    }),
+    'ops.leave_decided': (p) => ({
+      subject: 'បច្ចុប្បន្នភាពសំណើឈប់សម្រាក',
+      body: p.messageText ?? 'សំណើសុំច្បាប់ឈប់សម្រាករបស់អ្នកត្រូវបានពិនិត្យហើយ។'
+    }),
+    'ops.checklist_missed': (p) => ({
+      subject: 'ការជូនដំណឹងបញ្ជីត្រួតពិនិត្យយឺតពេល',
+      body: p.messageText ?? 'បញ្ជីត្រួតពិនិត្យប្រចាំថ្ងៃមួយនៅសាខាបានហួសកាលកំណត់។'
+    }),
+    'ops.cert_expiring': (p) => ({
+      subject: 'ការជូនដំណឹងផុតកំណត់វិញ្ញាបនបត្របណ្តុះបណ្តាល',
+      body: p.messageText ?? 'វិញ្ញាបនបត្របណ្តុះបណ្តាលបុគ្គលិកជិតផុតកំណត់ ឬផុតកំណត់ហើយ។'
+    }),
+    'ops.equipment_maintenance': (p) => ({
+      subject: 'បច្ចុប្បន្នភាពការជួសជុលឧបករណ៍',
+      body: p.messageText ?? 'ស្ថានភាពថែទាំឧបករណ៍សាខាត្រូវបានធ្វើបច្ចុប្បន្នភាព។'
     })
   }
 };

@@ -14,6 +14,7 @@ import {
   Wrench
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router';
 import {
   INVENTORY_ITEM_TYPES,
   INVENTORY_WASTE_REASONS,
@@ -2015,11 +2016,23 @@ function EquipmentTelemetryTab({
               <span
                 className="rounded-full px-3 py-1 text-[0.75rem] font-bold uppercase"
                 style={{
-                  backgroundColor: eq.isOperational ? 'rgba(16,185,129,0.14)' : 'rgba(239,68,68,0.14)',
-                  color: eq.isOperational ? '#047857' : '#b91c1c'
+                  backgroundColor: eq.maintenanceRestrictionActive
+                    ? 'var(--signal-danger-bg)'
+                    : eq.isOperational
+                      ? 'var(--signal-ready-bg)'
+                      : 'var(--signal-danger-bg)',
+                  color: eq.maintenanceRestrictionActive
+                    ? 'var(--signal-danger)'
+                    : eq.isOperational
+                      ? 'var(--signal-ready)'
+                      : 'var(--signal-danger)'
                 }}
               >
-                {eq.isStale ? 'Stale Fail-Closed' : eq.operationalStatus}
+                {eq.maintenanceRestrictionActive
+                  ? 'Out of Service (Maintenance)'
+                  : eq.isStale
+                    ? 'Stale Fail-Closed'
+                    : eq.operationalStatus}
               </span>
             </div>
 
@@ -2028,6 +2041,28 @@ function EquipmentTelemetryTab({
                 Last telemetry: {eq.lastTelemetryStatus ?? 'none'}{' '}
                 {eq.lastTelemetryAt ? `(${new Date(eq.lastTelemetryAt).toLocaleString()})` : ''}
               </div>
+              {eq.maintenanceRestrictionActive ? (
+                <div
+                  className="rounded-xl border px-3 py-2 font-semibold space-y-1"
+                  style={{
+                    borderColor: 'var(--signal-danger)',
+                    backgroundColor: 'var(--signal-danger-bg)',
+                    color: 'var(--signal-danger)'
+                  }}
+                >
+                  <div>
+                    Maintenance lockout active:{' '}
+                    {eq.maintenanceRestrictionReason || 'Open out-of-service repair ticket'}
+                  </div>
+                  <Link
+                    to="../operations?tab=maintenance"
+                    className="inline-block underline"
+                    style={{ color: 'var(--accent-primary)' }}
+                  >
+                    Manage repair ticket in Daily Ops
+                  </Link>
+                </div>
+              ) : null}
               {eq.staleReason ? <div className="text-amber-700 font-medium">{eq.staleReason}</div> : null}
               {eq.manualOverrideActive ? (
                 <div className="font-semibold text-indigo-700">
@@ -2070,6 +2105,12 @@ function EquipmentTelemetryTab({
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
+                  disabled={Boolean(eq.maintenanceRestrictionActive)}
+                  title={
+                    eq.maintenanceRestrictionActive
+                      ? 'Close active repair ticket before restoring service'
+                      : undefined
+                  }
                   onClick={() =>
                     overrideMutation.mutate({
                       equipmentCode: eq.equipmentCode,
@@ -2078,7 +2119,7 @@ function EquipmentTelemetryTab({
                       reason: 'Staff confirmed backup unit operational'
                     })
                   }
-                  className="min-h-[38px] rounded-xl border px-3 text-[0.75rem] font-semibold cursor-pointer"
+                  className="min-h-[38px] rounded-xl border px-3 text-[0.75rem] font-semibold cursor-pointer disabled:opacity-50"
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   Force Operational

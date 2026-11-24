@@ -96,8 +96,12 @@ export function registerMediaRoutes(
         .from(mediaAssets)
         .where(
           request.query?.includeArchived === 'true'
-            ? eq(mediaAssets.merchantId, merchantId)
-            : and(eq(mediaAssets.merchantId, merchantId), eq(mediaAssets.isArchived, false))
+            ? and(eq(mediaAssets.merchantId, merchantId), ne(mediaAssets.folder, 'checklists'))
+            : and(
+                eq(mediaAssets.merchantId, merchantId),
+                eq(mediaAssets.isArchived, false),
+                ne(mediaAssets.folder, 'checklists')
+              )
         )
         .orderBy(desc(mediaAssets.createdAt));
 
@@ -130,9 +134,20 @@ export function registerMediaRoutes(
     if (!scoped) return;
     const merchantId = scoped.merchant.merchantId;
     const body = parseBody(createMediaAssetSchema, request.body);
+    if (body.folder === 'checklists') {
+      throw conflict(
+        'PRIVATE_EVIDENCE_USE_CHECKLIST_UPLOAD',
+        'Checklist staff evidence must be uploaded via the private checklist evidence endpoint.'
+      );
+    }
 
     const processed = await generateResponsiveImageVariants(env, {
-      folder: body.folder === 'banners' ? 'banners' : body.folder === 'foods' ? 'foods' : 'drinks',
+      folder:
+        body.folder === 'banners'
+          ? 'banners'
+          : body.folder === 'foods'
+            ? 'foods'
+            : 'drinks',
       merchantId,
       slug: body.title,
       imagePath: body.imagePath
@@ -343,7 +358,8 @@ export function registerMediaRoutes(
         and(
           eq(mediaAssets.id, assetId),
           eq(mediaAssets.merchantId, merchant.merchantId),
-          eq(mediaAssets.isArchived, false)
+          eq(mediaAssets.isArchived, false),
+          ne(mediaAssets.folder, 'checklists')
         )
       )
       .limit(1);

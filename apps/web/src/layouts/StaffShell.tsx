@@ -2,6 +2,7 @@ import {
   Award,
   Boxes,
   Calculator,
+  CalendarClock,
   ClipboardList,
   Flame,
   LayoutDashboard,
@@ -58,7 +59,7 @@ function formatRoleBadgeLabel(staff: {
 
 export function StaffShell() {
   const { staff, isLoading, logout } = useStaffAuth();
-  const { locale, toggleLocale } = useI18n();
+  const { locale, toggleLocale, t } = useI18n();
   const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
   const location = useLocation();
   useStaffOrderStream(Boolean(staff) && (!merchantSlug || merchantSlug.toLowerCase() === 'kampot-coffee'));
@@ -101,6 +102,14 @@ export function StaffShell() {
     hasPermission(staff.permissions, 'merchant.settings.read', staff.roleKey) ||
     hasPermission(staff.permissions, 'merchant.branches.manage', staff.roleKey) ||
     hasPermission(staff.permissions, 'merchant.team.read', staff.roleKey);
+  const canViewOperations =
+    isOwnerOrAdmin ||
+    hasPermission(staff.permissions, 'ops.self.access', staff.roleKey) ||
+    hasPermission(staff.permissions, 'ops.schedules.manage', staff.roleKey) ||
+    hasPermission(staff.permissions, 'ops.payroll.manage', staff.roleKey) ||
+    hasPermission(staff.permissions, 'ops.training.manage', staff.roleKey) ||
+    hasPermission(staff.permissions, 'ops.checklists.manage', staff.roleKey) ||
+    hasPermission(staff.permissions, 'ops.maintenance.manage', staff.roleKey);
 
   const navItems = [
     { to: toStaff('/dashboard'), label: 'Dashboard', icon: LayoutDashboard },
@@ -110,6 +119,9 @@ export function StaffShell() {
     { to: toStaff('/availability'), label: 'Availability', icon: SlidersHorizontal },
     { to: toStaff('/inventory'), label: 'Inventory & Ops', icon: Boxes },
     { to: toStaff('/loyalty'), label: 'Loyalty & Passes', icon: Award },
+    ...(canViewOperations
+      ? [{ to: toStaff('/operations'), label: t('staff.operations'), icon: CalendarClock }]
+      : []),
     ...(canViewMenu ? [{ to: toStaff('/menu'), label: 'Menu & Pricing', icon: UtensilsCrossed }] : []),
     ...(canViewUsers ? [{ to: toStaff('/users'), label: 'Users', icon: Users }] : []),
     ...(canViewRoles ? [{ to: toStaff('/roles'), label: 'Roles & Permissions', icon: Shield }] : []),
@@ -199,7 +211,7 @@ export function StaffShell() {
       </aside>
 
       {/* Mobile Staff Top Header */}
-      <div className="flex flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col">
         <header
           className="border-b px-4 py-3 md:hidden"
           style={{
@@ -237,7 +249,7 @@ export function StaffShell() {
         </header>
 
         <main
-          className="flex-1 p-4 sm:p-6 lg:p-8"
+          className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8"
           style={{ paddingBottom: 'calc(1.5rem + var(--safe-bottom))' }}
         >
           <div key={location.pathname} className="mx-auto w-full max-w-6xl animate-page-enter">

@@ -55,30 +55,62 @@ import type {
   StampRewardType,
   OrderSourcePlatform,
   OrderStatus,
+  ChecklistRecurrenceRule,
+  ChecklistReviewAction,
+  ChecklistRunStatus,
+  ChecklistType,
+  InspectionOutcome,
+  LeaveRequestStatus,
+  LeaveType,
+  MaintenanceTaskType,
   PackagingItemStatus,
   PaymentClassification,
   PaymentProvider,
   PaymentStatus,
   PaymentVerificationAction,
   PaymentVerificationStatus,
+  PerformanceReviewType,
+  PerformanceReviewVisibility,
   PickupCredentialStatus,
   Platform,
   PlatformRole,
   PrivacyRequestStatus,
   PrivacyRequestType,
+  PrivateMediaBranchOwnershipStatus,
+  PrivateMediaMigrationStep,
+  PrivateMediaStorageMode,
   ProductServingAvailabilityStatus,
   ProviderEvidenceStatus,
   PurchaseOrderStatus,
   PurchaseReceiptQualityStatus,
   RecipeUnit,
   RegisterSessionStatus,
+  RepairTicketPriority,
+  RepairTicketStatus,
   SaasSubscriptionStatus,
+  ShiftStatus,
+  ShiftSwapStatus,
+  SkillProficiencyLevel,
+  StaffGoalStatus,
+  StaffOperationalAlertType,
+  StaffOpsPolicyApprovalStatus,
   StaffRole,
   StockTransferStatus,
   SupportedCurrency,
   SupportedLocale,
   TaxTreatment,
   TemperatureMode,
+  TimeEntryStatus,
+  TimePunchSource,
+  TimePunchType,
+  TimesheetExportBatchComposition,
+  TimesheetExportItemKind,
+  TimesheetOverlapReviewStatus,
+  TimesheetStatus,
+  TipAllocationMethod,
+  TipPoolStatus,
+  TrainingAssignmentStatus,
+  TrainingCategory,
   UserRole
 } from './enums.js';
 
@@ -994,6 +1026,12 @@ export interface BranchEquipmentStatusDto {
   manualOverrideOperational?: boolean | null;
   manualOverrideReason?: string | null;
   manualOverrideAt?: string | null;
+  maintenanceRestrictionActive?: boolean;
+  maintenanceRestrictionReason?: string | null;
+  activeMaintenanceTicketId?: string | null;
+  assetTag?: string | null;
+  serialNumber?: string | null;
+  modelName?: string | null;
   lastTelemetryStatus?: EquipmentOperationalStatus | null;
   lastTelemetryAt?: string | null;
   lastSequenceNum?: number;
@@ -2273,4 +2311,751 @@ export interface LoyaltyRedemptionPreviewDto {
     upgradeChargeCents: number;
     ineligibleReason: string | null;
   }>;
+}
+
+// ---------------------------------------------------------------------------
+// Domain 6 — Staff & Daily Operations DTOs
+// ---------------------------------------------------------------------------
+
+export interface StaffOpsPolicyConfigDto {
+  merchantId: string;
+  policyApprovalStatus: StaffOpsPolicyApprovalStatus;
+  isStagingFixture: boolean;
+  branchTimezone: string;
+  lateGraceMinutes: number;
+  paidBreakThresholdMinutes: number;
+  deductUnpaidBreakMinutes: boolean;
+  expectedBreakMinutesPerShift: number;
+  dailyOvertimeThresholdMinutes: number;
+  weeklyOvertimeThresholdMinutes: number;
+  missedPunchAlertAfterMinutes: number;
+  duplicatePunchWindowSeconds: number;
+  defaultTipAllocationMethod: TipAllocationMethod;
+  tipEligibleRoleKeys: string[];
+  serviceChargeIncludedInTips: false;
+  certExpiryWarningDays: number;
+  mandatoryTrainingGraceDays: number;
+  stagingDisclaimer: string;
+  updatedByUserId: string | null;
+  updatedAt: string;
+}
+
+export interface StaffOpsRosterMemberDto {
+  membershipId: string;
+  displayName: string;
+  email: string;
+  roleKey: string;
+  roleName: string;
+  branchScopeMode: BranchScopeMode;
+  branchIds: string[];
+  isActive: boolean;
+  hasKioskPin: boolean;
+  hasKioskQr: boolean;
+  staffShortCode: string | null;
+}
+
+export interface StaffKioskRosterMemberDto {
+  membershipId: string;
+  displayName: string;
+  roleKey: string;
+  staffShortCode: string | null;
+  hasKioskPin: boolean;
+  hasKioskQr: boolean;
+  isLocked: boolean;
+}
+
+export interface StaffKioskTerminalRosterDto {
+  terminal: {
+    id: string;
+    branchId: string;
+    branchName: string;
+    terminalCode: string;
+    name: string;
+  };
+  roster: StaffKioskRosterMemberDto[];
+}
+
+export interface SchedulingConflictShiftSummaryDto {
+  id: string;
+  title: string;
+  branchId: string;
+  branchName: string;
+  localShiftDate: string;
+  endLocalShiftDate: string;
+  startsAt: string;
+  endsAt: string;
+  status: ShiftStatus;
+}
+
+export interface StaffShiftDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  branchName: string;
+  membershipId: string;
+  staffName: string;
+  roleKey: string;
+  stationCode: KdsStationCode | null;
+  title: string;
+  localShiftDate: string;
+  endLocalShiftDate: string;
+  isOvernight: boolean;
+  startsAt: string;
+  endsAt: string;
+  scheduledMinutes: number;
+  expectedBreakMinutes: number;
+  status: ShiftStatus;
+  notes: string | null;
+  publishedAt: string | null;
+  publishedByUserId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StaffLeaveRequestDto {
+  id: string;
+  merchantId: string;
+  membershipId: string;
+  staffName: string;
+  branchId: string;
+  branchName: string;
+  leaveType: LeaveType;
+  startDate: string;
+  endDate: string;
+  reason: string;
+  status: LeaveRequestStatus;
+  reviewedByUserId: string | null;
+  reviewedAt: string | null;
+  reviewNote: string | null;
+  createdAt: string;
+}
+
+export interface StaffShiftSwapRequestDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  branchName: string;
+  shiftId: string;
+  shiftTitle: string;
+  shiftStartsAt: string;
+  shiftEndsAt: string;
+  requesterMembershipId: string;
+  requesterName: string;
+  targetMembershipId: string | null;
+  targetName: string | null;
+  reason: string;
+  status: ShiftSwapStatus;
+  reviewedByUserId: string | null;
+  reviewedAt: string | null;
+  reviewNote: string | null;
+  createdAt: string;
+}
+
+export interface StaffKioskTerminalDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  branchName: string;
+  terminalCode: string;
+  name: string;
+  isActive: boolean;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
+
+export interface StaffTimePunchDto {
+  id: string;
+  timeEntryId: string;
+  punchType: TimePunchType;
+  punchSource: TimePunchSource;
+  kioskTerminalId: string | null;
+  recordedAt: string;
+  idempotencyKey: string;
+  isImmutableOriginal: true;
+  note: string | null;
+}
+
+export interface StaffTimeEntryCorrectionDto {
+  id: string;
+  timeEntryId: string;
+  correctedByUserId: string;
+  correctedByName: string | null;
+  reason: string;
+  previousStateJson: Record<string, unknown>;
+  newStateJson: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface StaffTimeEntryDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  branchName: string;
+  membershipId: string;
+  staffName: string;
+  shiftId: string | null;
+  linkedRegisterSessionId: string | null;
+  localShiftDate: string;
+  endLocalShiftDate: string | null;
+  isOvernight: boolean;
+  status: TimeEntryStatus;
+  clockInAt: string;
+  clockOutAt: string | null;
+  breakMinutes: number;
+  paidBreakMinutes: number;
+  unpaidBreakMinutes: number;
+  totalWorkedMinutes: number;
+  regularMinutes: number;
+  overtimeMinutes: number;
+  lateMinutes: number;
+  missedClockOutFlag: boolean;
+  correctionCount: number;
+  assignedTimesheetId: string | null;
+  legacyOverlapFlagged: boolean;
+  legacyOverlapNote: string | null;
+  punches: StaffTimePunchDto[];
+  corrections: StaffTimeEntryCorrectionDto[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TimesheetExportRowStatus = 'INITIAL_EXPORT' | 'REPEAT_DOWNLOAD' | 'PREVIEW_DRAFT';
+
+export interface StaffTimesheetExportItemDto {
+  id: string;
+  timesheetId: string;
+  membershipId: string;
+  staffName?: string;
+  periodStart: string;
+  periodEnd: string;
+  revisionNumber: number;
+  statusSnapshot: string;
+  exportKind: TimesheetExportItemKind;
+  rowExportStatus: TimesheetExportRowStatus;
+  isRepeatExport: boolean;
+  priorExportId: string | null;
+  replacesRevisionNumber: number | null;
+  replacedExportId: string | null;
+  regularMinutes: number;
+  overtimeMinutes: number;
+  approvedTipCents: number;
+  createdAt: string;
+}
+
+export interface StaffTimesheetExportBatchDto {
+  id: string;
+  branchId: string | null;
+  periodStart: string | null;
+  periodEnd: string | null;
+  format: 'csv' | 'json';
+  includeUnapproved: boolean;
+  exportFingerprint: string;
+  batchComposition: TimesheetExportBatchComposition;
+  initialExportCount: number;
+  repeatExportCount: number;
+  previewCount: number;
+  isRepeatExport: boolean;
+  priorExportId: string | null;
+  timesheetCount: number;
+  exportedByUserId: string | null;
+  items?: StaffTimesheetExportItemDto[];
+  createdAt: string;
+}
+
+export interface StaffTimesheetExportRowDto extends StaffTimesheetDto {
+  exportKind: TimesheetExportItemKind;
+  rowExportStatus: TimesheetExportRowStatus;
+  isRepeatExport: boolean;
+  priorExportId: string | null;
+  replacesRevisionNumber: number | null;
+  replacedExportId: string | null;
+}
+
+export interface PayrollEligibleTimesheetPeriodDto {
+  timesheetId: string;
+  periodStart: string;
+  periodEnd: string;
+  status: TimesheetStatus;
+  revisionNumber: number;
+  overlapReviewStatus: TimesheetOverlapReviewStatus;
+}
+
+export interface PayrollDisputedAttendanceEntryDto {
+  timeEntryId: string;
+  membershipId: string;
+  staffName: string;
+  localShiftDate: string;
+  endLocalShiftDate: string | null;
+  totalWorkedMinutes: number;
+  regularMinutes: number;
+  overtimeMinutes: number;
+  assignedTimesheetId: string | null;
+  legacyOverlapFlagged: boolean;
+  legacyOverlapNote: string | null;
+  eligiblePeriods: PayrollEligibleTimesheetPeriodDto[];
+}
+
+export interface PayrollDisputedTipAllocationDto {
+  allocationId: string;
+  poolId: string;
+  poolPeriodStart: string;
+  poolPeriodEnd: string;
+  membershipId: string;
+  staffName: string;
+  finalAllocatedCents: number;
+  assignedTimesheetId: string | null;
+  overlapReviewFlagged: boolean;
+  overlapReviewNote: string | null;
+  eligiblePeriods: PayrollEligibleTimesheetPeriodDto[];
+}
+
+export interface PayrollOverlapDisputesResponseDto {
+  branchId: string;
+  disputedAttendanceEntries: PayrollDisputedAttendanceEntryDto[];
+  disputedTipAllocations: PayrollDisputedTipAllocationDto[];
+}
+
+export interface EvidenceSharedReferenceDto {
+  sourceType: string;
+  sourceId: string;
+  field: string;
+  label: string;
+}
+
+export interface EvidenceMigrationAssetStatusDto {
+  assetId: string;
+  branchId: string | null;
+  branchOwnershipStatus: PrivateMediaBranchOwnershipStatus;
+  candidateBranchIds: string[];
+  storageMode: PrivateMediaStorageMode;
+  privateBucket: string | null;
+  migrationStep: PrivateMediaMigrationStep;
+  migrationError: string | null;
+  legacyPublicUrl: string | null;
+  publicAccessRevoked: boolean;
+  sharedReferences: EvidenceSharedReferenceDto[];
+  migratedAt: string | null;
+  privateVerifiedAt: string | null;
+  revocationVerifiedAt: string | null;
+  lastMigrationAttemptAt: string | null;
+}
+
+export interface EvidenceMigrationStatusResponseDto {
+  totalPrivateEvidenceCount: number;
+  dbPrivateCount: number;
+  supabasePrivateCount: number;
+  legacyPublicPendingRevocationCount: number;
+  sharedReferenceReviewCount: number;
+  unassignedOrAmbiguousCount: number;
+  incompleteOrFailedCount: number;
+  pendingLegacyPublicAssets: EvidenceMigrationAssetStatusDto[];
+  sharedReferenceAssets: EvidenceMigrationAssetStatusDto[];
+  branchReviewAssets: EvidenceMigrationAssetStatusDto[];
+}
+
+export interface EvidenceMigrationExecutionResultDto {
+  processedCount: number;
+  migratedCount: number;
+  revokedCount: number;
+  sharedSkippedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  results: Array<{
+    assetId: string;
+    branchId: string | null;
+    previousStep: PrivateMediaMigrationStep;
+    nextStep: PrivateMediaMigrationStep;
+    publicAccessRevoked: boolean;
+    revocationOutcome: 'revoked' | 'skipped_shared_reference' | 'pending' | 'failed';
+    sharedReferences: EvidenceSharedReferenceDto[];
+    error: string | null;
+  }>;
+}
+
+export interface StaffTimesheetDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  branchName: string;
+  membershipId: string;
+  staffName: string;
+  roleKey: string;
+  periodStart: string;
+  periodEnd: string;
+  status: TimesheetStatus;
+  regularMinutes: number;
+  overtimeMinutes: number;
+  paidBreakMinutes: number;
+  unpaidBreakMinutes: number;
+  lateMinutes: number;
+  shiftCount: number;
+  missedPunchCount: number;
+  correctionCount: number;
+  linkedRegisterSessionsCount: number;
+  registerDiscrepancyCount: number;
+  approvedTipCents: number;
+  revisionNumber: number;
+  exportCount: number;
+  lastExportBatchId: string | null;
+  overlapReviewStatus: TimesheetOverlapReviewStatus;
+  overlapReviewNote: string | null;
+  approvedByUserId: string | null;
+  approvedAt: string | null;
+  exportedAt: string | null;
+  note: string | null;
+  payrollDisclaimer: string;
+  updatedAt: string;
+}
+
+export interface TipSourceOrderSummaryDto {
+  orderId: string;
+  orderNumber: string;
+  branchId: string | null;
+  paymentMethod: string;
+  tipCents: number;
+  serviceChargeCentsExcluded: number;
+  totalCents: number;
+  verifiedAt: string | null;
+}
+
+export interface TipReconciliationPreviewDto {
+  branchId: string;
+  periodStart: string;
+  periodEnd: string;
+  verifiedRealOrderCount: number;
+  verifiedRealTipCents: number;
+  serviceChargeCentsExcludedFromTips: number;
+  excludedSandboxOrderCount: number;
+  excludedSandboxTipCents: number;
+  excludedUnverifiedOrderCount: number;
+  excludedUnverifiedTipCents: number;
+  excludedRefundedOrderCount: number;
+  excludedRefundedTipCents: number;
+  alreadyAllocatedOrderCount: number;
+  alreadyAllocatedTipCents: number;
+  eligibleOrders: TipSourceOrderSummaryDto[];
+}
+
+export interface TipPoolAllocationDto {
+  id: string;
+  membershipId: string;
+  staffName: string;
+  roleKey: string;
+  eligibleWorkedMinutes: number;
+  shareBps: number;
+  baseAllocatedCents: number;
+  adjustmentCents: number;
+  finalAllocatedCents: number;
+}
+
+export interface TipAdjustmentDto {
+  id: string;
+  membershipId: string;
+  staffName: string;
+  deltaCents: number;
+  reason: string;
+  actorUserId: string;
+  createdAt: string;
+}
+
+export interface TipPoolDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  branchName: string;
+  periodStart: string;
+  periodEnd: string;
+  allocationMethod: TipAllocationMethod;
+  status: TipPoolStatus;
+  grossVerifiedTipCents: number;
+  excludedSandboxTipCents: number;
+  excludedServiceChargeCents: number;
+  netDistributableTipCents: number;
+  sourceOrderCount: number;
+  payoutStatus: 'external_payroll_export_only';
+  payoutNotice: string;
+  approvedByUserId: string | null;
+  approvedAt: string | null;
+  allocations: TipPoolAllocationDto[];
+  adjustments: TipAdjustmentDto[];
+  sourceOrders: TipSourceOrderSummaryDto[];
+  createdAt: string;
+}
+
+export interface TrainingModuleDto {
+  id: string;
+  merchantId: string;
+  code: string;
+  title: string;
+  titleKm: string | null;
+  category: TrainingCategory;
+  description: string;
+  descriptionKm: string | null;
+  isMandatory: boolean;
+  validityDays: number | null;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface StaffTrainingAssignmentDto {
+  id: string;
+  merchantId: string;
+  membershipId: string;
+  staffName: string;
+  branchId: string | null;
+  branchName: string | null;
+  moduleId: string;
+  moduleCode: string;
+  moduleTitle: string;
+  moduleTitleKm: string | null;
+  category: TrainingCategory;
+  status: TrainingAssignmentStatus;
+  assignedAt: string;
+  dueAt: string | null;
+  completedAt: string | null;
+  certifiedAt: string | null;
+  expiresAt: string | null;
+  isExpiringSoon: boolean;
+  isExpired: boolean;
+  verifiedByUserId: string | null;
+  note: string | null;
+}
+
+export interface StaffSkillDto {
+  id: string;
+  membershipId: string;
+  staffName: string;
+  skillCode: string;
+  skillName: string;
+  proficiency: SkillProficiencyLevel;
+  certifiedAt: string | null;
+  expiresAt: string | null;
+  assessedByUserId: string | null;
+  note: string | null;
+  updatedAt: string;
+}
+
+export interface StaffGoalDto {
+  id: string;
+  membershipId: string;
+  staffName: string;
+  title: string;
+  description: string | null;
+  targetDate: string | null;
+  status: StaffGoalStatus;
+  progressNotes: string | null;
+  createdByUserId: string | null;
+  updatedAt: string;
+}
+
+export interface StaffPerformanceReviewDto {
+  id: string;
+  membershipId: string;
+  staffName: string;
+  branchId: string | null;
+  reviewType: PerformanceReviewType;
+  visibility: PerformanceReviewVisibility;
+  periodStart: string | null;
+  periodEnd: string | null;
+  summary: string;
+  strengths: string | null;
+  coachingNotes: string | null;
+  operationalContextJson: Record<string, unknown>;
+  authorUserId: string;
+  acknowledgedByStaffAt: string | null;
+  createdAt: string;
+}
+
+export interface StaffOperationalContextDto {
+  membershipId: string;
+  staffName: string;
+  periodStart: string;
+  periodEnd: string;
+  kdsTicketsCompleted: number;
+  verifiedHandoffsCount: number;
+  shiftsWorked: number;
+  onTimeShiftCount: number;
+  lateShiftCount: number;
+  checklistsCompleted: number;
+  disclaimer: string;
+}
+
+export interface ChecklistTemplateItemDef {
+  itemKey: string;
+  label: string;
+  labelKm?: string | null;
+  requiresEvidence: boolean;
+  sortOrder: number;
+}
+
+export interface ChecklistTemplateVersionDto {
+  id: string;
+  templateId: string;
+  versionNumber: number;
+  sopBodyEn: string;
+  sopBodyKm: string | null;
+  items: ChecklistTemplateItemDef[];
+  publishedAt: string;
+  publishedByUserId: string | null;
+}
+
+export interface ChecklistTemplateDto {
+  id: string;
+  merchantId: string;
+  branchId: string | null;
+  code: string;
+  title: string;
+  titleKm: string | null;
+  checklistType: ChecklistType;
+  recurrenceRule: ChecklistRecurrenceRule;
+  dueTimeLocal: string;
+  requiresAcknowledgment: boolean;
+  requiresManagerReview: boolean;
+  isActive: boolean;
+  latestVersion: ChecklistTemplateVersionDto | null;
+  versionsCount: number;
+  updatedAt: string;
+}
+
+export interface ChecklistRunItemDto {
+  id: string;
+  runId: string;
+  itemKey: string;
+  labelSnapshot: string;
+  labelKmSnapshot: string | null;
+  requiresEvidence: boolean;
+  isCompleted: boolean;
+  completedByUserId: string | null;
+  completedAt: string | null;
+  evidenceMediaAssetId: string | null;
+  evidenceUrl: string | null;
+  note: string | null;
+  sortOrder: number;
+}
+
+export interface ChecklistRunReviewDto {
+  id: string;
+  runId: string;
+  reviewAction: ChecklistReviewAction;
+  previousStatus: string;
+  nextStatus: string;
+  actorUserId: string;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface StaffOperationalAlertDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  branchName: string;
+  alertType: StaffOperationalAlertType;
+  sourceType: string;
+  sourceId: string;
+  recipientMembershipId: string;
+  title: string;
+  message: string;
+  messageKm: string | null;
+  dedupeKey: string;
+  notificationDeliveryId: string | null;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface ChecklistRunDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  branchName: string;
+  templateId: string;
+  templateTitle: string;
+  templateTitleKm: string | null;
+  checklistType: ChecklistType;
+  templateVersionId: string;
+  templateVersionNumber: number;
+  sopBodyEnSnapshot: string;
+  sopBodyKmSnapshot: string | null;
+  shiftId: string | null;
+  assignedMembershipId: string | null;
+  assignedStaffName: string | null;
+  localRunDate: string;
+  recurrenceSlotKey: string | null;
+  dueAt: string;
+  status: ChecklistRunStatus;
+  isOverdue: boolean;
+  acknowledgedByUserId: string | null;
+  acknowledgedAt: string | null;
+  completedByUserId: string | null;
+  completedAt: string | null;
+  reviewedByUserId: string | null;
+  reviewedAt: string | null;
+  reviewNote: string | null;
+  reopenCount: number;
+  lastReopenedByUserId: string | null;
+  lastReopenedAt: string | null;
+  lastReopenReason: string | null;
+  missedAlertSentAt: string | null;
+  reviews: ChecklistRunReviewDto[];
+  items: ChecklistRunItemDto[];
+  createdAt: string;
+}
+
+export interface EquipmentMaintenanceScheduleDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  branchName: string;
+  equipmentCode: string;
+  equipmentName: string;
+  taskType: MaintenanceTaskType;
+  title: string;
+  intervalDays: number;
+  lastCompletedAt: string | null;
+  nextDueAt: string;
+  isOverdue: boolean;
+  isActive: boolean;
+  instructions: string | null;
+}
+
+export interface EquipmentRepairTicketDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  branchName: string;
+  ticketNumber: string;
+  equipmentCode: string;
+  equipmentName: string;
+  priority: RepairTicketPriority;
+  status: RepairTicketStatus;
+  takesEquipmentOutOfService: boolean;
+  issueSummary: string;
+  technicianName: string | null;
+  technicianNotes: string | null;
+  partsCostCents: number;
+  laborCostCents: number;
+  totalServiceCostCents: number;
+  currency: SupportedCurrency;
+  reportedByUserId: string | null;
+  closedByUserId: string | null;
+  closedAt: string | null;
+  resolutionSummary: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EquipmentInspectionLogDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  branchName: string;
+  equipmentCode: string;
+  equipmentName: string;
+  scheduleId: string | null;
+  ticketId: string | null;
+  outcome: InspectionOutcome;
+  checklistSummary: string;
+  technicianNotes: string | null;
+  serviceCostCents: number;
+  inspectedByUserId: string | null;
+  inspectedAt: string;
 }

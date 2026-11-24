@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { resolveBannerImagePath, resolveProductImagePath } from '../src/lib/storage.js';
+import {
+  resolveBannerImagePath,
+  resolveProductImagePath,
+  storePrivateEvidenceBuffer
+} from '../src/lib/storage.js';
 
 const SAMPLE_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -146,5 +150,154 @@ describe('resolveProductImagePath', () => {
     await expect(
       resolveProductImagePath(configuredEnv, { slug: 'latte', imagePath: trustedUrl })
     ).resolves.toBe(trustedUrl);
+  });
+});
+
+describe('storePrivateEvidenceBuffer', () => {
+  const SAMPLE_BYTES = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64'
+  );
+
+  it('uses db_private fallback when SUPABASE_PRIVATE_EVIDENCE_BUCKET is unset even if public catalog bucket env vars are set', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const res = await storePrivateEvidenceBuffer(
+      {
+        SUPABASE_URL: 'https://ekggdqycwigwiqrqdkho.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+        SUPABASE_STORAGE_BUCKET: 'drink-images',
+        SUPABASE_PRIVATE_EVIDENCE_BUCKET: undefined
+      },
+      {
+        merchantId: 'merchant-1',
+        branchId: 'branch-1',
+        slug: 'ev-1',
+        buffer: SAMPLE_BYTES,
+        mimeType: 'image/png'
+      },
+      fetchMock
+    );
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(res.storageMode).toBe('db_private');
+    expect(res.privateBucket).toBeNull();
+    expect(res.privateObjectKey).toBeNull();
+    expect(res.contentBase64).toMatch(/^data:image\/png;base64,/);
+  });
+
+  it('fails safely with PRIVATE_STORAGE_MISCONFIGURED if SUPABASE_PRIVATE_EVIDENCE_BUCKET matches SUPABASE_STORAGE_BUCKET', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    await expect(
+      storePrivateEvidenceBuffer(
+        {
+          SUPABASE_URL: 'https://ekggdqycwigwiqrqdkho.supabase.co',
+          SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+          SUPABASE_STORAGE_BUCKET: 'drink-images',
+          SUPABASE_PRIVATE_EVIDENCE_BUCKET: 'drink-images'
+        },
+        {
+          merchantId: 'merchant-1',
+          branchId: 'branch-1',
+          slug: 'ev-2',
+          buffer: SAMPLE_BYTES,
+          mimeType: 'image/png'
+        },
+        fetchMock
+      )
+    ).rejects.toMatchObject({ code: 'PRIVATE_STORAGE_MISCONFIGURED', statusCode: 500 });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('stores evidence in dedicated SUPABASE_PRIVATE_EVIDENCE_BUCKET and verifies unauthenticated denial + service readback', async () => {
+    const uploadedObjects = new Map<string, Buffer>();
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      const urlStr = String(url);
+      const headers = new Headers(init?.headers);
+      const hasAuth = headers.get('Authorization') === 'Bearer test-service-role-key';
+      if (init?.method === 'POST' && urlStr.includes('/storage/v1/object/staff-private-evidence/')) {
+        expect(urlStr).not.toContain('drink-images');
+        const bodyBuf = Buffer.from(init.body as Uint8Array);
+        uploadedObjects.set(urlStr, bodyBuf);
+        return new Response(JSON.stringify({ Key: 'ok' }), { status: 200 });
+      }
+      if (urlStr.includes('/storage/v1/object/public/staff-private-evidence/')) {
+        return new Response('Bucket not public', { status: 400 });
+      }
+      if (urlStr.includes('/storage/v1/object/staff-private-evidence/')) {
+        if (!hasAuth) {
+          return new Response('Unauthorized', { status: 401 });
+        }
+        const buf = uploadedObjects.get(urlStr);
+        return buf
+          ? new Response(new Uint8Array(buf), {
+              status: 200,
+              headers: { 'Content-Type': 'image/png' }
+            })
+          : new Response('Not found', { status: 404 });
+      }
+      return new Response('Unexpected', { status: 404 });
+    });
+
+    const res = await storePrivateEvidenceBuffer(
+      {
+        SUPABASE_URL: 'https://ekggdqycwigwiqrqdkho.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+        SUPABASE_STORAGE_BUCKET: 'drink-images',
+        SUPABASE_PRIVATE_EVIDENCE_BUCKET: 'staff-private-evidence'
+      },
+      {
+        merchantId: 'merchant-1',
+        branchId: 'branch-1',
+        slug: 'ev-3',
+        buffer: SAMPLE_BYTES,
+        mimeType: 'image/png'
+      },
+      fetchMock
+    );
+
+    expect(res.storageMode).toBe('supabase_private');
+    expect(res.privateBucket).toBe('staff-private-evidence');
+    expect(res.privateObjectKey).toContain('merchants/merchant-1/branches/branch-1/checklists/');
+    expect(res.contentBase64).toBeNull();
+  });
+
+  it('deletes object and fails safely if dedicated bucket unexpectedly allows unauthenticated GET', async () => {
+    let deletedLeaked = false;
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      const urlStr = String(url);
+      if (init?.method === 'POST') {
+        return new Response('{}', { status: 200 });
+      }
+      if (init?.method === 'DELETE' && urlStr.includes('/storage/v1/object/public-oops/')) {
+        deletedLeaked = true;
+        return new Response('{}', { status: 200 });
+      }
+      if (urlStr.includes('/storage/v1/object/public/public-oops/')) {
+        // Simulates misconfigured public bucket returning 200 without credentials!
+        return new Response(SAMPLE_BYTES, { status: 200 });
+      }
+      return new Response('Denied', { status: 403 });
+    });
+
+    await expect(
+      storePrivateEvidenceBuffer(
+        {
+          SUPABASE_URL: 'https://ekggdqycwigwiqrqdkho.supabase.co',
+          SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+          SUPABASE_STORAGE_BUCKET: 'drink-images',
+          SUPABASE_PRIVATE_EVIDENCE_BUCKET: 'public-oops'
+        },
+        {
+          merchantId: 'merchant-1',
+          branchId: 'branch-1',
+          slug: 'ev-4',
+          buffer: SAMPLE_BYTES,
+          mimeType: 'image/png'
+        },
+        fetchMock
+      )
+    ).rejects.toMatchObject({ code: 'PRIVATE_STORAGE_BUCKET_NOT_PRIVATE', statusCode: 502 });
+
+    expect(deletedLeaked).toBe(true);
   });
 });

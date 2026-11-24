@@ -5,19 +5,25 @@ import {
   ALREADY_REDEEMED_PASS_REFUND_POLICIES,
   BRANCH_DISRUPTION_MODES,
   BRANCH_SCOPE_MODES,
+  CHECKLIST_RECURRENCE_RULES,
+  CHECKLIST_TYPES,
   DIETARY_TAGS,
   DOMAIN1_PERMISSIONS,
   EQUIPMENT_OPERATIONAL_STATUSES,
   EQUIPMENT_SIMULATION_SCENARIOS,
+  INSPECTION_OUTCOMES,
   INVENTORY_ITEM_TYPES,
   INVENTORY_LOT_STATUSES,
   INVENTORY_VALUATION_METHODS,
   INVENTORY_WASTE_REASONS,
   KDS_STATION_CODES,
   KDS_TICKET_STATUSES,
+  LEAVE_TYPES,
   LOYALTY_EARN_MILESTONES,
+  MAINTENANCE_TASK_TYPES,
   MANUAL_PAYMENT_METHODS,
   MARKETING_CONSENT_STATUSES,
+  MEDIA_FOLDERS,
   MERCHANT_STATUSES,
   OPTION_SELECTION_TYPES,
   ORDER_PRIORITY_LEVELS,
@@ -27,14 +33,25 @@ import {
   PASS_FINALIZE_MILESTONES,
   PASS_NOSHOW_POLICIES,
   PASS_PLAN_TYPES,
+  PERFORMANCE_REVIEW_TYPES,
+  PERFORMANCE_REVIEW_VISIBILITIES,
   PURCHASE_RECEIPT_QUALITY_STATUSES,
   RECIPE_UNITS,
+  REPAIR_TICKET_PRIORITIES,
+  REPAIR_TICKET_STATUSES,
+  SKILL_PROFICIENCY_LEVELS,
+  STAFF_GOAL_STATUSES,
+  STAFF_OPS_POLICY_APPROVAL_STATUSES,
   STAMP_REWARD_TYPES,
   SAAS_SUBSCRIPTION_STATUSES,
   STAFF_ROLES,
   SUPPORTED_CURRENCIES,
   SUPPORTED_LOCALES,
-  TEMPERATURE_MODES
+  TEMPERATURE_MODES,
+  TIME_PUNCH_TYPES,
+  TIP_ALLOCATION_METHODS,
+  TRAINING_ASSIGNMENT_STATUSES,
+  TRAINING_CATEGORIES
 } from './enums.js';
 import {
   PASSWORD_MAX_LENGTH,
@@ -815,7 +832,7 @@ export const upsertBranchIngredientStockSchema = z.object({
 });
 
 export const createMediaAssetSchema = z.object({
-  folder: z.enum(['drinks', 'foods', 'banners', 'logos', 'gallery']).default('drinks'),
+  folder: z.enum(MEDIA_FOLDERS).default('drinks'),
   title: z.string().trim().min(1).max(120),
   altText: z.string().trim().min(1).max(240),
   altTextKm: z.string().trim().max(240).nullable().optional(),
@@ -824,7 +841,7 @@ export const createMediaAssetSchema = z.object({
 });
 
 export const updateMediaAssetSchema = z.object({
-  folder: z.enum(['drinks', 'foods', 'banners', 'logos', 'gallery']).optional(),
+  folder: z.enum(MEDIA_FOLDERS).optional(),
   title: z.string().trim().min(1).max(120).optional(),
   altText: z.string().trim().min(1).max(240).optional(),
   altTextKm: z.string().trim().max(240).nullable().optional(),
@@ -1465,4 +1482,393 @@ export const staffLoyaltyAdjustmentSchema = z.object({
   pointsDelta: z.number().int().min(-100_000).max(100_000).default(0),
   stampsDelta: z.number().int().min(-100).max(100).default(0),
   reason: z.string().trim().min(3).max(300)
+});
+
+// ---------------------------------------------------------------------------
+// Domain 6 — Staff & Daily Operations Schemas
+// ---------------------------------------------------------------------------
+
+const localDateRegex = /^\d{4}-\d{2}-\d{2}$/;
+const hhmmRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export const updateStaffOpsPolicySchema = z.object({
+  policyApprovalStatus: z.enum(STAFF_OPS_POLICY_APPROVAL_STATUSES).optional(),
+  lateGraceMinutes: z.number().int().min(0).max(120).optional(),
+  paidBreakThresholdMinutes: z.number().int().min(0).max(120).optional(),
+  deductUnpaidBreakMinutes: z.boolean().optional(),
+  expectedBreakMinutesPerShift: z.number().int().min(0).max(180).optional(),
+  dailyOvertimeThresholdMinutes: z.number().int().min(120).max(1080).optional(),
+  weeklyOvertimeThresholdMinutes: z.number().int().min(600).max(5040).optional(),
+  missedPunchAlertAfterMinutes: z.number().int().min(15).max(1440).optional(),
+  duplicatePunchWindowSeconds: z.number().int().min(5).max(3600).optional(),
+  defaultTipAllocationMethod: z.enum(TIP_ALLOCATION_METHODS).optional(),
+  tipEligibleRoleKeys: z.array(z.string().trim().min(1).max(60)).min(1).max(20).optional(),
+  certExpiryWarningDays: z.number().int().min(1).max(365).optional(),
+  mandatoryTrainingGraceDays: z.number().int().min(0).max(365).optional()
+});
+
+export const createStaffShiftSchema = z.object({
+  branchId: z.string().uuid(),
+  membershipId: z.string().uuid(),
+  stationCode: z.enum(KDS_STATION_CODES).nullable().optional(),
+  title: z.string().trim().min(2).max(120),
+  startsAt: z.string().datetime(),
+  endsAt: z.string().datetime(),
+  expectedBreakMinutes: z.number().int().min(0).max(180).default(30),
+  notes: z.string().trim().max(300).nullable().optional(),
+  publishImmediately: z.boolean().optional().default(false)
+});
+
+export const updateStaffShiftSchema = z.object({
+  membershipId: z.string().uuid().optional(),
+  stationCode: z.enum(KDS_STATION_CODES).nullable().optional(),
+  title: z.string().trim().min(2).max(120).optional(),
+  startsAt: z.string().datetime().optional(),
+  endsAt: z.string().datetime().optional(),
+  expectedBreakMinutes: z.number().int().min(0).max(180).optional(),
+  notes: z.string().trim().max(300).nullable().optional(),
+  status: z.enum(['draft', 'published', 'canceled']).optional()
+});
+
+export const publishStaffShiftsSchema = z.object({
+  branchId: z.string().uuid(),
+  shiftIds: z.array(z.string().uuid()).min(1).max(200)
+});
+
+export const createLeaveRequestSchema = z.object({
+  branchId: z.string().uuid(),
+  leaveType: z.enum(LEAVE_TYPES),
+  startDate: z.string().regex(localDateRegex, 'Use YYYY-MM-DD date format.'),
+  endDate: z.string().regex(localDateRegex, 'Use YYYY-MM-DD date format.'),
+  reason: z.string().trim().min(3).max(400)
+});
+
+export const decideLeaveRequestSchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+  reviewNote: z.string().trim().max(300).optional()
+});
+
+export const createShiftSwapRequestSchema = z.object({
+  shiftId: z.string().uuid(),
+  targetMembershipId: z.string().uuid().nullable().optional(),
+  reason: z.string().trim().min(3).max(400)
+});
+
+export const decideShiftSwapRequestSchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+  targetMembershipId: z.string().uuid().optional(),
+  reviewNote: z.string().trim().max(300).optional()
+});
+
+export const createKioskTerminalSchema = z.object({
+  branchId: z.string().uuid(),
+  terminalCode: z.string().trim().min(2).max(40).regex(/^[A-Z0-9_-]+$/i),
+  name: z.string().trim().min(2).max(100)
+});
+
+export const setStaffKioskCredentialSchema = z.object({
+  pin: z
+    .string()
+    .trim()
+    .regex(/^\d{4,8}$/, 'PIN must be 4 to 8 digits.')
+    .optional(),
+  staffShortCode: z
+    .string()
+    .trim()
+    .min(2)
+    .max(20)
+    .regex(/^[A-Z0-9_-]+$/i, 'Short code must use letters, numbers, hyphens, or underscores.')
+    .nullable()
+    .optional(),
+  rotateQrBadge: z.boolean().optional().default(false),
+  revokeQrBadge: z.boolean().optional().default(false),
+  isActive: z.boolean().optional()
+});
+
+export const recordSelfTimePunchSchema = z.object({
+  branchId: z.string().uuid(),
+  shiftId: z.string().uuid().optional(),
+  linkedRegisterSessionId: z.string().uuid().optional(),
+  punchType: z.enum(TIME_PUNCH_TYPES),
+  idempotencyKey: z.string().trim().min(4).max(120),
+  note: z.string().trim().max(240).optional(),
+  occurredAt: z.string().datetime().optional()
+});
+
+export const recordKioskTimePunchSchema = z.object({
+  pin: z.string().trim().regex(/^\d{4,8}$/).optional(),
+  membershipId: z.string().uuid().optional(),
+  staffShortCode: z.string().trim().min(2).max(20).optional(),
+  qrToken: z.string().trim().min(8).max(256).optional(),
+  punchType: z.enum(TIME_PUNCH_TYPES),
+  shiftId: z.string().uuid().optional(),
+  linkedRegisterSessionId: z.string().uuid().optional(),
+  idempotencyKey: z.string().trim().min(4).max(120),
+  note: z.string().trim().max(240).optional()
+});
+
+export const correctTimeEntrySchema = z.object({
+  clockInAt: z.string().datetime().optional(),
+  clockOutAt: z.string().datetime().nullable().optional(),
+  breakMinutes: z.number().int().min(0).max(480).optional(),
+  linkedRegisterSessionId: z.string().uuid().nullable().optional(),
+  clearMissedFlag: z.boolean().optional().default(true),
+  reason: z.string().trim().min(5).max(400)
+});
+
+export const generateTimesheetsSchema = z.object({
+  branchId: z.string().uuid(),
+  periodStart: z.string().regex(localDateRegex),
+  periodEnd: z.string().regex(localDateRegex)
+});
+
+export const approveTimesheetSchema = z.object({
+  note: z.string().trim().max(300).optional()
+});
+
+export const resolveTimesheetOverlapSchema = z.object({
+  note: z.string().trim().min(5).max(400),
+  attendanceDecisions: z
+    .array(
+      z.object({
+        timeEntryId: z.string().uuid(),
+        targetTimesheetId: z.string().uuid().nullable(),
+        reason: z.string().trim().min(3).max(300)
+      })
+    )
+    .optional()
+    .default([]),
+  tipAllocationDecisions: z
+    .array(
+      z.object({
+        allocationId: z.string().uuid(),
+        targetTimesheetId: z.string().uuid().nullable(),
+        reason: z.string().trim().min(3).max(300)
+      })
+    )
+    .optional()
+    .default([])
+});
+
+export const assignChecklistEvidenceBranchSchema = z.object({
+  branchId: z.string().uuid(),
+  note: z.string().trim().min(3).max(300).optional()
+});
+
+export const migrateLegacyEvidenceSchema = z.object({
+  branchId: z.string().uuid().optional(),
+  assetIds: z.array(z.string().uuid()).max(100).optional(),
+  dryRun: z.boolean().optional().default(false)
+});
+
+export const createTipPoolSchema = z.object({
+  branchId: z.string().uuid(),
+  periodStart: z.string().regex(localDateRegex),
+  periodEnd: z.string().regex(localDateRegex),
+  allocationMethod: z.enum(TIP_ALLOCATION_METHODS).optional(),
+  recipientMembershipId: z.string().uuid().optional(),
+  eligibleRoleKeys: z.array(z.string().trim().min(1).max(60)).min(1).max(20).optional(),
+  note: z.string().trim().max(300).optional()
+});
+
+export const createTipAdjustmentSchema = z.object({
+  membershipId: z.string().uuid(),
+  deltaCents: z.number().int().min(-100_000).max(100_000),
+  reason: z.string().trim().min(5).max(300)
+});
+
+export const upsertTrainingModuleSchema = z.object({
+  code: z.string().trim().min(2).max(60).regex(/^[a-z0-9_-]+$/i),
+  title: z.string().trim().min(2).max(140),
+  titleKm: z.string().trim().max(160).nullable().optional(),
+  category: z.enum(TRAINING_CATEGORIES),
+  description: z.string().trim().max(1000).default(''),
+  descriptionKm: z.string().trim().max(1000).nullable().optional(),
+  isMandatory: z.boolean().default(false),
+  validityDays: z.number().int().min(1).max(3650).nullable().optional(),
+  isActive: z.boolean().optional().default(true)
+});
+
+export const assignTrainingSchema = z.object({
+  membershipId: z.string().uuid(),
+  moduleId: z.string().uuid(),
+  dueAt: z.string().datetime().nullable().optional(),
+  expiresAt: z.string().datetime().nullable().optional(),
+  note: z.string().trim().max(300).nullable().optional()
+});
+
+export const updateTrainingAssignmentSchema = z.object({
+  status: z.enum(TRAINING_ASSIGNMENT_STATUSES).optional(),
+  completedAt: z.string().datetime().nullable().optional(),
+  certifiedAt: z.string().datetime().nullable().optional(),
+  expiresAt: z.string().datetime().nullable().optional(),
+  note: z.string().trim().max(300).nullable().optional()
+});
+
+export const upsertStaffSkillSchema = z.object({
+  membershipId: z.string().uuid(),
+  skillCode: z.string().trim().min(2).max(60).regex(/^[a-z0-9_-]+$/i),
+  skillName: z.string().trim().min(2).max(120),
+  proficiency: z.enum(SKILL_PROFICIENCY_LEVELS),
+  certifiedAt: z.string().datetime().nullable().optional(),
+  expiresAt: z.string().datetime().nullable().optional(),
+  note: z.string().trim().max(300).nullable().optional()
+});
+
+export const upsertStaffGoalSchema = z.object({
+  membershipId: z.string().uuid(),
+  title: z.string().trim().min(2).max(140),
+  description: z.string().trim().max(600).nullable().optional(),
+  targetDate: z.string().regex(localDateRegex).nullable().optional(),
+  status: z.enum(STAFF_GOAL_STATUSES).optional().default('active'),
+  progressNotes: z.string().trim().max(600).nullable().optional()
+});
+
+export const createPerformanceReviewSchema = z.object({
+  membershipId: z.string().uuid(),
+  branchId: z.string().uuid().optional(),
+  reviewType: z.enum(PERFORMANCE_REVIEW_TYPES),
+  visibility: z.enum(PERFORMANCE_REVIEW_VISIBILITIES).default('manager_only_confidential'),
+  periodStart: z.string().regex(localDateRegex).nullable().optional(),
+  periodEnd: z.string().regex(localDateRegex).nullable().optional(),
+  summary: z.string().trim().min(5).max(2000),
+  strengths: z.string().trim().max(1000).nullable().optional(),
+  coachingNotes: z.string().trim().max(1000).nullable().optional(),
+  includeOperationalContext: z.boolean().optional().default(true)
+});
+
+const checklistTemplateItemInputSchema = z.object({
+  itemKey: z.string().trim().min(1).max(60).regex(/^[a-z0-9_-]+$/i),
+  label: z.string().trim().min(2).max(200),
+  labelKm: z.string().trim().max(240).nullable().optional(),
+  requiresEvidence: z.boolean().default(false),
+  sortOrder: z.number().int().min(0).max(500).default(0)
+});
+
+export const createChecklistTemplateSchema = z.object({
+  branchId: z.string().uuid().nullable().optional(),
+  code: z.string().trim().min(2).max(60).regex(/^[a-z0-9_-]+$/i),
+  title: z.string().trim().min(2).max(140),
+  titleKm: z.string().trim().max(180).nullable().optional(),
+  checklistType: z.enum(CHECKLIST_TYPES),
+  recurrenceRule: z.enum(CHECKLIST_RECURRENCE_RULES).default('daily_open'),
+  dueTimeLocal: z.string().regex(hhmmRegex).default('07:30'),
+  requiresAcknowledgment: z.boolean().default(true),
+  requiresManagerReview: z.boolean().default(true),
+  sopBodyEn: z.string().trim().min(3).max(4000),
+  sopBodyKm: z.string().trim().max(4000).nullable().optional(),
+  items: z.array(checklistTemplateItemInputSchema).min(1).max(60)
+});
+
+export const publishChecklistVersionSchema = z.object({
+  sopBodyEn: z.string().trim().min(3).max(4000),
+  sopBodyKm: z.string().trim().max(4000).nullable().optional(),
+  items: z.array(checklistTemplateItemInputSchema).min(1).max(60)
+});
+
+export const createChecklistRunSchema = z.object({
+  branchId: z.string().uuid(),
+  templateId: z.string().uuid(),
+  shiftId: z.string().uuid().nullable().optional(),
+  assignedMembershipId: z.string().uuid().nullable().optional(),
+  localRunDate: z.string().regex(localDateRegex).optional(),
+  dueAt: z.string().datetime().optional()
+});
+
+export const updateChecklistRunItemSchema = z.object({
+  isCompleted: z.boolean(),
+  note: z.string().trim().max(400).nullable().optional(),
+  evidenceMediaAssetId: z.string().uuid().nullable().optional()
+});
+
+export const uploadChecklistEvidenceSchema = z.object({
+  itemKey: z.string().trim().min(1).max(60).optional(),
+  title: z.string().trim().min(2).max(120).default('Checklist Photo Evidence'),
+  altText: z.string().trim().min(2).max(240).default('Checklist inspection evidence photo'),
+  imagePath: productImagePathSchema
+});
+
+export const reviewChecklistRunSchema = z.object({
+  decision: z.enum(['approve', 'flag']),
+  reviewNote: z.string().trim().max(400).optional()
+});
+
+export const reopenChecklistRunSchema = z.object({
+  reason: z.string().trim().min(5).max(400)
+});
+
+export const generateDueChecklistsSchema = z.object({
+  branchId: z.string().uuid().optional(),
+  localRunDate: z.string().regex(localDateRegex).optional(),
+  asOf: z.string().datetime().optional()
+});
+
+export const updateChecklistTemplateSchema = z.object({
+  branchId: z.string().uuid().nullable().optional(),
+  title: z.string().trim().min(2).max(140).optional(),
+  titleKm: z.string().trim().max(180).nullable().optional(),
+  checklistType: z.enum(CHECKLIST_TYPES).optional(),
+  recurrenceRule: z.enum(CHECKLIST_RECURRENCE_RULES).optional(),
+  dueTimeLocal: z.string().regex(hhmmRegex).optional(),
+  requiresAcknowledgment: z.boolean().optional(),
+  requiresManagerReview: z.boolean().optional(),
+  isActive: z.boolean().optional()
+});
+
+export const upsertMaintenanceScheduleSchema = z.object({
+  branchId: z.string().uuid(),
+  equipmentCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  equipmentName: z.string().trim().min(1).max(100),
+  taskType: z.enum(MAINTENANCE_TASK_TYPES),
+  title: z.string().trim().min(2).max(140),
+  intervalDays: z.number().int().min(1).max(730),
+  nextDueAt: z.string().datetime(),
+  instructions: z.string().trim().max(1000).nullable().optional(),
+  isActive: z.boolean().optional().default(true)
+});
+
+export const createRepairTicketSchema = z.object({
+  branchId: z.string().uuid(),
+  equipmentCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  equipmentName: z.string().trim().min(1).max(100),
+  assetTag: z.string().trim().max(80).nullable().optional(),
+  serialNumber: z.string().trim().max(80).nullable().optional(),
+  modelName: z.string().trim().max(120).nullable().optional(),
+  priority: z.enum(REPAIR_TICKET_PRIORITIES).default('high'),
+  takesEquipmentOutOfService: z.boolean().default(true),
+  issueSummary: z.string().trim().min(5).max(500),
+  technicianName: z.string().trim().max(120).nullable().optional(),
+  technicianNotes: z.string().trim().max(1000).nullable().optional(),
+  partsCostCents: z.number().int().min(0).max(50_000_000).optional().default(0),
+  laborCostCents: z.number().int().min(0).max(50_000_000).optional().default(0),
+  currency: z.enum(SUPPORTED_CURRENCIES).optional().default('USD')
+});
+
+export const updateRepairTicketSchema = z.object({
+  status: z.enum(['open', 'in_progress', 'awaiting_parts', 'resolved']).optional(),
+  priority: z.enum(REPAIR_TICKET_PRIORITIES).optional(),
+  takesEquipmentOutOfService: z.boolean().optional(),
+  technicianName: z.string().trim().max(120).nullable().optional(),
+  technicianNotes: z.string().trim().max(1000).nullable().optional(),
+  partsCostCents: z.number().int().min(0).max(50_000_000).optional(),
+  laborCostCents: z.number().int().min(0).max(50_000_000).optional()
+});
+
+export const closeRepairTicketSchema = z.object({
+  resolutionSummary: z.string().trim().min(5).max(600),
+  technicianNotes: z.string().trim().max(1000).nullable().optional(),
+  partsCostCents: z.number().int().min(0).max(50_000_000).optional(),
+  laborCostCents: z.number().int().min(0).max(50_000_000).optional()
+});
+
+export const createEquipmentInspectionSchema = z.object({
+  branchId: z.string().uuid(),
+  equipmentCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  equipmentName: z.string().trim().min(1).max(100),
+  scheduleId: z.string().uuid().nullable().optional(),
+  ticketId: z.string().uuid().nullable().optional(),
+  outcome: z.enum(INSPECTION_OUTCOMES),
+  checklistSummary: z.string().trim().min(3).max(600),
+  technicianNotes: z.string().trim().max(1000).nullable().optional(),
+  serviceCostCents: z.number().int().min(0).max(50_000_000).optional().default(0)
 });

@@ -7,4 +7,5 @@ export * from './rbac.js';
 export * from './receipts.js';
 export * from './schemas.js';
 export * from './servings.js';
+export * from './staffOps.js';
 export * from './types.js';

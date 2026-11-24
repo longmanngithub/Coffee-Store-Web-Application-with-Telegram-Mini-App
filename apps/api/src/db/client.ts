@@ -4,12 +4,18 @@ import * as coreSchema from './schema.js';
 import * as domain1Schema from './domain1Schema.js';
 import * as domain2Schema from './domain2Schema.js';
 import * as domain3Schema from './domain3Schema.js';
+import * as domain4Schema from './domain4Schema.js';
+import * as domain5Schema from './domain5Schema.js';
+import * as domain6Schema from './domain6Schema.js';
 
 const schema = {
   ...coreSchema,
   ...domain1Schema,
   ...domain2Schema,
-  ...domain3Schema
+  ...domain3Schema,
+  ...domain4Schema,
+  ...domain5Schema,
+  ...domain6Schema
 };
 
 export type AppDb = NodePgDatabase<typeof schema>;

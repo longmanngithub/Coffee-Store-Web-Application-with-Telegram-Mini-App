@@ -22,7 +22,7 @@ docker compose up -d --wait
 # 2. Copy environment template and fill in credentials
 cp .env.example .env
 
-# 3. Install dependencies, apply migrations (0000–0017), and seed database
+# 3. Install dependencies, apply migrations (0000–0021 in local/test), and seed database
 pnpm install
 pnpm db:migrate
 pnpm db:seed
@@ -71,7 +71,7 @@ Admins can also upload or replace individual product photos directly inside `/st
 # Build @coffee/shared, @coffee/api (dist/server.js + dist/vercel.js), and @coffee/web (dist/)
 pnpm build
 
-# Apply pending Drizzle SQL migrations (0000–0017, including multi-tenancy, OPA RBAC, Domain 2–5 schemas, FIFO layers, atomic settlements/refund claims & RLS policies)
+# Apply pending Drizzle SQL migrations (0000–0021; note: Domain 6 migrations 0018–0021 on shared/live DB require separate approval)
 DATABASE_URL="postgresql://..." pnpm db:migrate
 
 # Idempotent Kampot Coffee backfill + count/financial reconciliation (safe on existing DBs)
@@ -103,7 +103,8 @@ node apps/api/dist/server.js
   - `vercel.json` enforces `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=(self)`, static caching, and rewrites `/api/*` → `/api/index.mjs` and SPA routes → `/index.html`.
 - **Database & Storage (Supabase):**
   - Managed PostgreSQL 16 connected via Supabase Pooler (`DATABASE_URL`), with Row-Level Security (`.enableRLS()`) enabled on all application tables.
-  - Public Supabase Storage bucket (`drink-images` by default) organized into `drinks/`, `foods/`, and `banners/` prefixes (`storage.ts`).
+  - Public Supabase Storage bucket (`SUPABASE_STORAGE_BUCKET`, `drink-images` by default) organized into `drinks/`, `foods/`, and `banners/` prefixes (`storage.ts`).
+  - Staff checklist photo evidence uses either PostgreSQL private storage (`db_private`, automatic fallback when omitted) or a separate non-public `SUPABASE_PRIVATE_EVIDENCE_BUCKET` (never `SUPABASE_STORAGE_BUCKET`).
 - **GitHub Actions CI/CD (`.github/workflows/ci.yml`):**
   - `vercel.json` sets `git.deploymentEnabled.main: false` so pushes to `main` are gated by CI first.
   - Supports `push` to `main`, `pull_request` to `main`, and manual `workflow_dispatch`, with branch concurrency control (cancels stale PR runs; never cancels in-flight `main` deploys).
@@ -140,12 +141,14 @@ node apps/api/dist/server.js
 | `TELEGRAM_WEBHOOK_SECRET` | API | Secret token (`>= 16` chars, **required in production**) validated on `POST /api/webhooks/telegram`. |
 | `TELEGRAM_WEBHOOK_URL` / `TELEGRAM_BOT_USERNAME` | API | Optional webhook URL override and bot username (without `@`) for deep links. |
 | `TELEGRAM_INIT_DATA_MAX_AGE_SECONDS` | API | Replay protection window in seconds (default `900`). |
-| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_STORAGE_BUCKET` | API / Seed | Enables `sharp`-optimized WebP CDN uploads (`drink-images` bucket default). |
+| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_STORAGE_BUCKET` | API / Seed | Enables `sharp`-optimized WebP public catalog CDN uploads (`drink-images` bucket default). |
+| `SUPABASE_PRIVATE_EVIDENCE_BUCKET` | API | Optional dedicated **non-public** Supabase bucket for staff checklist evidence (distinct from `SUPABASE_STORAGE_BUCKET`); falls back cleanly to `db_private` PostgreSQL storage when unset and fails safely if misconfigured publicly. |
 | `ACTIVE_MERCHANT_SLUG` | API | Single-business deployment lock (`kampot-coffee` default). |
 | `EQUIPMENT_TELEMETRY_SECRET` | API | Optional shared secret for `X-Equipment-Telemetry-Token` device telemetry webhook authentication. |
-| `CRON_SECRET` | API | Bearer token protecting `POST /api/internal/cron/expire-unpaid-orders`. |
+| `CRON_SECRET` | API | Bearer token protecting `/api/internal/cron/expire-unpaid-orders` and `/api/internal/cron/staff-ops-checklists`. |
 | `ALLOW_SYNTHETIC_TAX_RULES` | API | Staging tax flag (defaults `true` outside `production`, `false` in `production` until statutory tax sign-off). |
 | `ALLOW_STAGING_LOYALTY_RULES` | API | Staging loyalty & drink-pass promotion flag (defaults `true` outside `production`, `false` in `production` until live reward approval). |
+| `ALLOW_STAGING_STAFF_OPS_RULES` | API | Staging staff operations / payroll fixture flag (defaults `true` outside `production`, `false` in `production` until policy sign-off). |
 | `OPA_URL` / `OPA_POLICY_PATH` | API | Optional external Open Policy Agent HTTP sidecar URL and decision path (`/v1/data/coffee/rbac` default); uses in-process compiled `rbac.wasm` when unset. |
 | `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | Seed | Initial Owner credentials. |
 | `SEED_STAFF_EMAIL` / `SEED_STAFF_PASSWORD` | Seed | Initial Barista credentials. |

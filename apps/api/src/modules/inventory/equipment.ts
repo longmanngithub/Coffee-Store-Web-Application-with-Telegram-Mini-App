@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
+  evaluateEquipmentReadinessState,
   ingestEquipmentTelemetrySchema,
   setEquipmentManualOverrideSchema,
   simulateEquipmentTelemetrySchema,
@@ -16,7 +17,7 @@ import { branchEquipmentStatus } from '../../db/domain2Schema.js';
 import { equipmentTelemetryEvents } from '../../db/domain4Schema.js';
 import { pickupLocations, products } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
-import { notFound, unauthorized } from '../../lib/errors.js';
+import { conflict, notFound, unauthorized } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
@@ -38,18 +39,20 @@ function evaluateEquipmentDto(
   now: Date = new Date()
 ): BranchEquipmentStatusDto {
   const staleAfterSec = row.staleAfterSeconds ?? policy.defaultTelemetryStaleSeconds;
-  const isTelemetrySource = row.readinessSource === 'telemetry' || row.readinessSource === 'simulator';
-  const isStale =
-    !row.manualOverrideActive &&
-    isTelemetrySource &&
-    row.lastTelemetryAt !== null &&
-    now.getTime() - row.lastTelemetryAt.getTime() > staleAfterSec * 1000;
-
-  const effectiveOperational = row.manualOverrideActive
-    ? Boolean(row.manualOverrideOperational ?? row.isOperational)
-    : isStale && policy.failClosedOnStaleTelemetry
-      ? false
-      : row.isOperational && row.operationalStatus !== 'offline';
+  const readiness = evaluateEquipmentReadinessState({
+    maintenanceRestrictionActive: row.maintenanceRestrictionActive,
+    maintenanceRestrictionReason: row.maintenanceRestrictionReason,
+    manualOverrideActive: row.manualOverrideActive,
+    manualOverrideOperational: row.manualOverrideOperational,
+    isOperational: row.isOperational,
+    operationalStatus: row.operationalStatus,
+    readinessSource: row.readinessSource,
+    lastTelemetryStatus: row.lastTelemetryStatus,
+    lastTelemetryAt: row.lastTelemetryAt,
+    staleAfterSeconds: staleAfterSec,
+    failClosedOnStaleTelemetry: policy.failClosedOnStaleTelemetry,
+    now
+  });
 
   return {
     id: row.id,
@@ -57,27 +60,27 @@ function evaluateEquipmentDto(
     branchId: row.branchId,
     equipmentCode: row.equipmentCode,
     equipmentName: row.equipmentName,
-    isOperational: effectiveOperational,
+    isOperational: readiness.effectiveOperational,
     note: row.note,
     updatedAt: row.updatedAt.toISOString(),
-    operationalStatus: (row.manualOverrideActive
-      ? 'maintenance_override'
-      : row.operationalStatus) as EquipmentOperationalStatus,
-    readinessSource: (row.manualOverrideActive
-      ? 'manual_override'
-      : row.readinessSource) as EquipmentReadinessSource,
+    operationalStatus: readiness.effectiveStatus,
+    readinessSource: readiness.effectiveSource,
     manualOverrideActive: row.manualOverrideActive,
     manualOverrideOperational: row.manualOverrideOperational,
     manualOverrideReason: row.manualOverrideReason,
     manualOverrideAt: row.manualOverrideAt?.toISOString() ?? null,
+    maintenanceRestrictionActive: row.maintenanceRestrictionActive,
+    maintenanceRestrictionReason: row.maintenanceRestrictionReason,
+    activeMaintenanceTicketId: row.activeMaintenanceTicketId,
+    assetTag: row.assetTag,
+    serialNumber: row.serialNumber,
+    modelName: row.modelName,
     lastTelemetryStatus: (row.lastTelemetryStatus as EquipmentOperationalStatus | null) ?? null,
     lastTelemetryAt: row.lastTelemetryAt?.toISOString() ?? null,
     lastSequenceNum: row.lastSequenceNum,
     staleAfterSeconds: staleAfterSec,
-    isStale,
-    staleReason: isStale
-      ? `No telemetry signal received for >${staleAfterSec}s (last signal: ${row.lastTelemetryAt?.toISOString()})`
-      : null,
+    isStale: readiness.isStale,
+    staleReason: readiness.staleReason,
     affectedProducts
   };
 }
@@ -151,6 +154,8 @@ async function processEquipmentTelemetrySignal(
     let outcome = 'applied';
     if (isOutOfOrder) {
       outcome = 'ignored_out_of_order';
+    } else if (currentEq?.maintenanceRestrictionActive) {
+      outcome = 'recorded_under_maintenance_restriction';
     } else if (currentEq?.manualOverrideActive) {
       outcome = 'recorded_under_manual_override';
     }
@@ -182,14 +187,22 @@ async function processEquipmentTelemetrySignal(
       };
     }
 
-    const nextIsOperational = currentEq?.manualOverrideActive
-      ? Boolean(currentEq.manualOverrideOperational ?? currentEq.isOperational)
-      : params.operationalStatus !== 'offline';
+    const nextIsOperational = currentEq?.maintenanceRestrictionActive
+      ? false
+      : currentEq?.manualOverrideActive
+        ? Boolean(currentEq.manualOverrideOperational ?? currentEq.isOperational)
+        : params.operationalStatus !== 'offline';
 
-    const nextReadinessSource = currentEq?.manualOverrideActive ? 'manual_override' : params.source;
-    const nextOpStatus = currentEq?.manualOverrideActive
-      ? currentEq.operationalStatus
-      : params.operationalStatus;
+    const nextReadinessSource = currentEq?.maintenanceRestrictionActive
+      ? 'maintenance_restriction'
+      : currentEq?.manualOverrideActive
+        ? 'manual_override'
+        : params.source;
+    const nextOpStatus = currentEq?.maintenanceRestrictionActive
+      ? 'out_of_service_maintenance'
+      : currentEq?.manualOverrideActive
+        ? currentEq.operationalStatus
+        : params.operationalStatus;
 
     const [saved] = await tx
       .insert(branchEquipmentStatus)
@@ -375,7 +388,7 @@ export function registerEquipmentTelemetryRoutes(
     async (request, reply) => {
       const branchId = request.query.branchId ? parseUuid(request.query.branchId, 'branchId') : undefined;
       const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
-        permission: ['catalog.availability.toggle', 'catalog.read', 'orders.read'],
+        permission: ['catalog.availability.toggle', 'catalog.read', 'orders.read', 'ops.maintenance.manage'],
         branchId
       });
       if (!scoped) return;
@@ -594,6 +607,18 @@ export function registerEquipmentTelemetryRoutes(
       )
       .limit(1);
 
+    if (
+      existing?.maintenanceRestrictionActive &&
+      body.manualOverrideActive &&
+      (body.isOperational ?? true)
+    ) {
+      throw conflict(
+        'MAINTENANCE_RESTRICTION_ACTIVE',
+        existing.maintenanceRestrictionReason ||
+          'Equipment has an active maintenance out-of-service restriction. Close the repair ticket before restoring service.'
+      );
+    }
+
     if (body.manualOverrideActive) {
       const overrideOp = body.isOperational ?? true;
       await db
@@ -630,20 +655,35 @@ export function registerEquipmentTelemetryRoutes(
           }
         });
     } else if (existing) {
-      const restoredStatus = (existing.lastTelemetryStatus ?? 'operational') as EquipmentOperationalStatus;
-      const restoredOp = restoredStatus !== 'offline';
-      await db
-        .update(branchEquipmentStatus)
-        .set({
-          manualOverrideActive: false,
-          manualOverrideOperational: null,
-          manualOverrideReason: null,
-          operationalStatus: restoredStatus,
-          readinessSource: existing.lastTelemetryAt ? 'telemetry' : 'manual_override',
-          isOperational: restoredOp,
-          updatedAt: now
-        })
-        .where(eq(branchEquipmentStatus.id, existing.id));
+      if (existing.maintenanceRestrictionActive) {
+        await db
+          .update(branchEquipmentStatus)
+          .set({
+            manualOverrideActive: false,
+            manualOverrideOperational: null,
+            manualOverrideReason: null,
+            operationalStatus: 'out_of_service_maintenance',
+            readinessSource: 'maintenance_restriction',
+            isOperational: false,
+            updatedAt: now
+          })
+          .where(eq(branchEquipmentStatus.id, existing.id));
+      } else {
+        const restoredStatus = (existing.lastTelemetryStatus ?? 'operational') as EquipmentOperationalStatus;
+        const restoredOp = restoredStatus !== 'offline';
+        await db
+          .update(branchEquipmentStatus)
+          .set({
+            manualOverrideActive: false,
+            manualOverrideOperational: null,
+            manualOverrideReason: null,
+            operationalStatus: restoredStatus,
+            readinessSource: existing.lastTelemetryAt ? 'telemetry' : 'manual_override',
+            isOperational: restoredOp,
+            updatedAt: now
+          })
+          .where(eq(branchEquipmentStatus.id, existing.id));
+      }
     }
 
     await recordAuditLog(db, {

@@ -225,3 +225,35 @@ _Avoid_: Reusing Incoming Settlement Keys Or Application-Only Duplicate Checks
 **Allowance Reservation & Pass Coverage (`loyalty_reservations`, `order_pass_redemptions`)**:
 Order-scoped holds on customer points and pass drink allowances created at checkout, finalized at the configured milestone (`verified_pickup` or `preparing`), and released across all order terminations (including post-prep staff cancellations, no-shows, and unpaid expiry) independently of prep ingredient waste.
 _Avoid_: Stranded Pass Allowances On Staff Cancel Or Non-`$0.00` Pass Totals
+
+---
+
+## Staff & Daily Operations (Domain 6)
+
+**Branch Shift & Local Attribution (`staff_shifts`, `computeLocalShiftAttribution`)**:
+Published or draft work shift scoped strictly to one merchant branch and one authorized staff member, computing `localShiftDate`, `endLocalShiftDate`, and overnight attribution (`isOvernight`) in branch-local `Asia/Phnom_Penh` (`+07:00`) while blocking overlapping assignments and approved-leave conflicts (`409`).
+_Avoid_: Treating Employee Shifts And Cash Register Sessions As The Same Record
+
+**Immutable Original Punch & Audited Correction (`staff_time_entries`, `staff_time_punches`, `staff_time_entry_corrections`)**:
+Append-only attendance event (`clock_in`, `break_start`, `break_end`, `clock_out`) preserving every original timestamp and source (`staff_portal`, `branch_kiosk_pin`, `branch_kiosk_qr`) while requiring an audited correction row (and automatic timesheet `needs_reapproval` invalidation) for manager adjustments.
+_Avoid_: Overwriting Original Punch Timestamps In Place
+
+**Branch Kiosk Terminal & Staff Credentials (`staff_kiosk_terminals`, `staff_kiosk_credentials`, `staff_short_code`)**:
+Branch-locked tablet credential (`X-Kiosk-Token`) paired once per branch device (`GET /api/staff/ops/kiosk/terminal-roster`), supporting staff selection or `staffShortCode` + masked salted `scrypt` PIN (with lockout after failed attempts) and rotated/revoked QR badge tokens for floor punches only, kept strictly separate from personal portal sessions.
+_Avoid_: Sharing Terminal Credentials On Personal Portal Forms Or Cross-Branch Kiosk Punches
+
+**Payroll-Ready Timesheet & Export Batch (`staff_timesheets`, `staff_timesheet_exports`, `staff_timesheet_export_items`, `assigned_timesheet_id`)**:
+Single-period payroll attendance and approved-tip ledger row claiming payable `staff_time_entries` and `tip_pool_allocations` exclusively via `assigned_timesheet_id`, flagging ambiguous overlaps (`ambiguous_overlap_review_required`), advancing to a linked replacement revision (`replacesRevisionNumber`, `replacedExportId`) whenever corrections or changed direct reapprovals alter exported totals, and recording immutable per-`(timesheet_id, revision_number)` payout export claims so repeat CSV/JSON downloads are distinguished cleanly from new payouts.
+_Avoid_: Double-Counting Overlapping Tip Pools Or Treating Repeat CSV Downloads As Second Payouts
+
+**Versioned SOP Checklist, Reopen Audit & Private Evidence (`checklist_templates`, `checklist_runs`, `checklist_run_reviews`, `staff_operational_alerts`, `staff_private_media_files`)**:
+Recurring branch operating procedure (`daily_open`, `daily_close`, `per_shift`, `weekly` in `Asia/Phnom_Penh`) preserving the completed template version snapshot, locking reviewed runs unless explicitly reopened via audited `checklist_run_reviews`, delivering deduplicated missed alerts to authorized branch managers, storing staff evidence privately in PostgreSQL (`db_private`) or a verified non-public `SUPABASE_PRIVATE_EVIDENCE_BUCKET` served per branch via `/api/staff/ops/checklists/evidence/:assetId`, and flagging shared catalog/variant public objects (`shared_reference_review_required`) rather than deleting them during legacy cleanup.
+_Avoid_: Publishing Staff Evidence On Public Bucket URLs Or Overwriting Concurrent Completions
+
+**Confidential Performance Evaluation (`staff_performance_reviews`)**:
+Manager-authored coaching or periodic evaluation separating `shared_with_staff` feedback (visible and acknowledgeable in self-service) from `manager_only_confidential` evaluations (never returned on `/my/*` endpoints and restricted by branch + OPA `ops.training.manage`), optionally storing read-only operational context.
+_Avoid_: Exposing Confidential Manager Evaluations In Self-Service Endpoints
+
+**Equipment Maintenance Lockout Precedence (`evaluateEquipmentReadinessState`, `equipment_repair_tickets`)**:
+Deterministic 4-tier readiness hierarchy where an open repair ticket with `takes_equipment_out_of_service = true` locks `out_of_service_maintenance` (`is_operational = false`), outranking healthy telemetry signals, stale checks, and staff manual overrides (`409 MAINTENANCE_RESTRICTION_ACTIVE`) until the repair ticket is explicitly closed.
+_Avoid_: Allowing Automated Telemetry Recovery Or Optimistic Toggles To Clear Confirmed Out-of-Service Repairs

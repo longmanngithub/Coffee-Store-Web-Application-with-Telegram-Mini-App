@@ -2,6 +2,7 @@ import { and, eq, inArray, or, isNull } from 'drizzle-orm';
 import {
   buildEffectiveOptionQuantities,
   calculateProductServingAvailability,
+  evaluateEquipmentReadinessState,
   evaluateProductWindowAvailability,
   type AvailabilityReasonCode,
   type OptionGroupDto,
@@ -495,26 +496,29 @@ export async function loadBranchAvailabilityContext(
     restrictionsByProductId,
     equipmentStatuses: equipmentStatuses.map((e) => {
       const staleSec = e.staleAfterSeconds ?? defaultStaleSec;
-      const isTelemetrySource = e.readinessSource === 'telemetry' || e.readinessSource === 'simulator';
-      const isStale =
-        !e.manualOverrideActive &&
-        isTelemetrySource &&
-        e.lastTelemetryAt !== null &&
-        now.getTime() - e.lastTelemetryAt.getTime() > staleSec * 1000;
-      const effectiveOperational = e.manualOverrideActive
-        ? Boolean(e.manualOverrideOperational ?? e.isOperational)
-        : isStale && failClosedOnStale
-          ? false
-          : e.isOperational && e.operationalStatus !== 'offline';
+      const readiness = evaluateEquipmentReadinessState({
+        maintenanceRestrictionActive: e.maintenanceRestrictionActive,
+        maintenanceRestrictionReason: e.maintenanceRestrictionReason,
+        manualOverrideActive: e.manualOverrideActive,
+        manualOverrideOperational: e.manualOverrideOperational,
+        isOperational: e.isOperational,
+        operationalStatus: e.operationalStatus,
+        readinessSource: e.readinessSource,
+        lastTelemetryStatus: e.lastTelemetryStatus,
+        lastTelemetryAt: e.lastTelemetryAt,
+        staleAfterSeconds: staleSec,
+        failClosedOnStaleTelemetry: failClosedOnStale,
+        now
+      });
       return {
         branchId: e.branchId,
         equipmentCode: e.equipmentCode,
         equipmentName: e.equipmentName,
-        isOperational: effectiveOperational,
-        note: e.note,
-        readinessSource: e.readinessSource,
+        isOperational: readiness.effectiveOperational,
+        note: readiness.restrictionNotice ?? e.note,
+        readinessSource: readiness.effectiveSource,
         manualOverrideActive: e.manualOverrideActive,
-        isStale
+        isStale: readiness.isStale
       };
     }),
     ingredientStocks: mergedStocks

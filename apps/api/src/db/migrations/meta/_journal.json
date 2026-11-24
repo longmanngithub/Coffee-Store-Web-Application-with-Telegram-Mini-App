@@ -127,6 +127,34 @@
       "when": 1796600000000,
       "tag": "0017_domain5_external_refund_claim_uniqueness",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796700000000,
+      "tag": "0018_domain6_staff_daily_operations",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796800000000,
+      "tag": "0019_domain6_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796900000000,
+      "tag": "0020_domain6_closeout_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797000000000,
+      "tag": "0021_domain6_storage_and_revision",
+      "breakpoints": true
     }
   ]
 }

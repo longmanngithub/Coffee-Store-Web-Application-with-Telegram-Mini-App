@@ -73,6 +73,16 @@ const LazyStaffLoyaltyPage = lazy(async () => {
   return { default: mod.StaffLoyaltyPage };
 });
 
+const LazyStaffOperationsPage = lazy(async () => {
+  const mod = await import('./StaffOperationsPage.js');
+  return { default: mod.StaffOperationsPage };
+});
+
+const LazyBranchKioskPage = lazy(async () => {
+  const mod = await import('./BranchKioskPage.js');
+  return { default: mod.BranchKioskPage };
+});
+
 function withStaffLazy(node: ReactNode, fallback: ReactNode) {
   return <Suspense fallback={fallback}>{node}</Suspense>;
 }
@@ -84,24 +94,37 @@ export function StaffPortalRoutes() {
   }
 
   return (
-    <StaffAuthProvider>
-      <Routes>
-        <Route path="login" element={withStaffLazy(<LazyStaffLoginPage />, <AuthPageSkeleton />)} />
-        <Route element={<StaffShell />}>
-          <Route index element={<Navigate to="dashboard" replace />} />
-          <Route path="dashboard" element={withStaffLazy(<LazyStaffDashboardPage />, <StaffDashboardSkeleton />)} />
-          <Route path="orders" element={withStaffLazy(<LazyStaffOrdersPage />, <StaffOrdersSkeleton />)} />
-          <Route path="kds" element={withStaffLazy(<LazyStaffKdsPage />, <StaffOrdersSkeleton />)} />
-          <Route path="pos" element={withStaffLazy(<LazyStaffPosPage />, <StaffOrdersSkeleton />)} />
-          <Route path="availability" element={withStaffLazy(<LazyStaffAvailabilityPage />, <StaffAvailabilitySkeleton />)} />
-          <Route path="inventory" element={withStaffLazy(<LazyStaffInventoryPage />, <StaffInventorySkeleton />)} />
-          <Route path="loyalty" element={withStaffLazy(<LazyStaffLoyaltyPage />, <StaffSettingsSkeleton />)} />
-          <Route path="menu" element={withStaffLazy(<LazyStaffMenuPage />, <StaffMenuSkeleton />)} />
-          <Route path="users" element={withStaffLazy(<LazyStaffUsersPage />, <StaffUsersSkeleton />)} />
-          <Route path="roles" element={withStaffLazy(<LazyStaffRolesPage />, <StaffUsersSkeleton />)} />
-          <Route path="settings" element={withStaffLazy(<LazyStaffSettingsPage />, <StaffSettingsSkeleton />)} />
-        </Route>
-      </Routes>
-    </StaffAuthProvider>
+    <Routes>
+      {/* Dedicated paired-tablet punch-only screen: isolated from StaffAuthProvider & StaffShell */}
+      <Route
+        path="kiosk"
+        element={withStaffLazy(<LazyBranchKioskPage />, <StaffInventorySkeleton />)}
+      />
+      <Route
+        path="*"
+        element={
+          <StaffAuthProvider>
+            <Routes>
+              <Route path="login" element={withStaffLazy(<LazyStaffLoginPage />, <AuthPageSkeleton />)} />
+              <Route element={<StaffShell />}>
+                <Route index element={<Navigate to="dashboard" replace />} />
+                <Route path="dashboard" element={withStaffLazy(<LazyStaffDashboardPage />, <StaffDashboardSkeleton />)} />
+                <Route path="orders" element={withStaffLazy(<LazyStaffOrdersPage />, <StaffOrdersSkeleton />)} />
+                <Route path="kds" element={withStaffLazy(<LazyStaffKdsPage />, <StaffOrdersSkeleton />)} />
+                <Route path="pos" element={withStaffLazy(<LazyStaffPosPage />, <StaffOrdersSkeleton />)} />
+                <Route path="availability" element={withStaffLazy(<LazyStaffAvailabilityPage />, <StaffAvailabilitySkeleton />)} />
+                <Route path="inventory" element={withStaffLazy(<LazyStaffInventoryPage />, <StaffInventorySkeleton />)} />
+                <Route path="loyalty" element={withStaffLazy(<LazyStaffLoyaltyPage />, <StaffSettingsSkeleton />)} />
+                <Route path="operations" element={withStaffLazy(<LazyStaffOperationsPage />, <StaffInventorySkeleton />)} />
+                <Route path="menu" element={withStaffLazy(<LazyStaffMenuPage />, <StaffMenuSkeleton />)} />
+                <Route path="users" element={withStaffLazy(<LazyStaffUsersPage />, <StaffUsersSkeleton />)} />
+                <Route path="roles" element={withStaffLazy(<LazyStaffRolesPage />, <StaffUsersSkeleton />)} />
+                <Route path="settings" element={withStaffLazy(<LazyStaffSettingsPage />, <StaffSettingsSkeleton />)} />
+              </Route>
+            </Routes>
+          </StaffAuthProvider>
+        }
+      />
+    </Routes>
   );
 }

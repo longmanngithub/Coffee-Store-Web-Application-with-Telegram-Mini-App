@@ -28,7 +28,7 @@ export type AvailabilityReasonCode = (typeof AVAILABILITY_REASON_CODES)[number];
 export const CMS_PUBLISH_STATUSES = ['draft', 'scheduled', 'published'] as const;
 export type CmsPublishStatus = (typeof CMS_PUBLISH_STATUSES)[number];
 
-export const MEDIA_FOLDERS = ['drinks', 'foods', 'banners', 'logos', 'gallery'] as const;
+export const MEDIA_FOLDERS = ['drinks', 'foods', 'banners', 'logos', 'gallery', 'checklists'] as const;
 export type MediaFolder = (typeof MEDIA_FOLDERS)[number];
 
 export const CUSTOM_DOMAIN_VERIFICATION_STATUSES = ['pending_dns', 'verified', 'failed'] as const;
@@ -359,7 +359,13 @@ export const DOMAIN1_PERMISSIONS = [
   'customers.read',
   'customers.privacy.manage',
   'audit.read',
-  'notifications.read'
+  'notifications.read',
+  'ops.self.access',
+  'ops.schedules.manage',
+  'ops.payroll.manage',
+  'ops.training.manage',
+  'ops.checklists.manage',
+  'ops.maintenance.manage'
 ] as const;
 export type Domain1Permission = (typeof DOMAIN1_PERMISSIONS)[number];
 
@@ -588,14 +594,16 @@ export const EQUIPMENT_OPERATIONAL_STATUSES = [
   'operational',
   'degraded',
   'offline',
-  'maintenance_override'
+  'maintenance_override',
+  'out_of_service_maintenance'
 ] as const;
 export type EquipmentOperationalStatus = (typeof EQUIPMENT_OPERATIONAL_STATUSES)[number];
 
 export const EQUIPMENT_READINESS_SOURCES = [
   'manual_override',
   'telemetry',
-  'simulator'
+  'simulator',
+  'maintenance_restriction'
 ] as const;
 export type EquipmentReadinessSource = (typeof EQUIPMENT_READINESS_SOURCES)[number];
 
@@ -673,3 +681,217 @@ export const PASS_REDEMPTION_STATUSES = [
   'reversed'
 ] as const;
 export type PassRedemptionStatus = (typeof PASS_REDEMPTION_STATUSES)[number];
+
+// ---------------------------------------------------------------------------
+// Domain 6 — Staff & Daily Operations Enums
+// ---------------------------------------------------------------------------
+
+export const STAFF_OPS_POLICY_APPROVAL_STATUSES = [
+  'configured_staging_pending_approval',
+  'approved_live'
+] as const;
+export type StaffOpsPolicyApprovalStatus = (typeof STAFF_OPS_POLICY_APPROVAL_STATUSES)[number];
+
+export const SHIFT_STATUSES = ['draft', 'published', 'completed', 'canceled'] as const;
+export type ShiftStatus = (typeof SHIFT_STATUSES)[number];
+
+export const LEAVE_TYPES = ['annual', 'sick', 'unpaid', 'emergency', 'other'] as const;
+export type LeaveType = (typeof LEAVE_TYPES)[number];
+
+export const LEAVE_REQUEST_STATUSES = ['pending', 'approved', 'rejected', 'canceled'] as const;
+export type LeaveRequestStatus = (typeof LEAVE_REQUEST_STATUSES)[number];
+
+export const SHIFT_SWAP_STATUSES = [
+  'pending_manager_approval',
+  'approved',
+  'rejected',
+  'canceled'
+] as const;
+export type ShiftSwapStatus = (typeof SHIFT_SWAP_STATUSES)[number];
+
+export const TIME_ENTRY_STATUSES = [
+  'clocked_in',
+  'on_break',
+  'clocked_out',
+  'missed_clock_out',
+  'corrected'
+] as const;
+export type TimeEntryStatus = (typeof TIME_ENTRY_STATUSES)[number];
+
+export const TIME_PUNCH_TYPES = ['clock_in', 'break_start', 'break_end', 'clock_out'] as const;
+export type TimePunchType = (typeof TIME_PUNCH_TYPES)[number];
+
+export const TIME_PUNCH_SOURCES = ['staff_portal', 'branch_kiosk_pin', 'branch_kiosk_qr'] as const;
+export type TimePunchSource = (typeof TIME_PUNCH_SOURCES)[number];
+
+export const TIMESHEET_STATUSES = [
+  'draft',
+  'approved',
+  'exported',
+  'needs_reapproval'
+] as const;
+export type TimesheetStatus = (typeof TIMESHEET_STATUSES)[number];
+
+export const TIMESHEET_OVERLAP_REVIEW_STATUSES = [
+  'clean',
+  'ambiguous_overlap_review_required',
+  'resolved'
+] as const;
+export type TimesheetOverlapReviewStatus = (typeof TIMESHEET_OVERLAP_REVIEW_STATUSES)[number];
+
+export const CHECKLIST_REVIEW_ACTIONS = ['approve', 'flag', 'reopen'] as const;
+export type ChecklistReviewAction = (typeof CHECKLIST_REVIEW_ACTIONS)[number];
+
+export const STAFF_OPERATIONAL_ALERT_TYPES = [
+  'checklist_missed',
+  'leave_overlap',
+  'payroll_overlap',
+  'maintenance'
+] as const;
+export type StaffOperationalAlertType = (typeof STAFF_OPERATIONAL_ALERT_TYPES)[number];
+
+export const PRIVATE_MEDIA_STORAGE_MODES = [
+  'db_private',
+  'supabase_private',
+  'legacy_public_revoked'
+] as const;
+export type PrivateMediaStorageMode = (typeof PRIVATE_MEDIA_STORAGE_MODES)[number];
+
+export const PRIVATE_MEDIA_BRANCH_OWNERSHIP_STATUSES = [
+  'verified',
+  'missing_branch',
+  'ambiguous_branch'
+] as const;
+export type PrivateMediaBranchOwnershipStatus =
+  (typeof PRIVATE_MEDIA_BRANCH_OWNERSHIP_STATUSES)[number];
+
+export const PRIVATE_MEDIA_MIGRATION_STEPS = [
+  'pending',
+  'copied_to_private',
+  'verified_private_read',
+  'reference_updated',
+  'public_revocation_verified',
+  'shared_reference_review_required',
+  'complete',
+  'failed',
+  'branch_review_required'
+] as const;
+export type PrivateMediaMigrationStep = (typeof PRIVATE_MEDIA_MIGRATION_STEPS)[number];
+
+export const TIMESHEET_EXPORT_ITEM_KINDS = [
+  'payout_initial',
+  'payout_repeat',
+  'preview_draft'
+] as const;
+export type TimesheetExportItemKind = (typeof TIMESHEET_EXPORT_ITEM_KINDS)[number];
+
+export const TIMESHEET_EXPORT_BATCH_COMPOSITIONS = [
+  'initial',
+  'repeat',
+  'mixed',
+  'preview'
+] as const;
+export type TimesheetExportBatchComposition =
+  (typeof TIMESHEET_EXPORT_BATCH_COMPOSITIONS)[number];
+
+export const TIP_ALLOCATION_METHODS = ['hours_worked', 'equal_split', 'individual'] as const;
+export type TipAllocationMethod = (typeof TIP_ALLOCATION_METHODS)[number];
+
+export const TIP_POOL_STATUSES = ['draft', 'approved', 'voided'] as const;
+export type TipPoolStatus = (typeof TIP_POOL_STATUSES)[number];
+
+export const TRAINING_CATEGORIES = [
+  'espresso_craft',
+  'food_safety',
+  'pos_cash',
+  'customer_service',
+  'equipment_care',
+  'safety_compliance'
+] as const;
+export type TrainingCategory = (typeof TRAINING_CATEGORIES)[number];
+
+export const TRAINING_ASSIGNMENT_STATUSES = [
+  'assigned',
+  'in_progress',
+  'completed',
+  'expired',
+  'waived'
+] as const;
+export type TrainingAssignmentStatus = (typeof TRAINING_ASSIGNMENT_STATUSES)[number];
+
+export const SKILL_PROFICIENCY_LEVELS = [
+  'trainee',
+  'competent',
+  'proficient',
+  'trainer_certified'
+] as const;
+export type SkillProficiencyLevel = (typeof SKILL_PROFICIENCY_LEVELS)[number];
+
+export const STAFF_GOAL_STATUSES = ['active', 'achieved', 'archived'] as const;
+export type StaffGoalStatus = (typeof STAFF_GOAL_STATUSES)[number];
+
+export const PERFORMANCE_REVIEW_TYPES = [
+  'coaching_feedback',
+  'periodic_evaluation',
+  'certification_check'
+] as const;
+export type PerformanceReviewType = (typeof PERFORMANCE_REVIEW_TYPES)[number];
+
+export const PERFORMANCE_REVIEW_VISIBILITIES = [
+  'shared_with_staff',
+  'manager_only_confidential'
+] as const;
+export type PerformanceReviewVisibility = (typeof PERFORMANCE_REVIEW_VISIBILITIES)[number];
+
+export const CHECKLIST_TYPES = [
+  'opening',
+  'closing',
+  'cleaning',
+  'mid_shift',
+  'equipment_safety'
+] as const;
+export type ChecklistType = (typeof CHECKLIST_TYPES)[number];
+
+export const CHECKLIST_RECURRENCE_RULES = [
+  'daily_open',
+  'daily_close',
+  'per_shift',
+  'weekly',
+  'ad_hoc'
+] as const;
+export type ChecklistRecurrenceRule = (typeof CHECKLIST_RECURRENCE_RULES)[number];
+
+export const CHECKLIST_RUN_STATUSES = [
+  'pending',
+  'acknowledged',
+  'in_progress',
+  'completed',
+  'missed',
+  'reviewed_approved',
+  'reviewed_flagged'
+] as const;
+export type ChecklistRunStatus = (typeof CHECKLIST_RUN_STATUSES)[number];
+
+export const MAINTENANCE_TASK_TYPES = [
+  'daily_backflush',
+  'weekly_descaling',
+  'filter_replacement',
+  'calibration',
+  'safety_inspection'
+] as const;
+export type MaintenanceTaskType = (typeof MAINTENANCE_TASK_TYPES)[number];
+
+export const REPAIR_TICKET_PRIORITIES = ['low', 'medium', 'high', 'critical'] as const;
+export type RepairTicketPriority = (typeof REPAIR_TICKET_PRIORITIES)[number];
+
+export const REPAIR_TICKET_STATUSES = [
+  'open',
+  'in_progress',
+  'awaiting_parts',
+  'resolved',
+  'closed'
+] as const;
+export type RepairTicketStatus = (typeof REPAIR_TICKET_STATUSES)[number];
+
+export const INSPECTION_OUTCOMES = ['pass', 'conditional_pass', 'fail_out_of_service'] as const;
+export type InspectionOutcome = (typeof INSPECTION_OUTCOMES)[number];

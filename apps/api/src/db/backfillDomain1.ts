@@ -62,7 +62,13 @@ export const DEFAULT_ROLE_TEMPLATES: Array<{
       'reports.revenue.read',
       'customers.read',
       'audit.read',
-      'notifications.read'
+      'notifications.read',
+      'ops.self.access',
+      'ops.schedules.manage',
+      'ops.payroll.manage',
+      'ops.training.manage',
+      'ops.checklists.manage',
+      'ops.maintenance.manage'
     ]
   },
   {
@@ -76,7 +82,8 @@ export const DEFAULT_ROLE_TEMPLATES: Array<{
       'orders.read',
       'payments.read',
       'payments.verify',
-      'payments.record_manual'
+      'payments.record_manual',
+      'ops.self.access'
     ]
   },
   {
@@ -93,7 +100,8 @@ export const DEFAULT_ROLE_TEMPLATES: Array<{
       'orders.cancel',
       'orders.issue_alert',
       'orders.notes.write',
-      'payments.read'
+      'payments.read',
+      'ops.self.access'
     ]
   },
   {
@@ -110,7 +118,9 @@ export const DEFAULT_ROLE_TEMPLATES: Array<{
       'payments.verify',
       'payments.correct',
       'reports.revenue.read',
-      'audit.read'
+      'audit.read',
+      'ops.self.access',
+      'ops.payroll.manage'
     ]
   }
 ];

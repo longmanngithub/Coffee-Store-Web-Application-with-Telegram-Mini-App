@@ -137,7 +137,7 @@ telegram-bot/
 │   │       ├── lib/
 │   │       │   ├── auth.ts              # Better Auth config (Drizzle adapter, admin plugin, OAuth, scrypt)
 │   │       │   ├── email.ts             # Nodemailer Gmail SMTP sender (verification, OTP, reset, order status, alerts)
-│   │       │   ├── storage.ts           # sharp WebP processing + Supabase Storage CDN uploader + local fallback
+│   │       │   ├── storage.ts           # sharp WebP processing, public catalog CDN uploader & dedicated private bucket / db_private evidence storage + revocation
 │   │       │   ├── pricing.ts           # Authoritative USD/KHR pricing, bundle allocation, synthetic tax gate & iced-only option enforcement
 │   │       │   ├── availability.ts      # Unified Domain 2 availability engine (branch overrides, ICT windows, restrictions, pilot equipment/stock)
 │   │       │   ├── crypto.ts            # Session tokens & SHA-256 hashing
@@ -162,6 +162,7 @@ telegram-bot/
 │   │       │   ├── privacy/             # Consent tracking, verified export & PII anonymization
 │   │       │   ├── realtime/            # OrderRealtimeHub + tenant/branch-scoped SSE routes
 │   │       │   ├── staff/               # routes.ts, capacityAndKds.ts (capacity, KDS bumps, packaging), rbacRoutes.ts, customers.ts
+│   │       │   ├── staffOps/            # Domain 6 (scheduling.ts, attendance.ts, payrollAndTips.ts, trainingAndPerformance.ts, checklists.ts, maintenance.ts, helpers.ts, routes.ts)
 │   │       │   ├── store/               # /api/store, /api/locations, branch settings & exchange rates
 │   │       │   ├── storefront/          # CMS collections, published pages, redirects, XML sitemap & custom domain DNS/HTTPS
 │   │       │   ├── telegram/            # initData/widget HMAC verify, bot webhook, editable receipt notifier, setupBot.ts
@@ -189,7 +190,7 @@ telegram-bot/
 │           │   ├── orders/              # OrdersPage, ReorderAction, OrderDetailPage (tracker, map sheet, Pickup PIN/QR card, non-completing Slide ack, ReceiptPrinter)
 │           │   ├── map/                 # StoreMapPage (OpenFreeMap + MapLibre GL JS + Nominatim + geo.ts)
 │           │   ├── legal/               # LegalPage (/legal/terms, /legal/privacy, /legal/compliance)
-│           │   └── staff/               # StaffDashboardPage, StaffOrdersPage, StaffKdsPage (/staff/kds), StaffPosPage (/staff/pos), StaffAvailabilityPage (makeable servings & limiting ingredient), StaffInventoryPage (/staff/inventory), StaffLoyaltyPage (/staff/loyalty), StaffMenuPage, StaffCatalogTools, StaffCommerceTools, StaffUsersPage, StaffRolesPage, StaffSettingsPage
+│           │   └── staff/               # StaffDashboardPage, StaffOperationsPage (/staff/operations), BranchKioskPage (/staff/kiosk), StaffOrdersPage, StaffKdsPage (/staff/kds), StaffPosPage (/staff/pos), StaffAvailabilityPage, StaffInventoryPage (/staff/inventory), StaffLoyaltyPage (/staff/loyalty), StaffMenuPage, StaffCatalogTools, StaffCommerceTools, StaffUsersPage, StaffRolesPage, StaffSettingsPage, ops/*
 │           ├── layouts/                 # CustomerShell & StaffShell (formatted role badge beside logo)
 │           └── router.tsx               # Lazy-loaded routes supporting Kampot Coffee, /rewards, /pages/:slug, /m/kampot-coffee/*, and deferred redirects
 ```
@@ -199,7 +200,7 @@ Only `apps/web/src/platform/telegram.ts` may access `window.Telegram.WebApp`. Al
 
 ---
 
-## 3. PostgreSQL Schema Specification (Migrations `0000`–`0017`, RLS Enabled)
+## 3. PostgreSQL Schema Specification (Migrations `0000`–`0021`, RLS Enabled)
 
 All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD` cents + converted `KHR` riel snapshots). All domain tables enable PostgreSQL Row-Level Security (`.enableRLS()`) to block unauthorized PostgREST/anon access on Supabase.
 
@@ -223,6 +224,8 @@ All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD
    - `merchant_inventory_policies`, `inventory_items`, `inventory_locations` (`central_warehouse` + per-branch stockrooms), `inventory_lots` (lot number, expiry, status, micro-cent cost), `order_inventory_requirements` (frozen snapshots at checkout), `order_inventory_allocations`, `inventory_movements` (idempotent double-entry ledger), `inventory_fifo_cost_layers` & `inventory_fifo_consumptions` (`0013` physical-expiry-independent FIFO cost tracking), `suppliers`, `supplier_catalog_items`, `inventory_purchase_orders` & `inventory_purchase_receipts`, `inventory_transfers`, `inventory_batches`, `inventory_physical_counts`, `inventory_waste_logs`, `inventory_cost_adjustments`, and `branch_equipment_status` / `equipment_telemetry_events`.
 7. **Domain 5 Loyalty, Drink Passes, Canonical Settlements & Refund Claims (`0014`–`0017`):**
    - `loyalty_program_configs`, `customer_loyalty_wallets`, `loyalty_point_transactions`, `customer_stamp_cards`, `loyalty_reward_vouchers`, `loyalty_reservations`, `drink_pass_plans`, `customer_pass_purchases` (`terms_snapshot`, `settlement_key`, `settlement_review_status`, `refund_settlement_key`, `refund_review_status`), `customer_drink_passes`, `order_pass_redemptions`, `payment_settlements` (`0016` cross-path uniqueness across order & pass grants), and `pass_refund_claims` (`0017` atomic external refund reference claims).
+8. **Domain 6 Staff & Daily Operations (`0018`–`0021`):**
+   - `staff_ops_policies`, `staff_shifts`, `staff_leave_requests`, `staff_shift_swap_requests`, `staff_kiosk_terminals`, `staff_kiosk_credentials`, `staff_time_entries`, `staff_time_punches`, `staff_time_entry_corrections`, `staff_timesheets`, `staff_timesheet_exports`, `staff_timesheet_export_items`, `tip_pools`, `tip_pool_allocations`, `tip_adjustments`, `tip_pool_source_orders`, `training_modules`, `staff_training_assignments`, `staff_skills`, `staff_goals`, `staff_performance_reviews`, `checklist_templates`, `checklist_template_versions`, `checklist_runs`, `checklist_run_items`, `checklist_run_reviews`, `staff_operational_alerts`, `staff_private_media_files`, `equipment_maintenance_schedules`, `equipment_repair_tickets`, and `equipment_inspection_logs` (31 Domain 6 RLS tables + additive maintenance lockout columns on `branch_equipment_status`).
 
 ---
 
@@ -295,7 +298,22 @@ stateDiagram-v2
 
 ---
 
-## 8. Security Controls & Production Operations
+## 8. Staff & Daily Operations (Domain 6)
+
+- **Scheduling, Attendance & Branch Kiosks (`modules/staffOps/scheduling.ts`, `attendance.ts`):**
+  - Managers create, edit, and publish branch shifts (`Asia/Phnom_Penh` ICT attribution supporting overnight shifts) using unified `FOR UPDATE` scheduling conflict checks (`assertNoShiftSchedulingConflicts`); leave approvals block (`409`) with affected shift summaries when assigned shifts overlap, and stale swap approvals (`409 STALE_SHIFT_SWAP`) are rejected atomically.
+  - Supports self-service clock-in/break/clock-out (rejecting kiosk terminal tokens) and paired shared-tablet floor punches on dedicated unauthenticated-shell `/staff/kiosk` (`/kiosk` redirect) via `X-Kiosk-Token` (`terminal-roster`, `staffShortCode`/member + masked PIN `scrypt` lockout, or QR badge scan/fallback) with terminal rotation, revocation, input clearing, and `403` isolation on staff management routes (`requireScopedStaff`).
+- **Payroll-Ready Timesheets & Verified Tip Reconciliation (`modules/staffOps/payrollAndTips.ts`):**
+  - Enforces single-period ownership (`assigned_timesheet_id`) across attendance entries and approved tip allocations (`ambiguous_overlap_review_required` resolved explicitly via `/api/staff/ops/timesheets/overlaps` + `resolve-overlap`), per-`(timesheet_id, revision_number)` payout-initial uniqueness (`staff_timesheet_export_items_payout_initial_uq`), mixed-batch row classification (`INITIAL_EXPORT`, `REPEAT_DOWNLOAD`, `PREVIEW_DRAFT`), replacement revision creation when direct reapproval changes exported payable totals (linking `replacesRevisionNumber` and `replacedExportId` across CSV and JSON while preserving prior snapshots), and `needs_reapproval` + `revisionNumber + 1` on post-export corrections.
+  - Reconciles tip pools strictly from completed, `real_external` + `staff_verified` orders while excluding Stripe Sandbox, unverified webhooks, refunds, and `service_charge_cents`, supporting audited adjustments and approval.
+- **Training, Versioned Checklists & Equipment Maintenance Lockout (`trainingAndPerformance.ts`, `checklists.ts`, `maintenance.ts`):**
+  - Tracks mandatory modules, expiry warnings (`certExpiryWarningDays`), skills, goals, shared coaching vs `manager_only_confidential` evaluations, and read-only operational context metrics.
+  - Generates idempotent recurring runs (`recurrence_slot_key` + ICT `dueTimeLocal`), exposes `CRON_SECRET`-authenticated `/api/internal/cron/staff-ops-checklists` (live cron timer inactive until approval), delivers deduplicated branch-manager alerts (`staff_operational_alerts`), enforces `completed -> reviewed_*` locks with audited `reopen` (`checklist_run_reviews`), and isolates evidence privately in PostgreSQL (`db_private`) or a verified non-public `SUPABASE_PRIVATE_EVIDENCE_BUCKET` (never `SUPABASE_STORAGE_BUCKET`) served only via branch-scoped `/api/staff/ops/checklists/evidence/:assetId`, with branch-scoped retry-safe migration that preserves shared catalog/variant URLs (`shared_reference_review_required`).
+  - Connects out-of-service repair tickets to `branch_equipment_status` and `evaluateEquipmentReadinessState`, enforcing `maintenance_restriction > manual_override > stale > telemetry` across `/api/menu`, `/api/orders`, `/api/staff/pos/orders`, telemetry ingestion, and branch SSE updates.
+
+---
+
+## 9. Security Controls & Production Operations
 
 - **Security Hardening:** Helmet CSP (`frame-ancestors` `'self'`, `https://web.telegram.org`, `https://*.telegram.org`), CORS + CSRF Origin checks, `pino` redaction, auth rate limiting & lockout, `sharp` EXIF stripping & WebP sanitization (`storage.ts`), `DOMPurify` banner sanitization, and PostgreSQL RLS on all application tables.
 - **Performance:** Gzip response compression (Node server), route-level code splitting (`React.lazy`), `Cache-Control: no-store` on `/api/auth/*`, and `pg_trgm` GIN indexes for fast EN/KM menu & branch filtering.

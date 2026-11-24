@@ -16,6 +16,12 @@ import type {
   BranchProductOverrideDto,
   CartDto,
   CategoryDto,
+  ChecklistRecurrenceRule,
+  ChecklistRunDto,
+  ChecklistRunStatus,
+  ChecklistTemplateDto,
+  ChecklistTemplateItemDef,
+  ChecklistType,
   CustomerDto,
   CustomerFavoriteDto,
   CustomerLoyaltySummaryDto,
@@ -27,8 +33,15 @@ import type {
   DiscoveryMerchantDto,
   DiscoveryProductDto,
   EquipmentBranchOverviewDto,
+  EquipmentInspectionLogDto,
+  EquipmentMaintenanceScheduleDto,
   EquipmentOperationalStatus,
+  EquipmentRepairTicketDto,
   EquipmentSimulationScenario,
+  EvidenceMigrationAssetStatusDto,
+  EvidenceMigrationExecutionResultDto,
+  EvidenceMigrationStatusResponseDto,
+  InspectionOutcome,
   InventoryCostAdjustmentDto,
   InventoryCountSessionDto,
   InventoryItemDto,
@@ -44,10 +57,13 @@ import type {
   KdsStationCode,
   KdsStationTicketDto,
   KdsTicketStatus,
+  LeaveRequestStatus,
+  LeaveType,
   LoyaltyLedgerEntryDto,
   LoyaltyProgramConfigDto,
   LoyaltyRedemptionPreviewDto,
   LoyaltyTierDto,
+  MaintenanceTaskType,
   ManualPaymentMethod,
   MarketingConsentStatus,
   MediaAssetDto,
@@ -75,6 +91,7 @@ import type {
   OrderRefundMethod,
   OrderStatus,
   PackagingItemStatus,
+  PayrollOverlapDisputesResponseDto,
   PassFinalizeMilestone,
   PassNoShowPolicy,
   PassPlanDto,
@@ -85,6 +102,8 @@ import type {
   PaymentProvidersConfigDto,
   PaymentReconciliationSummaryDto,
   PaymentVerificationRecordDto,
+  PerformanceReviewType,
+  PerformanceReviewVisibility,
   PickupLocationDto,
   PilotAvailabilityOverviewDto,
   PlatformRole,
@@ -98,6 +117,38 @@ import type {
   ProductDetailDto,
   ProductDirectCostBreakdownDto,
   ProductRecipeItemDto,
+  RepairTicketPriority,
+  RepairTicketStatus,
+  ShiftStatus,
+  ShiftSwapStatus,
+  SkillProficiencyLevel,
+  StaffGoalDto,
+  StaffGoalStatus,
+  StaffKioskTerminalDto,
+  StaffKioskTerminalRosterDto,
+  StaffLeaveRequestDto,
+  StaffOperationalAlertDto,
+  StaffOperationalContextDto,
+  StaffOpsPolicyConfigDto,
+  StaffOpsRosterMemberDto,
+  StaffPerformanceReviewDto,
+  StaffShiftDto,
+  StaffShiftSwapRequestDto,
+  StaffSkillDto,
+  StaffTimeEntryDto,
+  StaffTimesheetDto,
+  StaffTimesheetExportBatchDto,
+  StaffTimesheetExportRowDto,
+  StaffTrainingAssignmentDto,
+  TipAllocationMethod,
+  TipPoolDto,
+  TipReconciliationPreviewDto,
+  TimePunchSource,
+  TimePunchType,
+  TimesheetExportBatchComposition,
+  TrainingAssignmentStatus,
+  TrainingCategory,
+  TrainingModuleDto,
   ProductSummaryDto,
   PromoBannerDto,
   PurchaseOrderDto,
@@ -223,6 +274,40 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   return json as T;
+}
+
+async function requestText(path: string, init: RequestInit = {}): Promise<string> {
+  const headers = new Headers(init.headers);
+  if (telegramSessionToken && !headers.has('authorization')) {
+    headers.set('authorization', `Bearer ${telegramSessionToken}`);
+  }
+  if (!headers.has('x-merchant-slug')) {
+    headers.set('x-merchant-slug', resolveClientMerchantSlug());
+  }
+  if (!headers.has('x-locale')) {
+    headers.set('x-locale', clientLocale);
+  }
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+    credentials: 'include'
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    let envelope: ApiErrorEnvelope | null = null;
+    try {
+      envelope = JSON.parse(text) as ApiErrorEnvelope;
+    } catch {
+      envelope = null;
+    }
+    throw new ApiClientError(
+      res.status,
+      envelope?.error?.code ?? `HTTP_${res.status}`,
+      envelope?.error?.message ?? 'Request failed. Please try again.',
+      envelope?.error?.details
+    );
+  }
+  return text;
 }
 
 export interface StaffMenuResponse {
@@ -2330,6 +2415,793 @@ export const api = {
     history: (branchId?: string) =>
       request<{ ledgerEntries: LoyaltyLedgerEntryDto[]; redemptions: unknown[] }>(
         `/api/staff/loyalty/history${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
+      )
+  },
+
+  staffOps: {
+    getPolicy: () => request<{ policy: StaffOpsPolicyConfigDto }>('/api/staff/ops/policy'),
+    updatePolicy: (
+      payload: Partial<
+        Pick<
+          StaffOpsPolicyConfigDto,
+          | 'policyApprovalStatus'
+          | 'branchTimezone'
+          | 'lateGraceMinutes'
+          | 'paidBreakThresholdMinutes'
+          | 'deductUnpaidBreakMinutes'
+          | 'expectedBreakMinutesPerShift'
+          | 'dailyOvertimeThresholdMinutes'
+          | 'weeklyOvertimeThresholdMinutes'
+          | 'missedPunchAlertAfterMinutes'
+          | 'duplicatePunchWindowSeconds'
+          | 'defaultTipAllocationMethod'
+          | 'tipEligibleRoleKeys'
+          | 'certExpiryWarningDays'
+          | 'mandatoryTrainingGraceDays'
+        >
+      >
+    ) =>
+      request<{ policy: StaffOpsPolicyConfigDto }>('/api/staff/ops/policy', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }),
+    listRoster: (branchId?: string) =>
+      request<{ roster: StaffOpsRosterMemberDto[] }>(
+        `/api/staff/ops/roster${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
+      ),
+    listShifts: (params?: {
+      branchId?: string;
+      fromDate?: string;
+      toDate?: string;
+      status?: ShiftStatus;
+      membershipId?: string;
+    }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.fromDate) qs.set('fromDate', params.fromDate);
+      if (params?.toDate) qs.set('toDate', params.toDate);
+      if (params?.status) qs.set('status', params.status);
+      if (params?.membershipId) qs.set('membershipId', params.membershipId);
+      const q = qs.toString();
+      return request<{ shifts: StaffShiftDto[] }>(`/api/staff/ops/shifts${q ? `?${q}` : ''}`);
+    },
+    getMySchedule: () =>
+      request<{
+        shifts: StaffShiftDto[];
+        leaveRequests: StaffLeaveRequestDto[];
+        swaps: StaffShiftSwapRequestDto[];
+      }>('/api/staff/ops/my/schedule'),
+    createShift: (payload: {
+      branchId: string;
+      membershipId: string;
+      stationCode?: KdsStationCode | null;
+      title: string;
+      startsAt: string;
+      endsAt: string;
+      expectedBreakMinutes?: number;
+      notes?: string | null;
+      publishImmediately?: boolean;
+    }) =>
+      request<{ shift: StaffShiftDto }>('/api/staff/ops/shifts', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updateShift: (
+      shiftId: string,
+      payload: Partial<{
+        membershipId: string;
+        stationCode: KdsStationCode | null;
+        title: string;
+        startsAt: string;
+        endsAt: string;
+        expectedBreakMinutes: number;
+        status: ShiftStatus;
+        notes: string | null;
+      }>
+    ) =>
+      request<{ shift: StaffShiftDto }>(`/api/staff/ops/shifts/${encodeURIComponent(shiftId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    publishShifts: (payload: { branchId: string; shiftIds?: string[]; fromDate?: string; toDate?: string }) =>
+      request<{ publishedCount: number; shifts: StaffShiftDto[] }>('/api/staff/ops/shifts/publish', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    listLeaveRequests: (branchId?: string) =>
+      request<{ leaveRequests: StaffLeaveRequestDto[] }>(
+        `/api/staff/ops/leave-requests${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
+      ),
+    createLeaveRequest: (payload: {
+      branchId: string;
+      leaveType: LeaveType;
+      startDate: string;
+      endDate: string;
+      reason: string;
+    }) =>
+      request<{ leaveRequest: StaffLeaveRequestDto }>('/api/staff/ops/leave-requests', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    decideLeaveRequest: (
+      requestId: string,
+      payload: { decision: 'approve' | 'reject'; reviewNote?: string }
+    ) =>
+      request<{ leaveRequest: StaffLeaveRequestDto }>(
+        `/api/staff/ops/leave-requests/${encodeURIComponent(requestId)}/decide`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    listShiftSwaps: (branchId?: string) =>
+      request<{ shiftSwaps: StaffShiftSwapRequestDto[] }>(
+        `/api/staff/ops/shift-swaps${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
+      ),
+    createShiftSwap: (payload: { shiftId: string; targetMembershipId?: string | null; reason: string }) =>
+      request<{ shiftSwap: StaffShiftSwapRequestDto }>('/api/staff/ops/shift-swaps', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    decideShiftSwap: (
+      swapId: string,
+      payload: { decision: 'approve' | 'reject'; targetMembershipId?: string; reviewNote?: string }
+    ) =>
+      request<{ shiftSwap: StaffShiftSwapRequestDto }>(
+        `/api/staff/ops/shift-swaps/${encodeURIComponent(swapId)}/decide`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    listKioskTerminals: (branchId?: string) =>
+      request<{ terminals: StaffKioskTerminalDto[] }>(
+        `/api/staff/ops/kiosk/terminals${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
+      ),
+    createKioskTerminal: (payload: { branchId: string; terminalCode: string; name: string }) =>
+      request<{ terminal: StaffKioskTerminalDto; terminalToken: string }>(
+        '/api/staff/ops/kiosk/terminals',
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    rotateKioskTerminal: (terminalId: string) =>
+      request<{ terminalId: string; terminalToken: string }>(
+        `/api/staff/ops/kiosk/terminals/${encodeURIComponent(terminalId)}/rotate`,
+        { method: 'POST', body: '{}' }
+      ),
+    revokeKioskTerminal: (terminalId: string) =>
+      request<{ ok: boolean; terminalId: string; isActive: boolean }>(
+        `/api/staff/ops/kiosk/terminals/${encodeURIComponent(terminalId)}/revoke`,
+        { method: 'POST', body: '{}' }
+      ),
+    getKioskTerminalRoster: (terminalToken: string) =>
+      request<StaffKioskTerminalRosterDto>('/api/staff/ops/kiosk/terminal-roster', {
+        headers: { 'x-kiosk-token': terminalToken }
+      }),
+    setKioskCredentials: (
+      membershipId: string,
+      payload: {
+        pin?: string;
+        staffShortCode?: string | null;
+        rotateQrBadge?: boolean;
+        revokeQrBadge?: boolean;
+        isActive?: boolean;
+      }
+    ) =>
+      request<{
+        ok: boolean;
+        membershipId: string;
+        staffShortCode: string | null;
+        hasPin: boolean;
+        hasQrBadge: boolean;
+        qrBadgeToken?: string;
+      }>(`/api/staff/ops/kiosk/credentials/${encodeURIComponent(membershipId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }),
+    punchAttendance: (payload: {
+      branchId: string;
+      shiftId?: string | null;
+      punchType: TimePunchType;
+      punchSource?: TimePunchSource;
+      linkedRegisterSessionId?: string | null;
+      idempotencyKey?: string;
+      note?: string | null;
+    }) =>
+      request<{ entry: StaffTimeEntryDto; idempotentReplay?: boolean }>('/api/staff/ops/attendance/punch', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    kioskPunch: (
+      terminalToken: string,
+      payload: {
+        membershipId?: string;
+        staffShortCode?: string;
+        pin?: string;
+        qrToken?: string;
+        shiftId?: string | null;
+        punchType: TimePunchType;
+        idempotencyKey?: string;
+        note?: string | null;
+      }
+    ) =>
+      request<{ entry: StaffTimeEntryDto; idempotentReplay?: boolean }>('/api/staff/ops/kiosk/punch', {
+        method: 'POST',
+        headers: { 'x-kiosk-token': terminalToken },
+        body: JSON.stringify(payload)
+      }),
+    listAttendanceEntries: (params?: { branchId?: string; periodStart?: string; periodEnd?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.periodStart) qs.set('periodStart', params.periodStart);
+      if (params?.periodEnd) qs.set('periodEnd', params.periodEnd);
+      const q = qs.toString();
+      return request<{ entries: StaffTimeEntryDto[] }>(
+        `/api/staff/ops/attendance/entries${q ? `?${q}` : ''}`
+      );
+    },
+    getMyAttendance: () =>
+      request<{ entries: StaffTimeEntryDto[] }>('/api/staff/ops/my/attendance'),
+    detectMissedClockOuts: (payload?: { branchId?: string; asOf?: string }) =>
+      request<{ flaggedCount: number; entryIds: string[] }>('/api/staff/ops/attendance/detect-missed', {
+        method: 'POST',
+        body: JSON.stringify(payload ?? {})
+      }),
+    correctTimeEntry: (
+      entryId: string,
+      payload: {
+        clockInAt?: string;
+        clockOutAt?: string | null;
+        breakMinutes?: number;
+        linkedRegisterSessionId?: string | null;
+        clearMissedFlag?: boolean;
+        reason: string;
+      }
+    ) =>
+      request<{ entry: StaffTimeEntryDto }>(
+        `/api/staff/ops/attendance/entries/${encodeURIComponent(entryId)}/correct`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    generateTimesheets: (payload: { branchId: string; periodStart: string; periodEnd: string }) =>
+      request<{ timesheets: StaffTimesheetDto[]; disclaimer: string }>(
+        '/api/staff/ops/timesheets/generate',
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    listTimesheets: (params?: { branchId?: string; periodStart?: string; periodEnd?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.periodStart) qs.set('periodStart', params.periodStart);
+      if (params?.periodEnd) qs.set('periodEnd', params.periodEnd);
+      const q = qs.toString();
+      return request<{ timesheets: StaffTimesheetDto[] }>(
+        `/api/staff/ops/timesheets${q ? `?${q}` : ''}`
+      );
+    },
+    getMyTimesheets: () =>
+      request<{ timesheets: StaffTimesheetDto[] }>('/api/staff/ops/my/timesheets'),
+    approveTimesheet: (timesheetId: string, payload?: { note?: string }) =>
+      request<{ timesheet: StaffTimesheetDto }>(
+        `/api/staff/ops/timesheets/${encodeURIComponent(timesheetId)}/approve`,
+        { method: 'POST', body: JSON.stringify(payload ?? {}) }
+      ),
+    resolveTimesheetOverlap: (
+      timesheetId: string,
+      payload: {
+        note: string;
+        attendanceDecisions?: Array<{
+          timeEntryId: string;
+          targetTimesheetId: string | null;
+          reason: string;
+        }>;
+        tipAllocationDecisions?: Array<{
+          allocationId: string;
+          targetTimesheetId: string | null;
+          reason: string;
+        }>;
+      }
+    ) =>
+      request<{ timesheet: StaffTimesheetDto; affectedTimesheets?: StaffTimesheetDto[] }>(
+        `/api/staff/ops/timesheets/${encodeURIComponent(timesheetId)}/resolve-overlap`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    listPayrollOverlapDisputes: (params: { branchId: string; timesheetId?: string }) => {
+      const qs = new URLSearchParams({ branchId: params.branchId });
+      if (params.timesheetId) qs.set('timesheetId', params.timesheetId);
+      return request<PayrollOverlapDisputesResponseDto>(
+        `/api/staff/ops/timesheets/overlaps?${qs.toString()}`
+      );
+    },
+    listTimesheetExports: (branchId?: string) =>
+      request<{ exports: StaffTimesheetExportBatchDto[] }>(
+        `/api/staff/ops/timesheets/exports${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
+      ),
+    exportTimesheetsJson: (params?: {
+      branchId?: string;
+      periodStart?: string;
+      periodEnd?: string;
+      includeUnapproved?: boolean;
+      preview?: boolean;
+      periodMatch?: 'exact' | 'include_overlaps';
+    }) => {
+      const qs = new URLSearchParams({ format: 'json' });
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.periodStart) qs.set('periodStart', params.periodStart);
+      if (params?.periodEnd) qs.set('periodEnd', params.periodEnd);
+      if (params?.includeUnapproved) qs.set('includeUnapproved', 'true');
+      if (params?.preview) qs.set('preview', 'true');
+      if (params?.periodMatch) qs.set('periodMatch', params.periodMatch);
+      return request<{
+        exportBatch: StaffTimesheetExportBatchDto | null;
+        batchComposition?: TimesheetExportBatchComposition;
+        initialExportCount?: number;
+        repeatExportCount?: number;
+        previewCount?: number;
+        isRepeatExport: boolean;
+        priorExportId: string | null;
+        exportedAt: string;
+        payrollDisclaimer: string;
+        rows: StaffTimesheetExportRowDto[];
+      }>(`/api/staff/ops/timesheets/export?${qs.toString()}`);
+    },
+    exportTimesheetsCsv: (params?: {
+      branchId?: string;
+      periodStart?: string;
+      periodEnd?: string;
+      includeUnapproved?: boolean;
+      preview?: boolean;
+      periodMatch?: 'exact' | 'include_overlaps';
+    }) => {
+      const qs = new URLSearchParams({ format: 'csv' });
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.periodStart) qs.set('periodStart', params.periodStart);
+      if (params?.periodEnd) qs.set('periodEnd', params.periodEnd);
+      if (params?.includeUnapproved) qs.set('includeUnapproved', 'true');
+      if (params?.preview) qs.set('preview', 'true');
+      if (params?.periodMatch) qs.set('periodMatch', params.periodMatch);
+      return requestText(`/api/staff/ops/timesheets/export?${qs.toString()}`);
+    },
+    reconcileTips: (params: { branchId: string; periodStart: string; periodEnd: string }) => {
+      const qs = new URLSearchParams({
+        branchId: params.branchId,
+        periodStart: params.periodStart,
+        periodEnd: params.periodEnd
+      });
+      return request<{ preview: TipReconciliationPreviewDto }>(
+        `/api/staff/ops/tips/reconciliation?${qs.toString()}`
+      );
+    },
+    listTipPools: (branchId?: string) =>
+      request<{ tipPools: TipPoolDto[] }>(
+        `/api/staff/ops/tips/pools${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
+      ),
+    getTipPool: (poolId: string) =>
+      request<{ tipPool: TipPoolDto }>(`/api/staff/ops/tips/pools/${encodeURIComponent(poolId)}`),
+    createTipPool: (payload: {
+      branchId: string;
+      periodStart: string;
+      periodEnd: string;
+      allocationMethod?: TipAllocationMethod;
+      recipientMembershipId?: string;
+      eligibleRoleKeys?: string[];
+      note?: string;
+    }) =>
+      request<{ tipPool: TipPoolDto }>('/api/staff/ops/tips/pools', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    getMyTips: () => request<{ tipPools: TipPoolDto[] }>('/api/staff/ops/my/tips'),
+    adjustTipPool: (poolId: string, payload: { membershipId: string; deltaCents: number; reason: string }) =>
+      request<{ tipPool: TipPoolDto }>(
+        `/api/staff/ops/tips/pools/${encodeURIComponent(poolId)}/adjustments`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    approveTipPool: (poolId: string) =>
+      request<{ tipPool: TipPoolDto }>(
+        `/api/staff/ops/tips/pools/${encodeURIComponent(poolId)}/approve`,
+        { method: 'POST', body: '{}' }
+      ),
+    listTrainingModules: () =>
+      request<{ modules: TrainingModuleDto[] }>('/api/staff/ops/training/modules'),
+    upsertTrainingModule: (payload: {
+      code: string;
+      title: string;
+      titleKm?: string | null;
+      category: TrainingCategory;
+      description?: string;
+      descriptionKm?: string | null;
+      isMandatory?: boolean;
+      validityDays?: number | null;
+      isActive?: boolean;
+    }) =>
+      request<{ module: TrainingModuleDto }>('/api/staff/ops/training/modules', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    listTrainingAssignments: (params?: { membershipId?: string; branchId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.membershipId) qs.set('membershipId', params.membershipId);
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      const q = qs.toString();
+      return request<{ assignments: StaffTrainingAssignmentDto[] }>(
+        `/api/staff/ops/training/assignments${q ? `?${q}` : ''}`
+      );
+    },
+    assignTraining: (payload: {
+      membershipId: string;
+      moduleId: string;
+      dueAt?: string | null;
+      expiresAt?: string | null;
+      note?: string | null;
+    }) =>
+      request<{ assignment: StaffTrainingAssignmentDto }>('/api/staff/ops/training/assignments', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updateTrainingAssignment: (
+      assignmentId: string,
+      payload: {
+        status?: TrainingAssignmentStatus;
+        completedAt?: string | null;
+        certifiedAt?: string | null;
+        expiresAt?: string | null;
+        note?: string | null;
+      }
+    ) =>
+      request<{ assignment: StaffTrainingAssignmentDto }>(
+        `/api/staff/ops/training/assignments/${encodeURIComponent(assignmentId)}`,
+        { method: 'PATCH', body: JSON.stringify(payload) }
+      ),
+    listSkills: (membershipId?: string) =>
+      request<{ skills: StaffSkillDto[] }>(
+        `/api/staff/ops/skills${membershipId ? `?membershipId=${encodeURIComponent(membershipId)}` : ''}`
+      ),
+    upsertSkill: (payload: {
+      membershipId: string;
+      skillCode: string;
+      skillName: string;
+      proficiency: SkillProficiencyLevel;
+      certifiedAt?: string | null;
+      expiresAt?: string | null;
+      note?: string | null;
+    }) =>
+      request<{ skill: StaffSkillDto }>('/api/staff/ops/skills', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    listGoals: (membershipId?: string) =>
+      request<{ goals: StaffGoalDto[] }>(
+        `/api/staff/ops/goals${membershipId ? `?membershipId=${encodeURIComponent(membershipId)}` : ''}`
+      ),
+    upsertGoal: (payload: {
+      membershipId: string;
+      title: string;
+      description?: string | null;
+      targetDate?: string | null;
+      status?: StaffGoalStatus;
+      progressNotes?: string | null;
+    }) =>
+      request<{ goal: StaffGoalDto }>('/api/staff/ops/goals', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    listPerformanceReviews: (membershipId?: string) =>
+      request<{ reviews: StaffPerformanceReviewDto[] }>(
+        `/api/staff/ops/reviews${membershipId ? `?membershipId=${encodeURIComponent(membershipId)}` : ''}`
+      ),
+    createPerformanceReview: (payload: {
+      membershipId: string;
+      branchId?: string;
+      reviewType: PerformanceReviewType;
+      visibility?: PerformanceReviewVisibility;
+      periodStart?: string | null;
+      periodEnd?: string | null;
+      summary: string;
+      strengths?: string | null;
+      coachingNotes?: string | null;
+      includeOperationalContext?: boolean;
+    }) =>
+      request<{ review: StaffPerformanceReviewDto }>('/api/staff/ops/reviews', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    getStaffOperationalContext: (
+      membershipId: string,
+      params?: { periodStart?: string; periodEnd?: string }
+    ) => {
+      const qs = new URLSearchParams();
+      if (params?.periodStart) qs.set('periodStart', params.periodStart);
+      if (params?.periodEnd) qs.set('periodEnd', params.periodEnd);
+      const q = qs.toString();
+      return request<{ context: StaffOperationalContextDto }>(
+        `/api/staff/ops/training/staff/${encodeURIComponent(membershipId)}/context${q ? `?${q}` : ''}`
+      );
+    },
+    getMyTrainingPerformance: () =>
+      request<{
+        assignments: StaffTrainingAssignmentDto[];
+        skills: StaffSkillDto[];
+        goals: StaffGoalDto[];
+        sharedReviews: StaffPerformanceReviewDto[];
+      }>('/api/staff/ops/my/training-performance'),
+    acknowledgeSharedReview: (reviewId: string) =>
+      request<{ acknowledgedAt: string }>(
+        `/api/staff/ops/my/reviews/${encodeURIComponent(reviewId)}/acknowledge`,
+        { method: 'POST', body: '{}' }
+      ),
+    listChecklistTemplates: (branchId?: string) =>
+      request<{ templates: ChecklistTemplateDto[] }>(
+        `/api/staff/ops/checklists/templates${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
+      ),
+    createChecklistTemplate: (payload: {
+      branchId?: string | null;
+      code: string;
+      title: string;
+      titleKm?: string | null;
+      checklistType: ChecklistType;
+      recurrenceRule?: ChecklistRecurrenceRule;
+      dueTimeLocal?: string;
+      requiresAcknowledgment?: boolean;
+      requiresManagerReview?: boolean;
+      sopBodyEn: string;
+      sopBodyKm?: string | null;
+      items: ChecklistTemplateItemDef[];
+    }) =>
+      request<{ template: ChecklistTemplateDto }>('/api/staff/ops/checklists/templates', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updateChecklistTemplate: (
+      templateId: string,
+      payload: Partial<{
+        branchId: string | null;
+        title: string;
+        titleKm: string | null;
+        checklistType: ChecklistType;
+        recurrenceRule: ChecklistRecurrenceRule;
+        dueTimeLocal: string;
+        requiresAcknowledgment: boolean;
+        requiresManagerReview: boolean;
+        isActive: boolean;
+      }>
+    ) =>
+      request<{ template: ChecklistTemplateDto }>(
+        `/api/staff/ops/checklists/templates/${encodeURIComponent(templateId)}`,
+        { method: 'PATCH', body: JSON.stringify(payload) }
+      ),
+    publishChecklistVersion: (
+      templateId: string,
+      payload: { sopBodyEn: string; sopBodyKm?: string | null; items: ChecklistTemplateItemDef[] }
+    ) =>
+      request<{ template: ChecklistTemplateDto }>(
+        `/api/staff/ops/checklists/templates/${encodeURIComponent(templateId)}/versions`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    generateDueChecklists: (payload?: {
+      branchId?: string;
+      localRunDate?: string;
+      asOf?: string;
+    }) =>
+      request<{
+        localRunDate: string;
+        createdCount: number;
+        existingSkippedCount: number;
+        createdRunIds: string[];
+        runs: ChecklistRunDto[];
+      }>('/api/staff/ops/checklists/generate-due', {
+        method: 'POST',
+        body: JSON.stringify(payload ?? {})
+      }),
+    listChecklistRuns: (params?: { branchId?: string; status?: ChecklistRunStatus }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.status) qs.set('status', params.status);
+      const q = qs.toString();
+      return request<{ runs: ChecklistRunDto[] }>(
+        `/api/staff/ops/checklists/runs${q ? `?${q}` : ''}`
+      );
+    },
+    createChecklistRun: (payload: {
+      branchId: string;
+      templateId: string;
+      shiftId?: string | null;
+      assignedMembershipId?: string | null;
+      localRunDate?: string;
+      dueAt?: string;
+    }) =>
+      request<{ run: ChecklistRunDto }>('/api/staff/ops/checklists/runs', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    acknowledgeChecklistRun: (runId: string) =>
+      request<{ run: ChecklistRunDto }>(
+        `/api/staff/ops/checklists/runs/${encodeURIComponent(runId)}/acknowledge`,
+        { method: 'POST', body: '{}' }
+      ),
+    updateChecklistRunItem: (
+      runId: string,
+      itemKey: string,
+      payload: { isCompleted: boolean; note?: string | null; evidenceMediaAssetId?: string | null }
+    ) =>
+      request<{ run: ChecklistRunDto }>(
+        `/api/staff/ops/checklists/runs/${encodeURIComponent(runId)}/items/${encodeURIComponent(itemKey)}`,
+        { method: 'PATCH', body: JSON.stringify(payload) }
+      ),
+    uploadChecklistEvidence: (
+      runId: string,
+      payload: { itemKey?: string; title?: string; altText?: string; imagePath: string }
+    ) =>
+      request<{ mediaAssetId: string; run: ChecklistRunDto }>(
+        `/api/staff/ops/checklists/runs/${encodeURIComponent(runId)}/evidence`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    completeChecklistRun: (runId: string) =>
+      request<{ run: ChecklistRunDto }>(
+        `/api/staff/ops/checklists/runs/${encodeURIComponent(runId)}/complete`,
+        { method: 'POST', body: '{}' }
+      ),
+    reviewChecklistRun: (
+      runId: string,
+      payload: { decision: 'approve' | 'flag'; reviewNote?: string }
+    ) =>
+      request<{ run: ChecklistRunDto }>(
+        `/api/staff/ops/checklists/runs/${encodeURIComponent(runId)}/review`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    reopenChecklistRun: (runId: string, payload: { reason: string }) =>
+      request<{ run: ChecklistRunDto }>(
+        `/api/staff/ops/checklists/runs/${encodeURIComponent(runId)}/reopen`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    checkMissedChecklists: (payload?: { branchId?: string; asOf?: string }) =>
+      request<{
+        flaggedCount: number;
+        runIds: string[];
+        alertsCreatedCount?: number;
+        alertsDeduplicatedCount?: number;
+      }>('/api/staff/ops/checklists/check-missed', {
+        method: 'POST',
+        body: JSON.stringify(payload ?? {})
+      }),
+    listOperationalAlerts: (params?: { branchId?: string; unreadOnly?: boolean }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.unreadOnly) qs.set('unreadOnly', 'true');
+      const q = qs.toString();
+      return request<{ unreadCount: number; alerts: StaffOperationalAlertDto[] }>(
+        `/api/staff/ops/alerts${q ? `?${q}` : ''}`
+      );
+    },
+    markOperationalAlertRead: (alertId: string) =>
+      request<{ ok: boolean; alertId: string; readAt: string | null }>(
+        `/api/staff/ops/alerts/${encodeURIComponent(alertId)}/read`,
+        { method: 'POST', body: '{}' }
+      ),
+    getEvidenceMigrationStatus: (branchId?: string) =>
+      request<EvidenceMigrationStatusResponseDto>(
+        `/api/staff/ops/checklists/evidence-migration-status${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
+      ),
+    assignChecklistEvidenceBranch: (
+      assetId: string,
+      payload: { branchId: string; note?: string }
+    ) =>
+      request<{ asset: EvidenceMigrationAssetStatusDto }>(
+        `/api/staff/ops/checklists/evidence/${encodeURIComponent(assetId)}/assign-branch`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    migrateLegacyChecklistEvidence: (payload?: {
+      branchId?: string;
+      assetIds?: string[];
+      dryRun?: boolean;
+    }) =>
+      request<EvidenceMigrationExecutionResultDto>(
+        '/api/staff/ops/checklists/evidence/migrate-legacy',
+        { method: 'POST', body: JSON.stringify(payload ?? {}) }
+      ),
+    fetchChecklistEvidenceObjectUrl: async (evidenceUrl: string): Promise<string> => {
+      const headers = new Headers();
+      if (telegramSessionToken) {
+        headers.set('authorization', `Bearer ${telegramSessionToken}`);
+      }
+      headers.set('x-merchant-slug', resolveClientMerchantSlug());
+      headers.set('x-locale', clientLocale);
+      const res = await fetch(`${API_BASE}${evidenceUrl}`, {
+        headers,
+        credentials: 'include'
+      });
+      if (!res.ok) {
+        throw new ApiClientError(res.status, `HTTP_${res.status}`, 'Unable to load private evidence.');
+      }
+      const blob = await res.blob();
+      return URL.createObjectURL(blob);
+    },
+    listMaintenanceSchedules: (branchId?: string) =>
+      request<{ schedules: EquipmentMaintenanceScheduleDto[] }>(
+        `/api/staff/ops/maintenance/schedules${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
+      ),
+    upsertMaintenanceSchedule: (payload: {
+      branchId: string;
+      equipmentCode: string;
+      equipmentName: string;
+      taskType: MaintenanceTaskType;
+      title: string;
+      intervalDays: number;
+      nextDueAt: string;
+      instructions?: string | null;
+      isActive?: boolean;
+    }) =>
+      request<{ schedule: EquipmentMaintenanceScheduleDto }>(
+        '/api/staff/ops/maintenance/schedules',
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    listRepairTickets: (params?: { branchId?: string; status?: RepairTicketStatus }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.status) qs.set('status', params.status);
+      const q = qs.toString();
+      return request<{ tickets: EquipmentRepairTicketDto[] }>(
+        `/api/staff/ops/maintenance/tickets${q ? `?${q}` : ''}`
+      );
+    },
+    createRepairTicket: (payload: {
+      branchId: string;
+      equipmentCode: string;
+      equipmentName: string;
+      assetTag?: string | null;
+      serialNumber?: string | null;
+      modelName?: string | null;
+      priority?: RepairTicketPriority;
+      takesEquipmentOutOfService?: boolean;
+      issueSummary: string;
+      technicianName?: string | null;
+      technicianNotes?: string | null;
+      partsCostCents?: number;
+      laborCostCents?: number;
+      currency?: SupportedCurrency;
+    }) =>
+      request<{ ticket: EquipmentRepairTicketDto }>('/api/staff/ops/maintenance/tickets', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updateRepairTicket: (
+      ticketId: string,
+      payload: Partial<{
+        status: Exclude<RepairTicketStatus, 'closed'>;
+        priority: RepairTicketPriority;
+        takesEquipmentOutOfService: boolean;
+        technicianName: string | null;
+        technicianNotes: string | null;
+        partsCostCents: number;
+        laborCostCents: number;
+      }>
+    ) =>
+      request<{ ticket: EquipmentRepairTicketDto }>(
+        `/api/staff/ops/maintenance/tickets/${encodeURIComponent(ticketId)}`,
+        { method: 'PATCH', body: JSON.stringify(payload) }
+      ),
+    closeRepairTicket: (
+      ticketId: string,
+      payload: {
+        resolutionSummary: string;
+        technicianNotes?: string | null;
+        partsCostCents?: number;
+        laborCostCents?: number;
+      }
+    ) =>
+      request<{ ticket: EquipmentRepairTicketDto }>(
+        `/api/staff/ops/maintenance/tickets/${encodeURIComponent(ticketId)}/close`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    listInspections: (branchId?: string) =>
+      request<{ inspections: EquipmentInspectionLogDto[] }>(
+        `/api/staff/ops/maintenance/inspections${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
+      ),
+    createInspection: (payload: {
+      branchId: string;
+      equipmentCode: string;
+      equipmentName: string;
+      scheduleId?: string | null;
+      ticketId?: string | null;
+      outcome: InspectionOutcome;
+      checklistSummary: string;
+      technicianNotes?: string | null;
+      serviceCostCents?: number;
+    }) =>
+      request<{ inspection: EquipmentInspectionLogDto }>(
+        '/api/staff/ops/maintenance/inspections',
+        { method: 'POST', body: JSON.stringify(payload) }
       )
   }
 };

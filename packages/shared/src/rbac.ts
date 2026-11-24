@@ -32,6 +32,7 @@ export type PermissionCategoryKey =
   | 'catalog'
   | 'store'
   | 'team'
+  | 'operations'
   | 'security';
 
 export interface PermissionDefinition {
@@ -52,6 +53,7 @@ export const PERMISSION_CATEGORIES: ReadonlyArray<{
   { key: 'catalog', label: 'Catalog, Menu & Pricing' },
   { key: 'store', label: 'Branch & Store Configuration' },
   { key: 'team', label: 'Team, Roles & Customers' },
+  { key: 'operations', label: 'Staff & Daily Operations' },
   { key: 'security', label: 'Security, Audit & Platform' }
 ];
 
@@ -306,6 +308,62 @@ export const PERMISSION_CATALOG: ReadonlyArray<PermissionDefinition> = [
     scope: 'merchant'
   },
 
+  // Staff & Daily Operations (6)
+  {
+    key: 'ops.self.access',
+    categoryKey: 'operations',
+    categoryLabel: 'Staff & Daily Operations',
+    title: 'Self Schedule, Time Clock & Training',
+    description:
+      'Views own schedule, clocks in/out, requests leave/swaps, completes assigned checklists, and reads own training & shared feedback.',
+    scope: 'merchant'
+  },
+  {
+    key: 'ops.schedules.manage',
+    categoryKey: 'operations',
+    categoryLabel: 'Staff & Daily Operations',
+    title: 'Manage Shifts, Swaps & Kiosks',
+    description:
+      'Creates and publishes branch shifts, approves leave and swaps, configures kiosks, and audits attendance corrections.',
+    scope: 'merchant'
+  },
+  {
+    key: 'ops.payroll.manage',
+    categoryKey: 'operations',
+    categoryLabel: 'Staff & Daily Operations',
+    title: 'Review Timesheets & Tip Allocations',
+    description:
+      'Generates, approves, and exports payroll-ready timesheets and approves verified real-order tip pools.',
+    scope: 'merchant'
+  },
+  {
+    key: 'ops.training.manage',
+    categoryKey: 'operations',
+    categoryLabel: 'Staff & Daily Operations',
+    title: 'Manage Training & Evaluations',
+    description:
+      'Assigns training/certifications, manages staff skills and goals, and records confidential manager performance evaluations.',
+    scope: 'merchant'
+  },
+  {
+    key: 'ops.checklists.manage',
+    categoryKey: 'operations',
+    categoryLabel: 'Staff & Daily Operations',
+    title: 'Manage SOPs & Checklist Reviews',
+    description:
+      'Publishes versioned opening/closing/cleaning checklists, monitors missed tasks, and reviews submitted evidence.',
+    scope: 'merchant'
+  },
+  {
+    key: 'ops.maintenance.manage',
+    categoryKey: 'operations',
+    categoryLabel: 'Staff & Daily Operations',
+    title: 'Manage Equipment Maintenance & Lockouts',
+    description:
+      'Manages preventive maintenance schedules, repair tickets, inspections, and confirmed out-of-service equipment restrictions.',
+    scope: 'merchant'
+  },
+
   // Security, Audit & Platform (6)
   {
     key: 'audit.read',
@@ -417,6 +475,14 @@ const ORDERED_PERMISSION_SPECS: ReadonlyArray<{
   { key: 'customers.read', depth: 0 },
   { key: 'customers.privacy.manage', depth: 0 },
 
+  // Staff & Daily Operations (6)
+  { key: 'ops.self.access', depth: 0 },
+  { key: 'ops.schedules.manage', depth: 0 },
+  { key: 'ops.payroll.manage', depth: 0 },
+  { key: 'ops.training.manage', depth: 0 },
+  { key: 'ops.checklists.manage', depth: 0 },
+  { key: 'ops.maintenance.manage', depth: 0 },
+
   // Security & Audit (2 merchant)
   { key: 'audit.read', depth: 0 },
   { key: 'notifications.read', depth: 0 }
@@ -451,7 +517,8 @@ export function buildMerchantPermissionTree(): Array<{
 export const PERMISSION_IMPLICATIONS: Readonly<
   Partial<Record<Domain1Permission, readonly Domain1Permission[]>>
 > = {
-  'orders.read': ['payments.read'],
+  'orders.read': ['payments.read', 'ops.self.access'],
+  'catalog.read': ['ops.self.access'],
   'orders.fulfill': ['orders.read', 'orders.cancel', 'orders.issue_alert', 'orders.notes.write'],
   'catalog.write': [
     'catalog.read',
@@ -464,7 +531,16 @@ export const PERMISSION_IMPLICATIONS: Readonly<
   'merchant.settings.write': ['merchant.settings.read', 'merchant.exchange_rates.manage'],
   'merchant.branches.manage': ['merchant.branches.read', 'merchant.branches.overrides'],
   'merchant.team.manage': ['merchant.team.read', 'merchant.roles.read'],
-  'merchant.roles.manage': ['merchant.roles.read', 'merchant.team.read']
+  'merchant.roles.manage': ['merchant.roles.read', 'merchant.team.read'],
+  'ops.schedules.manage': ['ops.self.access', 'merchant.team.read', 'merchant.branches.read'],
+  'ops.payroll.manage': ['ops.self.access', 'merchant.team.read', 'reports.revenue.read'],
+  'ops.training.manage': ['ops.self.access', 'merchant.team.read'],
+  'ops.checklists.manage': ['ops.self.access', 'merchant.branches.read'],
+  'ops.maintenance.manage': [
+    'ops.self.access',
+    'catalog.availability.toggle',
+    'merchant.branches.read'
+  ]
 };
 
 /**
@@ -526,7 +602,12 @@ export const ADMIN_TIER_PERMISSIONS: readonly Domain1Permission[] = [
   'catalog.write',
   'payments.verify',
   'payments.correct',
-  'reports.revenue.read'
+  'reports.revenue.read',
+  'ops.schedules.manage',
+  'ops.payroll.manage',
+  'ops.training.manage',
+  'ops.checklists.manage',
+  'ops.maintenance.manage'
 ];
 
 export function inferLegacyStaffRole(

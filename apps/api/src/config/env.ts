@@ -81,6 +81,10 @@ const envSchema = z.object({
   SUPABASE_URL: z.string().trim().url().optional(),
   SUPABASE_SERVICE_ROLE_KEY: z.string().trim().min(1).optional(),
   SUPABASE_STORAGE_BUCKET: z.string().trim().min(1).default('drink-images'),
+  SUPABASE_PRIVATE_EVIDENCE_BUCKET: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.string().trim().min(1).optional()
+  ),
   OPA_URL: z.string().trim().url().optional(),
   OPA_POLICY_PATH: z.string().trim().min(1).default('/v1/data/coffee/rbac'),
   EQUIPMENT_TELEMETRY_SECRET: z.string().trim().min(1).optional(),
@@ -98,6 +102,13 @@ const envSchema = z.object({
       .enum(['true', 'false'])
       .optional()
       .transform((v) => (v === undefined ? undefined : v === 'true'))
+  ),
+  ALLOW_STAGING_STAFF_OPS_RULES: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((v) => (v === undefined ? undefined : v === 'true'))
   )
 });
 
@@ -109,7 +120,12 @@ const DISALLOWED_PRODUCTION_AUTH_SECRETS = new Set([
 
 export type AppEnv = Omit<
   z.infer<typeof envSchema>,
-  'FRONTEND_ORIGIN' | 'BETTER_AUTH_SECRET' | 'COOKIE_SECURE' | 'ALLOW_SYNTHETIC_TAX_RULES'
+  | 'FRONTEND_ORIGIN'
+  | 'BETTER_AUTH_SECRET'
+  | 'COOKIE_SECURE'
+  | 'ALLOW_SYNTHETIC_TAX_RULES'
+  | 'ALLOW_STAGING_LOYALTY_RULES'
+  | 'ALLOW_STAGING_STAFF_OPS_RULES'
 > & {
   ACTIVE_MERCHANT_SLUG: string;
   FRONTEND_ORIGINS: string[];
@@ -117,6 +133,7 @@ export type AppEnv = Omit<
   COOKIE_SECURE: boolean;
   ALLOW_SYNTHETIC_TAX_RULES: boolean;
   ALLOW_STAGING_LOYALTY_RULES: boolean;
+  ALLOW_STAGING_STAFF_OPS_RULES: boolean;
 };
 
 export function parseEnv(source: Record<string, string | undefined>): AppEnv {
@@ -152,6 +169,8 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
     parsed.ALLOW_SYNTHETIC_TAX_RULES ?? parsed.NODE_ENV !== 'production';
   const allowStagingLoyaltyRules =
     parsed.ALLOW_STAGING_LOYALTY_RULES ?? parsed.NODE_ENV !== 'production';
+  const allowStagingStaffOpsRules =
+    parsed.ALLOW_STAGING_STAFF_OPS_RULES ?? parsed.NODE_ENV !== 'production';
 
   const originSet = new Set(
     parsed.FRONTEND_ORIGIN.split(',')
@@ -207,11 +226,13 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
     SUPABASE_URL: parsed.SUPABASE_URL,
     SUPABASE_SERVICE_ROLE_KEY: parsed.SUPABASE_SERVICE_ROLE_KEY,
     SUPABASE_STORAGE_BUCKET: parsed.SUPABASE_STORAGE_BUCKET,
+    SUPABASE_PRIVATE_EVIDENCE_BUCKET: parsed.SUPABASE_PRIVATE_EVIDENCE_BUCKET,
     OPA_URL: parsed.OPA_URL,
     OPA_POLICY_PATH: parsed.OPA_POLICY_PATH,
     EQUIPMENT_TELEMETRY_SECRET: parsed.EQUIPMENT_TELEMETRY_SECRET,
     CRON_SECRET: parsed.CRON_SECRET,
     ALLOW_SYNTHETIC_TAX_RULES: allowSyntheticTaxRules,
-    ALLOW_STAGING_LOYALTY_RULES: allowStagingLoyaltyRules
+    ALLOW_STAGING_LOYALTY_RULES: allowStagingLoyaltyRules,
+    ALLOW_STAGING_STAFF_OPS_RULES: allowStagingStaffOpsRules
   };
 }

@@ -31,21 +31,22 @@ const TINY_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 describe('RBAC engine & sharp image pipeline', () => {
-  it('defines 36 unique permissions (32 merchant + 4 platform), 6 categories, and 17 color swatches', () => {
-    expect(DOMAIN1_PERMISSIONS).toHaveLength(36);
-    expect(PERMISSION_CATALOG).toHaveLength(36);
-    expect(MERCHANT_PERMISSION_CATALOG).toHaveLength(32);
-    expect(PERMISSION_CATEGORIES).toHaveLength(6);
+  it('defines 42 unique permissions (38 merchant + 4 platform), 7 categories, and 17 color swatches', () => {
+    expect(DOMAIN1_PERMISSIONS).toHaveLength(42);
+    expect(PERMISSION_CATALOG).toHaveLength(42);
+    expect(MERCHANT_PERMISSION_CATALOG).toHaveLength(38);
+    expect(PERMISSION_CATEGORIES).toHaveLength(7);
     expect(ROLE_COLORS).toHaveLength(17);
 
     const uniqueKeys = new Set(PERMISSION_CATALOG.map((p) => p.key));
-    expect(uniqueKeys.size).toBe(36);
+    expect(uniqueKeys.size).toBe(42);
   });
 
   it('expands parent-to-child implied permissions and excludes platform permissions from merchant_owner', () => {
     const ownerPerms = resolveEffectivePermissions([], 'merchant_owner');
-    expect(ownerPerms.size).toBe(32);
+    expect(ownerPerms.size).toBe(38);
     expect(ownerPerms.has('merchant.roles.manage')).toBe(true);
+    expect(ownerPerms.has('ops.maintenance.manage')).toBe(true);
     expect(ownerPerms.has('platform.merchants.manage')).toBe(false);
 
     const catalogEditor = resolveEffectivePermissions(['catalog.write']);
@@ -145,8 +146,26 @@ describe('RBAC engine & sharp image pipeline', () => {
     const ownerPerms = resolveEffectivePermissionsWithOpa([], 'merchant_owner', {
       stripPlatform: true
     });
-    expect(ownerPerms.size).toBe(32);
+    expect(ownerPerms.size).toBe(38);
     expect(ownerPerms.has('platform.merchants.manage')).toBe(false);
+
+    const selfOnlyDecision = await evaluateMerchantAccessWithOpa({
+      merchant: { status: 'active' },
+      membership: {
+        isActive: true,
+        roleKey: 'self_only_barista',
+        grantedPermissions: ['ops.self.access'],
+        branchScopeMode: 'selected_branches',
+        allowedBranchIds: ['branch-a']
+      },
+      requiredPermissions: ['ops.payroll.manage'],
+      checkBranch: true,
+      branchId: 'branch-a',
+      stripPlatform: true
+    });
+    expect(selfOnlyDecision.allow).toBe(false);
+    expect(selfOnlyDecision.denyCode).toBe('PERMISSION_DENIED');
+    expect(selfOnlyDecision.effectivePermissions).toEqual(['ops.self.access']);
 
     // 2-hop transitive closure in Rego via graph.reachable:
     // merchant.settings.write -> merchant.settings.read -> merchant.branches.read

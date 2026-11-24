@@ -711,24 +711,48 @@ function PilotAvailabilityPanel({ branchId }: { branchId: string }) {
           {overview.equipment.map((eq) => (
             <div
               key={eq.id}
-              className="flex items-center justify-between rounded-2xl border px-3.5 py-2.5 text-[0.8125rem]"
+              className="flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-[0.8125rem]"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               <div>
-                <div className="font-semibold">{eq.equipmentName}</div>
+                <div className="font-semibold flex flex-wrap items-center gap-2">
+                  <span>{eq.equipmentName}</span>
+                  {eq.maintenanceRestrictionActive ? (
+                    <span
+                      className="rounded-full px-2 py-0.5 text-[0.6875rem] font-bold"
+                      style={{
+                        backgroundColor: 'var(--signal-danger-bg)',
+                        color: 'var(--signal-danger)'
+                      }}
+                    >
+                      Out of Service (Maintenance)
+                    </span>
+                  ) : null}
+                </div>
                 <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                  {eq.isStale
-                    ? 'Telemetry Stale (fail-closed)'
-                    : eq.isOperational
-                      ? 'Operational'
-                      : 'Offline — blocks dependent drinks'}
+                  {eq.maintenanceRestrictionActive
+                    ? eq.maintenanceRestrictionReason || 'Locked by active repair ticket'
+                    : eq.isStale
+                      ? 'Telemetry Stale (fail-closed)'
+                      : eq.isOperational
+                        ? 'Operational'
+                        : 'Offline — blocks dependent drinks'}
                   {eq.readinessSource ? ` · Source: ${eq.readinessSource}` : ''}
                   {eq.manualOverrideActive ? ' (Manual Override)' : ''}
                 </div>
+                {eq.maintenanceRestrictionActive ? (
+                  <Link
+                    to="../operations?tab=maintenance"
+                    className="mt-1 inline-block text-[0.75rem] font-semibold underline"
+                    style={{ color: 'var(--accent-primary)' }}
+                  >
+                    Manage repair ticket in Daily Ops
+                  </Link>
+                ) : null}
               </div>
               <AvailabilitySwitch
                 checked={eq.isOperational}
-                disabled={eqMutation.isPending}
+                disabled={eqMutation.isPending || Boolean(eq.maintenanceRestrictionActive)}
                 label={`Toggle ${eq.equipmentName}`}
                 onChange={() =>
                   eqMutation.mutate({

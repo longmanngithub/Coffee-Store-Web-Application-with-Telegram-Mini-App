@@ -1,12 +1,13 @@
 # Kampot Coffee — Multi-Merchant SaaS Platform, Telegram Mini App & Staff Portal
 
-A full-stack specialty coffee & artisan bistro ordering, pickup, inventory, loyalty, and multi-tenant SaaS platform anchored by **Kampot Coffee** (Phnom Penh, Kingdom of Cambodia) built as a TypeScript monorepo. A single React SPA adapts seamlessly between **Telegram Mini App** (iOS, Android, Desktop) and **Standalone Web**, backed by a **Fastify 5** modular monolith, **PostgreSQL 16 (Drizzle ORM)** with Row-Level Security (`0000`–`0017`), **Open Policy Agent (OPA WASM / Rego)** RBAC, **Better Auth**, dual payment gateways (**CutLuy Bakong KHQR** + **Stripe Sandbox**) plus staff-verified Cash/External QR with canonical cross-path settlements & atomic refund claims, **FEFO lot + persisted FIFO costing inventory**, **points/stamps & prepaid Drink Passes**, **Server-Sent Events (SSE)** live order & branch availability updates, **Supabase Storage** (`sharp` WebP pipeline), **Telegram Bot commands**, and **Gmail SMTP** transactional emails.
+A full-stack specialty coffee & artisan bistro ordering, pickup, inventory, loyalty, staff operations, and multi-tenant SaaS platform anchored by **Kampot Coffee** (Phnom Penh, Kingdom of Cambodia) built as a TypeScript monorepo. A single React SPA adapts seamlessly between **Telegram Mini App** (iOS, Android, Desktop) and **Standalone Web**, backed by a **Fastify 5** modular monolith, **PostgreSQL 16 (Drizzle ORM)** with Row-Level Security (`0000`–`0021`), **Open Policy Agent (OPA WASM / Rego)** RBAC, **Better Auth**, dual payment gateways (**CutLuy Bakong KHQR** + **Stripe Sandbox**) plus staff-verified Cash/External QR with canonical cross-path settlements & atomic refund claims, **FEFO lot + persisted FIFO costing inventory**, **points/stamps & prepaid Drink Passes**, **branch scheduling, PIN/QR floor kiosks, external payroll exports, versioned SOP checklists & maintenance lockouts**, **Server-Sent Events (SSE)** live order & branch availability updates, **Supabase Storage** (`sharp` WebP pipeline + private evidence storage), **Telegram Bot commands**, and **Gmail SMTP** transactional emails.
 
 ---
 
 ## Features
 
 ### Customer Storefront (Telegram Mini App & Standalone Web)
+
 - **Multi-Merchant Tenant Routing & Legacy Compatibility:** Supports isolated merchant storefronts under `/m/:merchantSlug/*` and `/m/:merchantSlug/staff/*`, Platform Operator console under `/platform/*`, and preserves Kampot Coffee's legacy unprefixed routes (`/` through `/staff/*`).
 - **Cambodia-First Localization & Dual Currency (`en` / `km`, `USD` / `KHR`):** Built-in English and Khmer UI translations with localized fallback (`locale -> en -> km -> base`), explicit USD-to-KHR exchange rates, rounded KHR totals, and dual-currency thermal/receipt snapshots.
 - **Adaptive Platform Layer:** Isolated `PlatformAdapter` abstracts Telegram WebView (`initData` HMAC-SHA256 silent auth, native `BackButton`, `colorScheme` sync, safe-area & fullscreen insets, haptic feedback, `requestWriteAccess`, `requestContact`) from standard web browsers (`HttpOnly` cookies and in-page navigation).
@@ -23,10 +24,12 @@ A full-stack specialty coffee & artisan bistro ordering, pickup, inventory, loya
 - **Live Order Tracker, Thermal Receipt Printer & Bot Updates:** Real-time SSE updates (`/api/orders/stream`), Foodpanda-style status ring (`OrderStatusArtwork`), pull-down pickup map sheet, animated `ReceiptPrinter`, customer **Slide to Confirm Pickup**, single-message editable Telegram receipts, and 8 bot commands (`/start`, `/menu`, `/orders`, `/status`, `/phone`, `/locations`, `/hours`, `/help`).
 
 ### Staff, RBAC & Platform Console (`/staff/*` & `/platform/*`)
+
 - **Open Policy Agent (OPA) RBAC Engine & Roles Console (`/staff/roles`):** Powered by compiled Rego (`rbac.rego` → `rbac.wasm`) or optional external `OPA_URL` sidecar with 5 immutable system roles (`merchant_owner`, `branch_manager`, `cashier`, `barista`, `accountant`) plus customizable business roles, grouped and indented parent→child permissions (`buildMerchantPermissionTree()`), confirmation dialogs for deleting roles or removing members, and nullable `role_id` unassignment (preserving active staff accounts when removed from a role).
 - **Platform Console (`/platform/*`):** Platform Operator workflows (`platform_super_admin`, `platform_support`) for reviewing merchant onboarding applications, managing business activation/suspension, and assigning manual SaaS plans/subscriptions without automatic billing.
 - **Executive Dashboard, Live Queue, Availability & Inventory (`/staff/dashboard`, `/staff/orders`, `/staff/kds`, `/staff/pos`, `/staff/availability`, `/staff/inventory`):** Real-time branch-scoped KPIs excluding simulated sandbox revenue, station-routed KDS, counter POS & cash registers, live recipe-based makeable servings (`N available, limited by <ingredient>`) on FEFO branch stockrooms, persisted FIFO cost layers, POs/transfers/batch prep, waste & cycle counts, and `X-Equipment-Telemetry-Token` device telemetry with manual overrides.
 - **Loyalty, Drink Passes & Reconciliation (`/rewards`, `/staff/loyalty`, `/staff/pos`):** Cross-platform Web & Telegram points/stamps/voucher balances, prepaid Drink Passes locking customer-accepted `termsSnapshot`, cash/external QR verification backed by PostgreSQL canonical `payment_settlements` & atomic `pass_refund_claims`, open-register drawer tracking, and reconciliation separating Drink Sales from Prepaid Pass Collections & Refunds.
+- **Staff & Daily Operations (`/staff/operations`, `/staff/kiosk`):** Branch scheduling (`Asia/Phnom_Penh` ICT overnight support, leave/overlap guards, swaps), dedicated paired branch PIN/QR attendance kiosks isolated from portal management routes, external-payroll-only timesheet exports with per-revision claim tracking and replacement revisions, verified real tip pool reconciliation, training certifications & confidential manager evaluations, versioned SOP checklists with recurring due/missed alerts & private branch-authorized evidence storage, and 4-tier equipment maintenance lockouts (`maintenance_restriction > manual_override > stale > telemetry`).
 - **Modular Catalog & Media Tools (`/staff/menu`):** Full CRUD for categories/products/modifiers/recipes, `sharp` WebP server image optimization, `PapaParse` bilingual CSV export/import, `@dnd-kit` drag-and-drop catalog reordering, and scheduled promo banner management.
 - **Customer & Staff Directories (`/staff/users`, `/staff/settings`):** Customer directory excluding platform operators and merchant staff memberships, store/branch editor, exchange rate settings, CutLuy status, bot sync, and staff account management.
 
@@ -34,13 +37,13 @@ A full-stack specialty coffee & artisan bistro ordering, pickup, inventory, loya
 
 ## Tech Stack
 
-| Layer | Technologies |
-|---|---|
-| **Frontend (`apps/web`)** | React 19, TypeScript, Vite 6, Tailwind CSS 4, React Router 7, TanStack Query 5, Radix UI, Stripe Elements (`@stripe/react-stripe-js`), MapLibre GL JS + OpenFreeMap, Better Auth client, Fuse.js, PapaParse, `@dnd-kit`, DOMPurify, Lucide Icons |
-| **Backend (`apps/api`)** | Fastify 5, TypeScript, Drizzle ORM, PostgreSQL 16 (`pg` + `pg_trgm`), `@open-policy-agent/opa-wasm` + Rego, Better Auth, Stripe Node SDK, CutLuy KHQR HTTP client & HMAC verifier, `sharp`, Nodemailer (Gmail SMTP), Zod, Helmet, CORS, Rate Limit |
-| **Shared (`packages/shared`)** | Shared Zod schemas, API DTO types, OPA RBAC permission catalog/tree/implications (`rbac.ts`), EN/KM i18n (`i18n.ts`), integer money/KHR conversion (`money.ts`), password policy (`passwordPolicy.ts`), ETA estimators (`eta.ts`) |
-| **Storage & Hosting** | Supabase PostgreSQL (RLS-protected multi-tenant schema) & Supabase Storage (`drink-images` bucket), Vercel (`vercel.json` + serverless `api/index.mjs`), GitHub Actions CI/CD |
-| **Testing** | Vitest, Testing Library (`jsdom`), Fastify `inject()` against real PostgreSQL (`coffee_test`), Playwright E2E |
+| Layer                          | Technologies                                                                                                                                                                                                                                       |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Frontend (`apps/web`)**      | React 19, TypeScript, Vite 6, Tailwind CSS 4, React Router 7, TanStack Query 5, Radix UI, Stripe Elements (`@stripe/react-stripe-js`), MapLibre GL JS + OpenFreeMap, Better Auth client, Fuse.js, PapaParse, `@dnd-kit`, DOMPurify, Lucide Icons   |
+| **Backend (`apps/api`)**       | Fastify 5, TypeScript, Drizzle ORM, PostgreSQL 16 (`pg` + `pg_trgm`), `@open-policy-agent/opa-wasm` + Rego, Better Auth, Stripe Node SDK, CutLuy KHQR HTTP client & HMAC verifier, `sharp`, Nodemailer (Gmail SMTP), Zod, Helmet, CORS, Rate Limit |
+| **Shared (`packages/shared`)** | Shared Zod schemas, API DTO types, OPA RBAC permission catalog/tree/implications (`rbac.ts`), EN/KM i18n (`i18n.ts`), integer money/KHR conversion (`money.ts`), password policy (`passwordPolicy.ts`), ETA estimators (`eta.ts`)                  |
+| **Storage & Hosting**          | Supabase PostgreSQL (RLS-protected multi-tenant schema) & Supabase Storage (`drink-images` bucket), Vercel (`vercel.json` + serverless `api/index.mjs`), GitHub Actions CI/CD                                                                      |
+| **Testing**                    | Vitest, Testing Library (`jsdom`), Fastify `inject()` against real PostgreSQL (`coffee_test`), Playwright E2E                                                                                                                                      |
 
 ---
 
@@ -56,10 +59,10 @@ telegram-bot/
 │   ├── api/                       # Fastify 5 REST API, SSE hub, OPA RBAC, Drizzle schema, migrations & seeders
 │   │   ├── src/
 │   │   │   ├── config/            # Zod env validation + Stripe Sandbox & OPA config guards
-│   │   │   ├── db/                # schemas (core, domain1–5), migrations 0000–0017, seeders & grantPlatformOperator
-│   │   │   ├── lib/               # Better Auth setup, email (SMTP), Supabase Storage + sharp WebP, pricing & availability calc, crypto, errors
+│   │   │   ├── db/                # schemas (core, domain1–6), migrations 0000–0021, seeders & grantPlatformOperator
+│   │   │   ├── lib/               # Better Auth setup, email (SMTP), Supabase Storage + sharp WebP + private evidence storage, pricing & availability calc, crypto, errors
 │   │   │   ├── middleware/        # Customer/Staff auth, CORS/Origin CSRF checks
-│   │   │   └── modules/           # access (OPA), audit, auth, cart, catalog, entitlements, favorites, inventory, loyalty, media, notifications, orders, payments, platform, privacy, realtime, staff, store, storefront, telegram, tenancy
+│   │   │   └── modules/           # access (OPA), audit, auth, cart, catalog, entitlements, favorites, inventory, loyalty, media, notifications, orders, payments, platform, privacy, realtime, staff, staffOps, store, storefront, telegram, tenancy
 │   │   ├── src/scripts/           # expireUnpaidOrders.ts scheduled cleanup CLI
 │   │   └── test/                  # Unit & real PostgreSQL integration tests
 │   └── web/                       # Shared React + Vite SPA (Telegram Mini App + Web + Staff + Platform Console)
@@ -91,10 +94,11 @@ telegram-bot/
 ## Getting Started
 
 ### Prerequisites
+
 - **Node.js** `>= 22.14`
 - **pnpm** `10+` (`12+` used in CI)
 - **Docker** (for local PostgreSQL 16)
-- *(Optional)* **Stripe CLI** for local webhook forwarding, and **`cloudflared`** or **`ngrok`** for testing inside live Telegram clients.
+- _(Optional)_ **Stripe CLI** for local webhook forwarding, and **`cloudflared`** or **`ngrok`** for testing inside live Telegram clients.
 
 ### Local Setup
 
@@ -117,7 +121,9 @@ pnpm dev
 ```
 
 ### Default Seeded Accounts
+
 Configured via `.env` (change before deploying):
+
 - **Admin (Owner):** `admin@coffee.local` / `change-me-admin-123`
 - **Staff (Barista):** `barista@coffee.local` / `change-me-barista-123`
 - **Staff Portal:** `http://localhost:5173/staff/login`
@@ -128,53 +134,55 @@ Configured via `.env` (change before deploying):
 
 See [`.env.example`](.env.example) for the complete template.
 
-| Variable | Scope | Description |
-|---|---|---|
-| `PORT` / `NODE_ENV` | API | Server port (default `3001`) and environment (`development`, `test`, `production`). |
-| `DATABASE_URL` | API | PostgreSQL connection string (local Docker or Supabase Transaction/Session Pooler). |
-| `TEST_DATABASE_URL` | Test | PostgreSQL connection string for integration tests (`coffee_test`). |
-| `FRONTEND_ORIGIN` | API | Comma-separated allowed CORS/Origin values (Vercel URLs auto-appended in `env.ts`). |
-| `COOKIE_SECURE` | API | `false` for local HTTP; `true` for HTTPS deployments (auto-enabled in `production`). |
-| `BETTER_AUTH_SECRET` / `BETTER_AUTH_URL` | API | `>=32` char secret (**required in production**) and canonical app origin (omit URL on Vercel previews). |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | API | Optional Google OAuth credentials (auto-enables **Continue with Google** on `/auth`). |
-| `FACEBOOK_CLIENT_ID` / `FACEBOOK_CLIENT_SECRET` | API | Optional Facebook OAuth credentials (auto-enables **Continue with Facebook** on `/auth`). |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | API | Optional Gmail SMTP credentials for verification, password-reset, order receipt & barista alert emails (logs links to console when unset). |
-| `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | API | **Must start with `sk_test_`** and **`whsec_`** (API refuses to boot with live Stripe keys). |
-| `CUTLUY_API_KEY` / `CUTLUY_WEBHOOK_SECRET` / `CUTLUY_BASE_URL` | API | Optional CutLuy Bakong KHQR credentials (`CUTLUY_BASE_URL` defaults to `https://cutluy.com`). |
-| `TELEGRAM_BOT_TOKEN` | API | Secret bot token from `@BotFather` (server-side only). |
-| `TELEGRAM_WEBHOOK_SECRET` | API | Secret header token for `POST /api/webhooks/telegram` (**min 16 chars required in production**). |
-| `TELEGRAM_WEBHOOK_URL` / `TELEGRAM_BOT_USERNAME` | API | Optional webhook override URL and bot username (without `@`) for `t.me/<bot>?start=...` deep links. |
-| `TELEGRAM_INIT_DATA_MAX_AGE_SECONDS` | API | Max age for Telegram `initData` replay protection (default `900`). |
-| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_STORAGE_BUCKET` | API / Seed | Optional Supabase Storage config (uploads `drinks/`, `foods/`, `banners/` as WebP to `drink-images` bucket; falls back locally when unset). |
-| `ACTIVE_MERCHANT_SLUG` | API | Single-business deployment lock (`kampot-coffee` default). |
-| `EQUIPMENT_TELEMETRY_SECRET` | API | Optional shared secret for `X-Equipment-Telemetry-Token` device telemetry webhook auth. |
-| `CRON_SECRET` | API | Bearer token protecting `POST /api/internal/cron/expire-unpaid-orders`. |
-| `ALLOW_SYNTHETIC_TAX_RULES` | API | Staging synthetic tax toggle (defaults `true` in dev/test, `false` in `production`). |
-| `ALLOW_STAGING_LOYALTY_RULES` | API | Staging loyalty & drink-pass promotion toggle (defaults `true` in dev/test, `false` in `production`). |
-| `OPA_URL` / `OPA_POLICY_PATH` | API | Optional external OPA HTTP sidecar endpoint and policy path (`/v1/data/coffee/rbac` default); uses compiled in-process `rbac.wasm` when unset. |
-| `SEED_ADMIN_*` / `SEED_STAFF_*` | Seed | Initial Owner and Barista credentials. |
-| `VITE_API_BASE_URL` | Web | Leave empty for Vite proxy / same-origin rewrites, or set full API origin. |
-| `VITE_STRIPE_PUBLISHABLE_KEY` | Web | **Must start with `pk_test_`** (frontend blocks live keys). |
+| Variable                                                                 | Scope      | Description                                                                                                                                    |
+| ------------------------------------------------------------------------ | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT` / `NODE_ENV`                                                      | API        | Server port (default `3001`) and environment (`development`, `test`, `production`).                                                            |
+| `DATABASE_URL`                                                           | API        | PostgreSQL connection string (local Docker or Supabase Transaction/Session Pooler).                                                            |
+| `TEST_DATABASE_URL`                                                      | Test       | PostgreSQL connection string for integration tests (`coffee_test`).                                                                            |
+| `FRONTEND_ORIGIN`                                                        | API        | Comma-separated allowed CORS/Origin values (Vercel URLs auto-appended in `env.ts`).                                                            |
+| `COOKIE_SECURE`                                                          | API        | `false` for local HTTP; `true` for HTTPS deployments (auto-enabled in `production`).                                                           |
+| `BETTER_AUTH_SECRET` / `BETTER_AUTH_URL`                                 | API        | `>=32` char secret (**required in production**) and canonical app origin (omit URL on Vercel previews).                                        |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`                              | API        | Optional Google OAuth credentials (auto-enables **Continue with Google** on `/auth`).                                                          |
+| `FACEBOOK_CLIENT_ID` / `FACEBOOK_CLIENT_SECRET`                          | API        | Optional Facebook OAuth credentials (auto-enables **Continue with Facebook** on `/auth`).                                                      |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM`     | API        | Optional Gmail SMTP credentials for verification, password-reset, order receipt & barista alert emails (logs links to console when unset).     |
+| `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET`                            | API        | **Must start with `sk_test_`** and **`whsec_`** (API refuses to boot with live Stripe keys).                                                   |
+| `CUTLUY_API_KEY` / `CUTLUY_WEBHOOK_SECRET` / `CUTLUY_BASE_URL`           | API        | Optional CutLuy Bakong KHQR credentials (`CUTLUY_BASE_URL` defaults to `https://cutluy.com`).                                                  |
+| `TELEGRAM_BOT_TOKEN`                                                     | API        | Secret bot token from `@BotFather` (server-side only).                                                                                         |
+| `TELEGRAM_WEBHOOK_SECRET`                                                | API        | Secret header token for `POST /api/webhooks/telegram` (**min 16 chars required in production**).                                               |
+| `TELEGRAM_WEBHOOK_URL` / `TELEGRAM_BOT_USERNAME`                         | API        | Optional webhook override URL and bot username (without `@`) for `t.me/<bot>?start=...` deep links.                                            |
+| `TELEGRAM_INIT_DATA_MAX_AGE_SECONDS`                                     | API        | Max age for Telegram `initData` replay protection (default `900`).                                                                             |
+| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_STORAGE_BUCKET` | API / Seed | Optional Supabase Storage config (uploads `drinks/`, `foods/`, `banners/` as WebP to `drink-images` bucket; falls back locally when unset).    |
+| `SUPABASE_PRIVATE_EVIDENCE_BUCKET`                                       | API        | Optional dedicated **non-public** bucket for private checklist evidence (falls back to PostgreSQL `db_private` when unset; never reuses catalog bucket). |
+| `ACTIVE_MERCHANT_SLUG`                                                   | API        | Single-business deployment lock (`kampot-coffee` default).                                                                                     |
+| `EQUIPMENT_TELEMETRY_SECRET`                                             | API        | Optional shared secret for `X-Equipment-Telemetry-Token` device telemetry webhook auth.                                                        |
+| `CRON_SECRET`                                                            | API        | Bearer token protecting `/api/internal/cron/expire-unpaid-orders` and `/api/internal/cron/staff-ops-checklists`.                               |
+| `ALLOW_SYNTHETIC_TAX_RULES`                                              | API        | Staging synthetic tax toggle (defaults `true` in dev/test, `false` in `production`).                                                           |
+| `ALLOW_STAGING_LOYALTY_RULES`                                            | API        | Staging loyalty & drink-pass promotion toggle (defaults `true` in dev/test, `false` in `production`).                                          |
+| `ALLOW_STAGING_STAFF_OPS_RULES`                                          | API        | Staging staff operations & payroll fixture toggle (defaults `true` in dev/test, `false` in `production`).                                      |
+| `OPA_URL` / `OPA_POLICY_PATH`                                            | API        | Optional external OPA HTTP sidecar endpoint and policy path (`/v1/data/coffee/rbac` default); uses compiled in-process `rbac.wasm` when unset. |
+| `SEED_ADMIN_*` / `SEED_STAFF_*`                                          | Seed       | Initial Owner and Barista credentials.                                                                                                         |
+| `VITE_API_BASE_URL`                                                      | Web        | Leave empty for Vite proxy / same-origin rewrites, or set full API origin.                                                                     |
+| `VITE_STRIPE_PUBLISHABLE_KEY`                                            | Web        | **Must start with `pk_test_`** (frontend blocks live keys).                                                                                    |
 
 ---
 
 ## Scripts & Testing
 
-| Command | Description |
-|---|---|
-| `pnpm dev` | Run `@coffee/api` and `@coffee/web` concurrently |
-| `pnpm dev:api` | Run Fastify API with hot reload (`tsx watch`) |
-| `pnpm dev:web` | Run Vite dev server |
-| `pnpm build` | Build `@coffee/shared`, `@coffee/api` (`server.js` + `vercel.js`), and `@coffee/web` |
-| `pnpm typecheck` | Run TypeScript typechecking across all workspace packages |
-| `pnpm test` | Run backend unit/PostgreSQL integration tests (16 files, 116 tests) and frontend tests (14 files, 66 tests) |
-| `pnpm --filter @coffee/web test:e2e` | Run Playwright full-stack E2E tests |
-| `pnpm db:generate` | Generate Drizzle SQL migrations from schema files |
-| `pnpm db:migrate` | Apply pending database migrations (`0000`–`0017`) |
-| `pnpm db:seed` | Seed store settings, 55 branches, 13 categories, 160 items, realistic inventory/recipes, loyalty/pass defaults, SaaS plans & staff accounts |
-| `pnpm --filter @coffee/api expire-unpaid --dry-run` | Preview or clean up abandoned unpaid checkout stock & loyalty reservations |
-| `pnpm db:seed-images` | Bulk-upload images from `apps/api/src/db/seed-assets/{drinks,foods,banners}/` to Supabase Storage or PostgreSQL |
-| `pnpm telegram:setup` | Register all 8 Telegram bot commands, Mini App chat menu button, and webhook |
+| Command                                             | Description                                                                                                                                 |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm dev`                                          | Run `@coffee/api` and `@coffee/web` concurrently                                                                                            |
+| `pnpm dev:api`                                      | Run Fastify API with hot reload (`tsx watch`)                                                                                               |
+| `pnpm dev:web`                                      | Run Vite dev server                                                                                                                         |
+| `pnpm build`                                        | Build `@coffee/shared`, `@coffee/api` (`server.js` + `vercel.js`), and `@coffee/web`                                                        |
+| `pnpm typecheck`                                    | Run TypeScript typechecking across all workspace packages                                                                                   |
+| `pnpm test`                                         | Run backend unit/PostgreSQL integration tests (18 files, 131 tests) and frontend tests (15 files, 71 tests)                                 |
+| `pnpm --filter @coffee/web test:e2e`                | Run Playwright full-stack E2E tests                                                                                                         |
+| `pnpm db:generate`                                  | Generate Drizzle SQL migrations from schema files                                                                                           |
+| `pnpm db:migrate`                                   | Apply pending database migrations (`0000`–`0021`; shared/live DB `0018`–`0021` pending separate approval)                                     |
+| `pnpm db:seed`                                      | Seed store settings, 55 branches, 13 categories, 160 items, realistic inventory/recipes, loyalty/pass defaults, SaaS plans & staff accounts |
+| `pnpm --filter @coffee/api expire-unpaid --dry-run` | Preview or clean up abandoned unpaid checkout stock & loyalty reservations                                                                  |
+| `pnpm db:seed-images`                               | Bulk-upload images from `apps/api/src/db/seed-assets/{drinks,foods,banners}/` to Supabase Storage or PostgreSQL                             |
+| `pnpm telegram:setup`                               | Register all 8 Telegram bot commands, Mini App chat menu button, and webhook                                                                |
 
 ---
 

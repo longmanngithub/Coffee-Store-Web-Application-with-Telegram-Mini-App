@@ -252,6 +252,13 @@ export async function requireScopedStaff(
     allowApprovedMerchant?: boolean;
   } = {}
 ): Promise<ScopedStaffAuthResult | null> {
+  if (request.headers['x-kiosk-token']) {
+    throw new AppError(
+      403,
+      'KIOSK_CREDENTIAL_NOT_ALLOWED_ON_STAFF_PORTAL',
+      'Kiosk terminal credentials cannot be used on staff management or personal portal endpoints.'
+    );
+  }
   const { authenticateStaff } = createAuthMiddleware(db, env, betterAuth);
   const staff = await authenticateStaff(request);
 

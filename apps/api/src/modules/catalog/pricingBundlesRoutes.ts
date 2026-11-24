@@ -924,8 +924,12 @@ export function registerPricingBundlesAndAvailabilityRoutes(
             equipmentName: e.equipmentName,
             isOperational: e.isOperational,
             note: e.note,
+            operationalStatus: e.operationalStatus,
             readinessSource: e.readinessSource,
             manualOverrideActive: e.manualOverrideActive,
+            maintenanceRestrictionActive: e.maintenanceRestrictionActive,
+            maintenanceRestrictionReason: e.maintenanceRestrictionReason,
+            activeMaintenanceTicketId: e.activeMaintenanceTicketId,
             updatedAt: e.updatedAt.toISOString()
           })),
           ingredients: ingredients.map((s) => {
@@ -1039,6 +1043,25 @@ export function registerPricingBundlesAndAvailabilityRoutes(
       throw notFound('LOCATION_NOT_FOUND', 'Branch not found.');
     }
 
+    const [existing] = await db
+      .select()
+      .from(branchEquipmentStatus)
+      .where(
+        and(
+          eq(branchEquipmentStatus.branchId, body.branchId),
+          eq(branchEquipmentStatus.equipmentCode, body.equipmentCode)
+        )
+      )
+      .limit(1);
+
+    if (existing?.maintenanceRestrictionActive && body.isOperational) {
+      throw conflict(
+        'MAINTENANCE_RESTRICTION_ACTIVE',
+        existing.maintenanceRestrictionReason ||
+          'Equipment has an active maintenance out-of-service restriction. Close the repair ticket before restoring service.'
+      );
+    }
+
     const [saved] = await db
       .insert(branchEquipmentStatus)
       .values({
@@ -1046,7 +1069,7 @@ export function registerPricingBundlesAndAvailabilityRoutes(
         branchId: body.branchId,
         equipmentCode: body.equipmentCode,
         equipmentName: body.equipmentName,
-        isOperational: body.isOperational,
+        isOperational: existing?.maintenanceRestrictionActive ? false : body.isOperational,
         note: body.note ?? null,
         updatedAt: new Date()
       })
@@ -1054,7 +1077,7 @@ export function registerPricingBundlesAndAvailabilityRoutes(
         target: [branchEquipmentStatus.branchId, branchEquipmentStatus.equipmentCode],
         set: {
           equipmentName: body.equipmentName,
-          isOperational: body.isOperational,
+          isOperational: existing?.maintenanceRestrictionActive ? false : body.isOperational,
           note: body.note ?? null,
           updatedAt: new Date()
         }
@@ -1070,6 +1093,12 @@ export function registerPricingBundlesAndAvailabilityRoutes(
         equipmentName: saved!.equipmentName,
         isOperational: saved!.isOperational,
         note: saved!.note,
+        operationalStatus: saved!.operationalStatus,
+        readinessSource: saved!.readinessSource,
+        manualOverrideActive: saved!.manualOverrideActive,
+        maintenanceRestrictionActive: saved!.maintenanceRestrictionActive,
+        maintenanceRestrictionReason: saved!.maintenanceRestrictionReason,
+        activeMaintenanceTicketId: saved!.activeMaintenanceTicketId,
         updatedAt: saved!.updatedAt.toISOString()
       }
     };

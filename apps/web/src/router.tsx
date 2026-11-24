@@ -146,6 +146,7 @@ export function AppRoutes() {
             </Suspense>
           }
         />
+        <Route path="/kiosk" element={<Navigate to="/staff/kiosk" replace />} />
 
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
