@@ -2,7 +2,13 @@ import { useQuery } from '@tanstack/react-query';
 import { ChevronRight, Clock, Coffee, ReceiptText } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { formatUsdCents, type OrderDto, type OrderStatus } from '@coffee/shared';
+import {
+  computeOrderReceiptSummary,
+  formatMoney,
+  formatUsdCents,
+  type OrderDto,
+  type OrderStatus
+} from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { OrdersPageSkeleton } from '../../design-system/PageSkeletons.js';
@@ -265,12 +271,22 @@ function ActiveOrderCard({ order, index }: { order: OrderDto; index: number }) {
           </div>
         </div>
 
-        <span
-          className="tabular-nums text-[1.125rem] font-extrabold"
-          style={{ color: 'var(--price-accent)' }}
-        >
-          {formatUsdCents(order.totalCents)}
-        </span>
+        <div className="text-right">
+          <span
+            className="tabular-nums text-[1.125rem] font-extrabold"
+            style={{ color: 'var(--price-accent)' }}
+          >
+            {formatUsdCents(order.totalCents)}
+          </span>
+          {(() => {
+            const summary = computeOrderReceiptSummary(order);
+            return summary.checkoutCurrency === 'KHR' && summary.khrTotalRiel !== null ? (
+              <div className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                {formatMoney(summary.khrTotalRiel, 'KHR')}
+              </div>
+            ) : null;
+          })()}
+        </div>
       </div>
 
       {/* 4-segment visual progress bar */}
@@ -368,12 +384,22 @@ function PastOrderRow({ order }: { order: OrderDto }) {
           className="inline-flex items-center gap-1"
           aria-label={`View receipt for ${order.orderNumber}`}
         >
-          <span
-            className="tabular-nums text-[0.9375rem] font-extrabold"
-            style={{ color: 'var(--price-accent)' }}
-          >
-            {formatUsdCents(order.totalCents)}
-          </span>
+          <div className="text-right">
+            <span
+              className="tabular-nums text-[0.9375rem] font-extrabold"
+              style={{ color: 'var(--price-accent)' }}
+            >
+              {formatUsdCents(order.totalCents)}
+            </span>
+            {(() => {
+              const summary = computeOrderReceiptSummary(order);
+              return summary.checkoutCurrency === 'KHR' && summary.khrTotalRiel !== null ? (
+                <div className="tabular-nums text-[0.6875rem]" style={{ color: 'var(--text-secondary)' }}>
+                  {formatMoney(summary.khrTotalRiel, 'KHR')}
+                </div>
+              ) : null;
+            })()}
+          </div>
           <ChevronRight
             className="h-4 w-4"
             style={{ color: 'var(--text-secondary)' }}

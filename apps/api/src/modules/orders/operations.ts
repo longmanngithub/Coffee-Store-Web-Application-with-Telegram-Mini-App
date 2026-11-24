@@ -1,15 +1,16 @@
 import crypto from 'node:crypto';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
-import type {
-  BranchCapacityStatusDto,
-  BranchDisruptionMode,
-  KdsStationCode,
-  OrderDto,
-  OrderPackagingItemDto,
-  OrderPickupCredentialDto,
-  OrderPriorityLevel,
-  OrderStatus,
-  PackagingItemStatus
+import {
+  computeOrderReceiptSummary,
+  type BranchCapacityStatusDto,
+  type BranchDisruptionMode,
+  type KdsStationCode,
+  type OrderDto,
+  type OrderPackagingItemDto,
+  type OrderPickupCredentialDto,
+  type OrderPriorityLevel,
+  type OrderStatus,
+  type PackagingItemStatus
 } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
 import {
@@ -22,17 +23,20 @@ import {
   orderPickupCredentials,
   orderReceiptsInvoices
 } from '../../db/domain3Schema.js';
+import { passRedemptions } from '../../db/domain5Schema.js';
 import {
   categories,
   orderItemOptions,
   orderItems,
   orders,
   orderStatusEvents,
+  payments,
   pickupLocations,
   products
 } from '../../db/schema.js';
 import { conflict, notFound, badRequest } from '../../lib/errors.js';
 import { recordAuditLog } from '../audit/logger.js';
+import { finalizePassAndLoyaltyForOrderMilestone } from '../loyalty/service.js';
 import { syncOrderBranchStockLifecycle } from './stockLedger.js';
 import type { DbOrTx } from './queries.js';
 
@@ -112,8 +116,10 @@ export async function evaluateBranchCapacity(
   }
 ): Promise<BranchCapacityStatusDto> {
   if (params.lockBranchRow) {
+    // Use FOR NO KEY UPDATE so concurrent capacity checks still serialize without blocking
+    // foreign-key FOR KEY SHARE checks on audit_logs/orders/register operations.
     await db.execute(
-      sql`SELECT id FROM pickup_locations WHERE id = ${params.branchId} AND merchant_id = ${params.merchantId} FOR UPDATE`
+      sql`SELECT id FROM pickup_locations WHERE id = ${params.branchId} AND merchant_id = ${params.merchantId} FOR NO KEY UPDATE`
     );
   }
 
@@ -473,48 +479,104 @@ export async function ensureOrderReceiptSnapshot(
     return existing;
   }
 
-  const items = await db
-    .select()
-    .from(orderItems)
-    .where(eq(orderItems.orderId, order.id));
+  const [items, latestPaymentRows, passRedRows] = await Promise.all([
+    db.select().from(orderItems).where(eq(orderItems.orderId, order.id)),
+    db
+      .select({
+        provider: payments.provider,
+        status: payments.status
+      })
+      .from(payments)
+      .where(eq(payments.orderId, order.id))
+      .orderBy(desc(payments.createdAt))
+      .limit(1),
+    db
+      .select({ drinksCount: passRedemptions.drinksCount })
+      .from(passRedemptions)
+      .where(eq(passRedemptions.orderId, order.id))
+      .limit(1)
+  ]);
   const itemIds = items.map((i) => i.id);
   const optRows =
     itemIds.length > 0
       ? await db.select().from(orderItemOptions).where(inArray(orderItemOptions.orderItemId, itemIds))
       : [];
 
-  const snapshotJson: Record<string, unknown> = {
-    orderNumber: order.orderNumber,
-    pickupName: order.pickupName,
-    branchName: order.pickupLocationNameSnapshot,
-    branchAddress: order.pickupLocationAddressSnapshot,
+  const latestPayment = latestPaymentRows[0] ?? null;
+  const receiptSummary = computeOrderReceiptSummary({
+    status: order.status as OrderDto['status'],
     subtotalCents: order.subtotalCents,
-    discountCents: order.discountCents,
-    serviceChargeCents: order.serviceChargeCents,
-    exclusiveTaxCents: order.exclusiveTaxCents,
-    inclusiveTaxCents: order.inclusiveTaxCents,
-    tipCents: order.tipCents,
+    discountCents: order.discountCents ?? 0,
+    serviceChargeCents: order.serviceChargeCents ?? 0,
+    exclusiveTaxCents: order.exclusiveTaxCents ?? 0,
+    inclusiveTaxCents: order.inclusiveTaxCents ?? 0,
+    tipCents: order.tipCents ?? 0,
+    passCoveredCents: order.passCoveredCents ?? 0,
+    loyaltyDiscountCents: order.loyaltyDiscountCents ?? 0,
     totalCents: order.totalCents,
-    checkoutCurrency: order.checkoutCurrency.trim(),
+    checkoutCurrency: order.checkoutCurrency.trim() === 'KHR' ? 'KHR' : 'USD',
     checkoutTotalMinor: order.checkoutTotalMinor,
+    exchangeRateKhrPerUsd: order.exchangeRateKhrPerUsd,
+    paymentClassification: (order.paymentClassification as OrderDto['paymentClassification']) ?? 'real_external',
+    verificationStatus: (order.verificationStatus as OrderDto['verificationStatus']) ?? 'unverified',
+    latestPayment: latestPayment
+      ? ({ provider: latestPayment.provider as NonNullable<OrderDto['latestPayment']>['provider'] } as OrderDto['latestPayment'])
+      : null,
     pricingBreakdown: order.pricingBreakdownJson,
-    items: items.map((item) => ({
-      productName: item.productNameSnapshot,
-      quantity: item.quantity,
-      unitTotalCents: item.unitTotalCentsSnapshot,
-      lineTotalCents: item.lineTotalCentsSnapshot,
-      bundleName: item.bundleNameSnapshot,
-      bundleSlotName: item.bundleSlotNameSnapshot,
-      options: optRows
-        .filter((o) => o.orderItemId === item.id)
-        .map((o) => ({
-          groupName: o.groupNameSnapshot,
-          optionLabel: o.optionLabelSnapshot,
-          priceDeltaCents: o.priceDeltaCentsSnapshot,
-          quantity: o.quantity
+    receiptInvoice: null
+  });
+
+  const resolvedCheckoutCurrency = receiptSummary.checkoutCurrency;
+  const resolvedCheckoutTotalMinor =
+    resolvedCheckoutCurrency === 'KHR'
+      ? (receiptSummary.khrTotalRiel ?? 0)
+      : order.totalCents;
+
+  const snapshotJson: Record<string, unknown> = existing?.snapshotJson
+    ? existing.snapshotJson
+    : {
+        orderNumber: order.orderNumber,
+        pickupName: order.pickupName,
+        branchName: order.pickupLocationNameSnapshot,
+        branchAddress: order.pickupLocationAddressSnapshot,
+        subtotalCents: order.subtotalCents,
+        discountCents: order.discountCents ?? 0,
+        serviceChargeCents: order.serviceChargeCents ?? 0,
+        exclusiveTaxCents: order.exclusiveTaxCents ?? 0,
+        inclusiveTaxCents: order.inclusiveTaxCents ?? 0,
+        tipCents: order.tipCents ?? 0,
+        grossTotalCents: receiptSummary.grossTotalCents,
+        passCoveredCents: receiptSummary.passCoveredCents,
+        passDrinksCovered: receiptSummary.passDrinksCovered ?? passRedRows[0]?.drinksCount ?? null,
+        passName: receiptSummary.passName,
+        loyaltyDiscountCents: receiptSummary.loyaltyDiscountCents,
+        redeemedPoints: receiptSummary.redeemedPoints,
+        totalCents: order.totalCents,
+        amountDueCents: receiptSummary.amountDueCents,
+        checkoutCurrency: resolvedCheckoutCurrency,
+        checkoutTotalMinor: resolvedCheckoutTotalMinor,
+        exchangeRateKhrPerUsd:
+          order.exchangeRateKhrPerUsd ?? order.pricingBreakdownJson?.exchangeRateKhrPerUsd ?? null,
+        isZeroBalanceRedemption: receiptSummary.isZeroBalanceRedemption,
+        paymentSummaryLabel: receiptSummary.receiptPaymentLabel,
+        pricingBreakdown: order.pricingBreakdownJson,
+        items: items.map((item) => ({
+          productName: item.productNameSnapshot,
+          quantity: item.quantity,
+          unitTotalCents: item.unitTotalCentsSnapshot,
+          lineTotalCents: item.lineTotalCentsSnapshot,
+          bundleName: item.bundleNameSnapshot,
+          bundleSlotName: item.bundleSlotNameSnapshot,
+          options: optRows
+            .filter((o) => o.orderItemId === item.id)
+            .map((o) => ({
+              groupName: o.groupNameSnapshot,
+              optionLabel: o.optionLabelSnapshot,
+              priceDeltaCents: o.priceDeltaCentsSnapshot,
+              quantity: o.quantity
+            }))
         }))
-    }))
-  };
+      };
 
   if (existing) {
     const [updated] = await db
@@ -546,8 +608,8 @@ export async function ensureOrderReceiptSnapshot(
         OrderDto['verificationStatus']
       >,
       totalCents: order.totalCents,
-      checkoutCurrency: order.checkoutCurrency.trim() || 'USD',
-      checkoutTotalMinor: order.checkoutTotalMinor || order.totalCents,
+      checkoutCurrency: resolvedCheckoutCurrency,
+      checkoutTotalMinor: resolvedCheckoutTotalMinor,
       snapshotJson,
       issuedByUserId: params.issuedByUserId ?? null
     })
@@ -735,6 +797,7 @@ export async function verifyPickupHandoffByStaff(
     staffBranchId?: string;
     allowedBranchIds: string[] | null;
     note?: string;
+    allowStagingLoyaltyRules?: boolean;
   }
 ): Promise<{
   orderId: string;
@@ -941,6 +1004,15 @@ export async function verifyPickupHandoffByStaff(
       orderId: orderRow.id,
       phase: 'consume_all',
       actorUserId: params.staffUserId
+    });
+
+    await finalizePassAndLoyaltyForOrderMilestone(tx, {
+      merchantId: params.merchantId,
+      orderId: orderRow.id,
+      milestone: 'verified_pickup',
+      actorUserId: params.staffUserId,
+      allowStagingLoyaltyRules: params.allowStagingLoyaltyRules,
+      now
     });
 
     const isSimulatedHandoff = orderRow.paymentClassification === 'simulated_sandbox';

@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   Snowflake
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import {
   ALLERGEN_TAG_LABELS,
@@ -33,6 +33,11 @@ import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { useI18n } from '../../lib/i18n.js';
+import {
+  broadcastInventoryAndAvailabilityChange,
+  invalidateInventoryAndAvailabilityQueries,
+  useInventoryLiveSync
+} from '../../lib/inventorySync.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
@@ -220,6 +225,8 @@ export function DrinkDetailPage() {
   const { locale } = useI18n();
   const { showToast } = useToast();
   const [startingGuest, setStartingGuest] = useState(false);
+  const initializedKeyRef = useRef<string | null>(null);
+  useInventoryLiveSync(true, branchId);
 
   usePlatformBackButton(true, () => navigate(editItemId ? '/cart' : '/'));
 
@@ -250,6 +257,12 @@ export function DrinkDetailPage() {
 
   useEffect(() => {
     if (!product) return;
+    const initKey = `${product.id}:${editingCartItem?.id ?? 'new'}`;
+    if (initializedKeyRef.current === initKey) {
+      return;
+    }
+    initializedKeyRef.current = initKey;
+
     if (editingCartItem && editingCartItem.productId === product.id) {
       const next = new Map<string, string[]>();
       const qtyMap = new Map<string, number>();
@@ -404,6 +417,53 @@ export function DrinkDetailPage() {
     };
   }, [product, visibleGroups, selections, optionQuantities, quantity]);
 
+  const modifierPreviewQuery = useQuery({
+    queryKey: [
+      'product-serving-preview',
+      activeMerchantSlug,
+      slug,
+      branchId ?? null,
+      selectedOptionIds.join(','),
+      JSON.stringify(selectedOptionQuantities)
+    ],
+    queryFn: async () =>
+      (
+        await api.menu.detail(slug, {
+          branchId,
+          optionValueIds: selectedOptionIds,
+          optionQuantities: selectedOptionQuantities
+        })
+      ).product,
+    enabled: Boolean(branchId && slug && product && selectedOptionIds.length > 0),
+    placeholderData: (prev) => prev
+  });
+
+  const effectiveProduct = modifierPreviewQuery.data ?? product;
+  const effectiveAvailable = effectiveProduct?.isAvailable ?? true;
+  const effectiveMaxOrderable = effectiveProduct
+    ? effectiveAvailable
+      ? Math.max(0, effectiveProduct.maxOrderableQuantity ?? 20)
+      : 0
+    : 20;
+  const stepperMaxQuantity = Math.max(1, effectiveMaxOrderable || 20);
+  const optionLimitsByValueId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const grp of effectiveProduct?.optionGroups ?? []) {
+      for (const v of grp.values) {
+        if (v.maxAvailableQuantity !== undefined) {
+          map.set(v.id, v.maxAvailableQuantity);
+        }
+      }
+    }
+    return map;
+  }, [effectiveProduct]);
+
+  useEffect(() => {
+    if (effectiveMaxOrderable > 0 && quantity > effectiveMaxOrderable) {
+      setQuantity(effectiveMaxOrderable);
+    }
+  }, [effectiveMaxOrderable, quantity]);
+
   const favoriteMutation = useMutation({
     mutationFn: async () => {
       if (!customer && !isTelegram) {
@@ -452,7 +512,8 @@ export function DrinkDetailPage() {
           }),
     onSuccess: (res) => {
       qc.setQueryData(['cart', activeMerchantSlug, branchId ?? null], res.cart);
-      void qc.invalidateQueries({ queryKey: ['cart'] });
+      invalidateInventoryAndAvailabilityQueries(qc);
+      broadcastInventoryAndAvailabilityChange('cart_save');
       adapter.triggerHaptic('success');
       showToast(
         editItemId
@@ -546,7 +607,15 @@ export function DrinkDetailPage() {
   }
 
   async function handleAddToCart() {
-    if (!product || !product.isAvailable || startingGuest || addMutation.isPending) return;
+    if (
+      !product ||
+      !effectiveAvailable ||
+      effectiveMaxOrderable === 0 ||
+      startingGuest ||
+      addMutation.isPending
+    ) {
+      return;
+    }
     if (!customer && !isTelegram) {
       setStartingGuest(true);
       try {
@@ -769,14 +838,30 @@ export function DrinkDetailPage() {
             ) : null}
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <span
-                key={unitTotalCents}
-                className="animate-pop tabular-nums inline-block text-[1.375rem] font-extrabold"
-                style={{ color: 'var(--price-accent)' }}
-              >
-                {formatUsdCents(unitTotalCents)}
-              </span>
-              <QuantityStepper value={quantity} onChange={setQuantity} />
+              <div className="space-y-1">
+                <span
+                  key={unitTotalCents}
+                  className="animate-pop tabular-nums inline-block text-[1.375rem] font-extrabold"
+                  style={{ color: 'var(--price-accent)' }}
+                >
+                  {formatUsdCents(unitTotalCents)}
+                </span>
+                {branchId &&
+                effectiveAvailable &&
+                effectiveProduct?.servingsRemaining !== null &&
+                effectiveProduct?.servingsRemaining !== undefined &&
+                effectiveProduct.servingsRemaining > 0 ? (
+                  <p className="text-[0.75rem] font-medium tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                    Up to {effectiveProduct.servingsRemaining} available at this branch · Reserved at checkout
+                  </p>
+                ) : null}
+              </div>
+              <QuantityStepper
+                value={quantity}
+                max={stepperMaxQuantity}
+                disabled={!effectiveAvailable || effectiveMaxOrderable === 0}
+                onChange={setQuantity}
+              />
             </div>
           </div>
 
@@ -1046,9 +1131,17 @@ export function DrinkDetailPage() {
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     {group.values.map((val) => {
                       const active = chosenIds.includes(val.id);
-                      const disabled = !val.isAvailable;
+                      const optionServerMax = optionLimitsByValueId.get(val.id);
+                      const maxQty = isMulti
+                        ? Math.max(
+                            1,
+                            optionServerMax !== undefined
+                              ? Math.min(val.maxQuantity ?? 1, optionServerMax)
+                              : (val.maxQuantity ?? 1)
+                          )
+                        : 1;
+                      const disabled = !val.isAvailable || optionServerMax === 0;
                       const milkTag = group.code === 'milk' ? getMilkTypeTag(val.code) : null;
-                      const maxQty = isMulti ? Math.max(1, val.maxQuantity ?? 1) : 1;
                       const optionQty = active
                         ? Math.max(1, Math.min(maxQty, optionQuantities.get(val.id) ?? 1))
                         : 1;
@@ -1233,12 +1326,12 @@ export function DrinkDetailPage() {
           <div className="pointer-events-none fixed bottom-[calc(5.75rem+var(--safe-bottom))] right-4 z-30 md:sticky md:bottom-6 md:right-auto md:flex md:justify-end">
             <Button
               className="pointer-events-auto rounded-full px-6 py-3 text-[0.9375rem] shadow-md"
-              disabled={!product.isAvailable}
+              disabled={!effectiveAvailable || effectiveMaxOrderable === 0}
               loading={startingGuest || addMutation.isPending}
               loadingLabel={editItemId ? 'Updating…' : 'Adding…'}
               onClick={() => void handleAddToCart()}
             >
-              {product.isAvailable
+              {effectiveAvailable && effectiveMaxOrderable > 0
                 ? editItemId
                   ? `Update Bag · ${formatUsdCents(lineTotalCents)}`
                   : `Add to Cart · ${formatUsdCents(lineTotalCents)}`

@@ -183,7 +183,10 @@ export function registerCatalogRoutes(
     return response;
   });
 
-  fastify.get<{ Params: { slug: string }; Querystring: { branchId?: string } }>(
+  fastify.get<{
+    Params: { slug: string };
+    Querystring: { branchId?: string; optionValueIds?: string; optionQuantities?: string };
+  }>(
     '/api/menu/:slug',
     async (request, reply) => {
       const merchant = await requireActiveMerchant(db, request, reply);
@@ -197,12 +200,37 @@ export function registerCatalogRoutes(
           throw notFound('LOCATION_NOT_FOUND', 'Selected pickup location was not found.');
         }
       }
+      const optionValueIds = request.query?.optionValueIds
+        ? request.query.optionValueIds
+            .split(',')
+            .map((v) => v.trim())
+            .filter(Boolean)
+        : undefined;
+      let optionQuantities: Record<string, number> | undefined;
+      if (request.query?.optionQuantities) {
+        try {
+          const parsed = JSON.parse(request.query.optionQuantities) as Record<string, unknown>;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            optionQuantities = {};
+            for (const [k, v] of Object.entries(parsed)) {
+              const num = typeof v === 'number' ? v : Number(v);
+              if (Number.isFinite(num) && num > 0) {
+                optionQuantities[k] = num;
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed optional preview query
+        }
+      }
       const slug = request.params.slug.trim();
       const loaded = await loadProductDetailBySlugOrId(db, {
         merchantId: merchant.merchantId,
         slug,
         locale,
-        branchId
+        branchId,
+        optionValueIds,
+        optionQuantities
       });
       if (!loaded) {
         throw notFound('PRODUCT_NOT_FOUND', 'Drink not found.');
@@ -212,48 +240,59 @@ export function registerCatalogRoutes(
     }
   );
 
-  fastify.get('/api/staff/menu', async (request, reply) => {
-    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
-      permission: 'catalog.read'
-    });
-    if (!scoped) return;
-    const merchantId = scoped.merchant.merchantId;
+  fastify.get<{ Querystring: { branchId?: string } }>(
+    '/api/staff/menu',
+    async (request, reply) => {
+      const rawBranchId = request.query?.branchId?.trim();
+      const parsedBranchId = rawBranchId ? parseUuid(rawBranchId, 'branchId') : undefined;
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'catalog.read',
+        branchId: parsedBranchId
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
 
-    const [categoryRows, productRows, allGroups, allValues, allLocations, overrideRows] =
-      await Promise.all([
-        db
-          .select()
-          .from(categories)
-          .where(and(eq(categories.merchantId, merchantId), eq(categories.isActive, true)))
-          .orderBy(asc(categories.sortOrder), asc(categories.name)),
-        loadProductSummaries(db, {
-          merchantId,
-          includeArchived: true,
-          hideBranchUnavailable: false,
-          enforceAvailabilityWindow: false
-        }),
-        db
-          .select()
-          .from(optionGroups)
-          .where(eq(optionGroups.merchantId, merchantId))
-          .orderBy(asc(optionGroups.sortOrder)),
-        db
-          .select()
-          .from(optionValues)
-          .where(eq(optionValues.merchantId, merchantId))
-          .orderBy(asc(optionValues.sortOrder), asc(optionValues.label)),
-        loadPickupLocations(db, merchantId),
-        db
-          .select()
-          .from(branchProductOverrides)
-          .where(eq(branchProductOverrides.merchantId, merchantId))
-      ]);
+      const allLocations = await loadPickupLocations(db, merchantId);
+      const visibleLocations =
+        scoped.access.branchScopeMode === 'selected_branches'
+          ? allLocations.filter((loc) => scoped.access.allowedBranchIds.includes(loc.id))
+          : allLocations;
+      const visibleLocationIds = new Set(visibleLocations.map((loc) => loc.id));
+      const effectiveServingBranchId =
+        parsedBranchId ??
+        visibleLocations.find((l) => l.isDefault)?.id ??
+        visibleLocations[0]?.id;
 
-    const visibleLocations =
-      scoped.access.branchScopeMode === 'selected_branches'
-        ? allLocations.filter((loc) => scoped.access.allowedBranchIds.includes(loc.id))
-        : allLocations;
-    const visibleLocationIds = new Set(visibleLocations.map((loc) => loc.id));
+      const [categoryRows, productRows, allGroups, allValues, overrideRows] =
+        await Promise.all([
+          db
+            .select()
+            .from(categories)
+            .where(and(eq(categories.merchantId, merchantId), eq(categories.isActive, true)))
+            .orderBy(asc(categories.sortOrder), asc(categories.name)),
+          loadProductSummaries(db, {
+            merchantId,
+            branchId: effectiveServingBranchId,
+            includeArchived: true,
+            hideBranchUnavailable: false,
+            enforceAvailabilityWindow: false,
+            includeStaffServingDetails: true
+          }),
+          db
+            .select()
+            .from(optionGroups)
+            .where(eq(optionGroups.merchantId, merchantId))
+            .orderBy(asc(optionGroups.sortOrder)),
+          db
+            .select()
+            .from(optionValues)
+            .where(eq(optionValues.merchantId, merchantId))
+            .orderBy(asc(optionValues.sortOrder), asc(optionValues.label)),
+          db
+            .select()
+            .from(branchProductOverrides)
+            .where(eq(branchProductOverrides.merchantId, merchantId))
+        ]);
 
     const valuesByGroupId = new Map<string, typeof allValues>();
     for (const v of allValues) {

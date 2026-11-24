@@ -29,8 +29,17 @@ export interface OrderNotificationPayload {
   pickupInstructions?: string;
   operatingHoursText?: string;
   subtotalCents?: number;
+  discountCents?: number;
+  serviceChargeCents?: number;
+  exclusiveTaxCents?: number;
+  tipCents?: number;
+  passCoveredCents?: number;
+  loyaltyDiscountCents?: number;
   totalCents?: number;
   currency?: string;
+  checkoutCurrency?: string;
+  checkoutTotalMinor?: number;
+  paymentSummaryLabel?: string;
   createdAt?: string;
   paidAt?: string | null;
   updatedAt?: string | null;
@@ -232,9 +241,26 @@ export function formatOrderNotificationHtml(payload: OrderNotificationPayload): 
   // Totals
   if (payload.totalCents !== undefined) {
     const currency = (payload.currency ?? 'USD').trim();
+    const khrSuffix =
+      payload.checkoutCurrency === 'KHR' && payload.checkoutTotalMinor !== undefined
+        ? ` (${payload.checkoutTotalMinor.toLocaleString('en-US')} ៛)`
+        : '';
     lines.push('');
+    if ((payload.passCoveredCents ?? 0) > 0) {
+      lines.push(
+        `🎫 <b>Pass Coverage:</b> -${escapeHtml(formatUsdCents(payload.passCoveredCents!))}`
+      );
+    }
+    if ((payload.loyaltyDiscountCents ?? 0) > 0) {
+      lines.push(
+        `✨ <b>Loyalty Points Discount:</b> -${escapeHtml(formatUsdCents(payload.loyaltyDiscountCents!))}`
+      );
+    }
+    if (payload.paymentSummaryLabel) {
+      lines.push(`<b>Payment:</b> ${escapeHtml(payload.paymentSummaryLabel)}`);
+    }
     lines.push(
-      `💳 <b>Total:</b> ${escapeHtml(formatUsdCents(payload.totalCents))} ${escapeHtml(currency)}`
+      `💳 <b>Total:</b> ${escapeHtml(formatUsdCents(payload.totalCents))} ${escapeHtml(currency)}${escapeHtml(khrSuffix)}`
     );
   }
 

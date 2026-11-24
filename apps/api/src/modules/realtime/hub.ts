@@ -11,7 +11,17 @@ export interface OrderRealtimeEvent {
   updatedAt: string;
 }
 
+export interface BranchAvailabilityEvent {
+  type: 'availability.updated';
+  merchantId: string;
+  branchId: string;
+  version: number;
+  reason: string;
+  updatedAt: string;
+}
+
 type OrderEventListener = (event: OrderRealtimeEvent) => void;
+type BranchAvailabilityListener = (event: BranchAvailabilityEvent) => void;
 
 export interface StaffRealtimeScope {
   merchantId: string;
@@ -29,6 +39,8 @@ export class OrderRealtimeHub {
     Set<{ merchantId?: string; listener: OrderEventListener }>
   >();
   private readonly staffListeners = new Set<StaffSubscriptionEntry>();
+  private readonly branchAvailabilityListeners = new Map<string, Set<BranchAvailabilityListener>>();
+  private readonly branchAvailabilityVersions = new Map<string, number>();
 
   subscribeCustomer(
     customerId: string,
@@ -109,10 +121,69 @@ export class OrderRealtimeHub {
     }
   }
 
-  getStats(): { customerChannels: number; staffSubscribers: number } {
+  subscribeBranchAvailability(
+    merchantId: string,
+    branchId: string,
+    listener: BranchAvailabilityListener
+  ): () => void {
+    const key = `${merchantId}:${branchId}`;
+    let listeners = this.branchAvailabilityListeners.get(key);
+    if (!listeners) {
+      listeners = new Set();
+      this.branchAvailabilityListeners.set(key, listeners);
+    }
+    listeners.add(listener);
+
+    return () => {
+      const current = this.branchAvailabilityListeners.get(key);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.branchAvailabilityListeners.delete(key);
+      }
+    };
+  }
+
+  getBranchAvailabilityVersion(merchantId: string, branchId: string): number {
+    return this.branchAvailabilityVersions.get(`${merchantId}:${branchId}`) ?? 0;
+  }
+
+  publishBranchAvailability(params: {
+    merchantId: string;
+    branchId: string;
+    reason: string;
+    updatedAt?: string;
+  }): BranchAvailabilityEvent {
+    const key = `${params.merchantId}:${params.branchId}`;
+    const nextVersion = (this.branchAvailabilityVersions.get(key) ?? 0) + 1;
+    this.branchAvailabilityVersions.set(key, nextVersion);
+    const event: BranchAvailabilityEvent = {
+      type: 'availability.updated',
+      merchantId: params.merchantId,
+      branchId: params.branchId,
+      version: nextVersion,
+      reason: params.reason,
+      updatedAt: params.updatedAt ?? new Date().toISOString()
+    };
+
+    const listeners = this.branchAvailabilityListeners.get(key);
+    if (listeners) {
+      for (const listener of listeners) {
+        listener(event);
+      }
+    }
+    return event;
+  }
+
+  getStats(): {
+    customerChannels: number;
+    staffSubscribers: number;
+    branchAvailabilityChannels: number;
+  } {
     return {
       customerChannels: this.customerListeners.size,
-      staffSubscribers: this.staffListeners.size
+      staffSubscribers: this.staffListeners.size,
+      branchAvailabilityChannels: this.branchAvailabilityListeners.size
     };
   }
 }

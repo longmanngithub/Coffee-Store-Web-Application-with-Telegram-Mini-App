@@ -554,6 +554,8 @@ export async function loadOrdersDtos(
       exclusiveTaxCents: o.exclusiveTaxCents ?? 0,
       inclusiveTaxCents: o.inclusiveTaxCents ?? 0,
       tipCents: o.tipCents ?? 0,
+      passCoveredCents: o.passCoveredCents ?? 0,
+      loyaltyDiscountCents: o.loyaltyDiscountCents ?? 0,
       pricingBreakdown: o.pricingBreakdownJson ?? null,
       isGuestOrder: Boolean(o.isGuestOrder),
       acceptanceStatus: (o.acceptanceStatus as OrderAcceptanceStatus) ?? 'accepted',

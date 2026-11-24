@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Home, MapPin, ReceiptText, ShoppingBag, User } from 'lucide-react';
+import { Award, Home, MapPin, ReceiptText, ShoppingBag, User } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router';
 import { BrandMark } from '../design-system/BrandMark.js';
@@ -148,6 +148,7 @@ export function CustomerShell() {
               {t('nav.menu')}
             </DesktopNavLink>
             <DesktopNavLink to={toTenant('/orders')}>{t('nav.orders')}</DesktopNavLink>
+            <DesktopNavLink to={toTenant('/rewards')}>{t('nav.rewards')}</DesktopNavLink>
             <DesktopNavLink to={toTenant('/map')}>
               <span className="inline-flex items-center gap-1.5">
                 <MapPin className="h-4 w-4" aria-hidden="true" />
@@ -180,6 +181,18 @@ export function CustomerShell() {
           </nav>
 
           <div className="flex items-center gap-2">
+            <Link
+              to={toTenant('/rewards')}
+              className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[0.75rem] font-semibold transition-colors md:hidden"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--accent-tint)',
+                color: 'var(--accent-primary)'
+              }}
+            >
+              <Award className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t('nav.rewards')}</span>
+            </Link>
             <button
               type="button"
               onClick={toggleLocale}

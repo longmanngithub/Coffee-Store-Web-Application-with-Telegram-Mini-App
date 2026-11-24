@@ -85,6 +85,48 @@
       "when": 1796000000000,
       "tag": "0011_domain3_orders_payments_operations",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796100000000,
+      "tag": "0012_domain4_inventory_procurement_equipment",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796200000000,
+      "tag": "0013_domain4_fifo_accounting_layers",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796300000000,
+      "tag": "0014_domain5_loyalty_passes_memberships",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796400000000,
+      "tag": "0015_domain5_closeout_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796500000000,
+      "tag": "0016_domain5_settlement_reconciliation_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796600000000,
+      "tag": "0017_domain5_external_refund_claim_uniqueness",
+      "breakpoints": true
     }
   ]
 }

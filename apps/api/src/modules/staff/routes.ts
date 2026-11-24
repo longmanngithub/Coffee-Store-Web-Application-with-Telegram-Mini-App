@@ -56,6 +56,10 @@ import {
   verifyPickupHandoffByStaff
 } from '../orders/operations.js';
 import { executeStageGatedOrderCancellation } from '../orders/exceptions.js';
+import {
+  finalizePassAndLoyaltyForOrderMilestone,
+  handleNoShowPassAndLoyalty
+} from '../loyalty/service.js';
 import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
 import { loadOrderDtoById, loadOrdersDtos } from '../orders/queries.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
@@ -66,6 +70,7 @@ import {
 } from '../telegram/orderReceipt.js';
 import { getAdminCustomerById, listAdminCustomers } from './customers.js';
 import { registerStaffRbacRoutes } from './rbacRoutes.js';
+import { expireAbandonedUnpaidOrders } from '../inventory/ledger.js';
 
 const STAFF_USER_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
 
@@ -95,6 +100,17 @@ export function registerStaffRoutes(
         permission: 'orders.read'
       });
       if (!scoped) return;
+      await db.transaction(async (sweepTx) => {
+        await expireAbandonedUnpaidOrders(sweepTx, {
+          merchantId: scoped.merchant.merchantId,
+          allowedBranchIds:
+            scoped.access.branchScopeMode === 'selected_branches'
+              ? scoped.access.allowedBranchIds
+              : undefined,
+          limit: 25,
+          actorUserId: scoped.staff.staffUserId
+        });
+      });
       const rawStatus = request.query.status?.trim();
 
       if (rawStatus === 'exceptions') {
@@ -407,6 +423,14 @@ export function registerStaffRoutes(
             phase: 'consume_ingredients',
             actorUserId: scoped.staff.staffUserId
           });
+          await finalizePassAndLoyaltyForOrderMilestone(tx, {
+            merchantId: scoped.merchant.merchantId,
+            orderId,
+            milestone: 'preparing',
+            actorUserId: scoped.staff.staffUserId,
+            allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
+            now
+          });
         } else if (body.status === 'ready_for_pickup') {
           await tx
             .update(kdsOrderItemTickets)
@@ -433,6 +457,14 @@ export function registerStaffRoutes(
             orderId,
             phase: 'consume_all',
             actorUserId: scoped.staff.staffUserId
+          });
+          await finalizePassAndLoyaltyForOrderMilestone(tx, {
+            merchantId: scoped.merchant.merchantId,
+            orderId,
+            milestone: 'verified_pickup',
+            actorUserId: scoped.staff.staffUserId,
+            allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
+            now
           });
         } else if (body.status === 'canceled') {
           await tx
@@ -527,7 +559,8 @@ export function registerStaffRoutes(
         staffUserId: scoped.staff.staffUserId,
         staffBranchId: body.branchId,
         allowedBranchIds,
-        note: body.note
+        note: body.note,
+      allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
       });
 
       await ensureOrderReceiptSnapshot(db, {
@@ -581,7 +614,8 @@ export function registerStaffRoutes(
       staffUserId: scoped.staff.staffUserId,
       staffBranchId: body.branchId,
       allowedBranchIds,
-      note: body.note
+      note: body.note,
+    allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
     });
 
     const fullOrder = await loadOrderDtoById(db, result.orderId, true, scoped.merchant.merchantId, false);
@@ -942,6 +976,13 @@ export function registerStaffRoutes(
           orderId,
           phase: 'waste_in_prep',
           actorUserId: scoped.staff.staffUserId
+        });
+
+        await handleNoShowPassAndLoyalty(tx, {
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          actorUserId: scoped.staff.staffUserId,
+          now
         });
 
         return lockedOrder;

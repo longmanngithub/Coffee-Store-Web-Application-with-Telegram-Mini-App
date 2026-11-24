@@ -29,6 +29,7 @@ import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
+import { finalizePassAndLoyaltyForOrderMilestone } from '../loyalty/service.js';
 import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
 import {
   ensureOrderOperationalArtifacts,
@@ -41,6 +42,7 @@ import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
 import { requireActiveMerchant } from '../tenancy/resolver.js';
+import { expireAbandonedUnpaidOrders } from '../inventory/ledger.js';
 
 const PRIORITY_RANK: Record<OrderPriorityLevel, number> = {
   vip_recovery: 0,
@@ -95,6 +97,19 @@ export function registerCapacityAndKdsRoutes(
       if (!canAccessBranch(scoped.access, branchId)) {
         throw notFound('LOCATION_NOT_FOUND', 'Branch is outside your authorized scope.');
       }
+
+      await db.transaction(async (sweepTx) => {
+        await expireAbandonedUnpaidOrders(sweepTx, {
+          merchantId: scoped.merchant.merchantId,
+          branchId,
+          allowedBranchIds:
+            scoped.access.branchScopeMode === 'selected_branches'
+              ? scoped.access.allowedBranchIds
+              : undefined,
+          limit: 25,
+          actorUserId: scoped.staff.staffUserId
+        });
+      });
 
       const capacity = await evaluateBranchCapacity(db, {
         merchantId: scoped.merchant.merchantId,
@@ -475,6 +490,14 @@ export function registerCapacityAndKdsRoutes(
               orderId: parentOrder.id,
               phase: 'consume_ingredients',
               actorUserId: scoped.staff.staffUserId
+            });
+            await finalizePassAndLoyaltyForOrderMilestone(tx, {
+              merchantId: scoped.merchant.merchantId,
+              orderId: parentOrder.id,
+              milestone: 'preparing',
+              actorUserId: scoped.staff.staffUserId,
+              allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
+              now
             });
           } else if (transitionedOrderTo === 'ready_for_pickup') {
             await syncOrderBranchStockLifecycle(tx, {

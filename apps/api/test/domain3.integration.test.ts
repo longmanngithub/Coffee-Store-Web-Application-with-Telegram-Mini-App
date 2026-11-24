@@ -19,11 +19,12 @@ import type {
 import { buildApp } from '../src/app.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import { createDb, type AppDb } from '../src/db/client.js';
-import { orderPickupCredentials } from '../src/db/domain3Schema.js';
+import { orderPickupCredentials, posCashMovements } from '../src/db/domain3Schema.js';
 import { KAMPOT_MERCHANT_ID } from '../src/db/merchantsSchema.js';
 import { MIGRATIONS_DIR, runMigrations } from '../src/db/migrate.js';
-import { orders } from '../src/db/schema.js';
+import { orders, payments } from '../src/db/schema.js';
 import { seedDatabase } from '../src/db/seed.js';
+import { evaluateBranchCapacity } from '../src/modules/orders/operations.js';
 import type { EmailSender } from '../src/lib/email.js';
 import type {
   CreateCutluyPaymentInput,
@@ -1733,6 +1734,158 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         }
       });
       expect(untrackedBranchRes.statusCode).toBe(201);
+    });
+
+    it('7. Deadlock regression — avoids 40P01 between POS cash checkout capacity lock and register close audit FK while serializing drawer & branch capacity', async () => {
+      const { cashierCookie, branchA, menu } = await setupCustomerAndBranches();
+      const drink = menu.products[0]!;
+
+      // Part A: Hold real branch capacity lock (`evaluateBranchCapacity` with `lockBranchRow: true`)
+      // while closing an open register (which inserts into `audit_logs` referencing `pickup_locations.id`).
+      // Before `FOR NO KEY UPDATE` + lock ordering, `close` blocked/deadlocked on the branch FK.
+      const openRegDl = await app.inject({
+        method: 'POST',
+        url: '/api/staff/registers/sessions',
+        headers: { cookie: cashierCookie },
+        payload: { branchId: branchA.id, registerCode: 'REG-DL-LOCK', openingFloatCents: 5000 }
+      });
+      expect(openRegDl.statusCode).toBe(201);
+      const regDlId = (openRegDl.json() as { session: PosRegisterSessionDto }).session.id;
+
+      let markCapLocked!: () => void;
+      const capLocked = new Promise<void>((resolve) => {
+        markCapLocked = resolve;
+      });
+      let releaseCapTx!: () => void;
+      const holdCapTx = new Promise<void>((resolve) => {
+        releaseCapTx = resolve;
+      });
+
+      const capHolderTx = db.transaction(async (tx) => {
+        await evaluateBranchCapacity(tx, {
+          merchantId: KAMPOT_MERCHANT_ID,
+          branchId: branchA.id,
+          lockBranchRow: true
+        });
+        markCapLocked();
+        await holdCapTx;
+      });
+
+      await capLocked;
+
+      // Register close must succeed immediately without deadlocking on audit_logs -> pickup_locations FK
+      const closeWhileCapLocked = await app.inject({
+        method: 'POST',
+        url: `/api/staff/registers/sessions/${regDlId}/close`,
+        headers: { cookie: cashierCookie },
+        payload: { countedCashCents: 5000, closeNote: 'Closed during concurrent branch capacity check' }
+      });
+      expect(closeWhileCapLocked.statusCode).toBe(200);
+
+      // Concurrent capacity check MUST still serialize behind `capHolderTx` (`FOR NO KEY UPDATE` vs `FOR NO KEY UPDATE`)
+      let secondCapFinished = false;
+      const secondCapTx = db.transaction(async (tx) => {
+        await evaluateBranchCapacity(tx, {
+          merchantId: KAMPOT_MERCHANT_ID,
+          branchId: branchA.id,
+          lockBranchRow: true
+        });
+        secondCapFinished = true;
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(secondCapFinished).toBe(false);
+
+      releaseCapTx();
+      await Promise.all([capHolderTx, secondCapTx]);
+      expect(secondCapFinished).toBe(true);
+
+      // Part B: 8 back-to-back concurrent HTTP interleaving rounds of POS cash checkout vs register close
+      let wins = 0;
+      let rejections = 0;
+      for (let i = 0; i < 8; i += 1) {
+        const openRound = await app.inject({
+          method: 'POST',
+          url: '/api/staff/registers/sessions',
+          headers: { cookie: cashierCookie },
+          payload: { branchId: branchA.id, registerCode: `REG-DL-${i}`, openingFloatCents: 4000 }
+        });
+        expect(openRound.statusCode).toBe(201);
+        const regId = (openRound.json() as { session: PosRegisterSessionDto }).session.id;
+        const guestName = `Deadlock Race Guest ${i}`;
+
+        const startPos = () =>
+          app.inject({
+            method: 'POST',
+            url: '/api/staff/pos/orders',
+            headers: { cookie: cashierCookie },
+            payload: {
+              branchId: branchA.id,
+              pickupName: guestName,
+              checkoutCurrency: 'USD',
+              paymentMethod: 'cash',
+              registerSessionId: regId,
+              items: [{ productId: drink.id, quantity: 1 }]
+            }
+          });
+        const startClose = () =>
+          app.inject({
+            method: 'POST',
+            url: `/api/staff/registers/sessions/${regId}/close`,
+            headers: { cookie: cashierCookie },
+            payload: { countedCashCents: 4000, closeNote: `Interleave round ${i}` }
+          });
+
+        // Alternate firing order to exercise both arrival sequences deterministically
+        const [posRes, closeRes] =
+          i % 2 === 0
+            ? await Promise.all([startPos(), startClose()])
+            : await (async () => {
+                const closeP = startClose();
+                const posP = startPos();
+                const [cRes, pRes] = await Promise.all([closeP, posP]);
+                return [pRes, cRes] as const;
+              })();
+
+        expect(closeRes.statusCode).toBe(200);
+        expect(posRes.statusCode).not.toBe(500);
+        expect([201, 409]).toContain(posRes.statusCode);
+
+        const closedSession = (closeRes.json() as { session: PosRegisterSessionDto }).session;
+        const guestOrders = await db
+          .select()
+          .from(orders)
+          .where(eq(orders.pickupName, guestName));
+
+        if (posRes.statusCode === 201) {
+          wins += 1;
+          const createdOrder = (posRes.json() as { order: OrderDto }).order;
+          expect(guestOrders).toHaveLength(1);
+          const cashMoves = await db
+            .select()
+            .from(posCashMovements)
+            .where(eq(posCashMovements.orderId, createdOrder.id));
+          expect(cashMoves).toHaveLength(1);
+          expect(closedSession.movements.filter((m) => m.orderId === createdOrder.id)).toHaveLength(1);
+          expect(closedSession.expectedCashCents).toBe(4000 + createdOrder.totalCents);
+        } else {
+          rejections += 1;
+          expect(posRes.json().error?.code).toBe('REGISTER_SESSION_CLOSED');
+          expect(guestOrders).toHaveLength(0);
+          const regMoves = await db
+            .select()
+            .from(posCashMovements)
+            .where(eq(posCashMovements.sessionId, regId));
+          expect(regMoves.filter((m) => m.movementType === 'cash_sale')).toHaveLength(0);
+          expect(closedSession.expectedCashCents).toBe(4000);
+        }
+
+        const orphanedPayments = await db
+          .select()
+          .from(payments)
+          .where(eq(payments.amountCents, 0));
+        expect(orphanedPayments).toHaveLength(0);
+      }
+      expect(wins + rejections).toBe(8);
     });
   }
 );

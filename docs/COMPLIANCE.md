@@ -17,7 +17,7 @@ This document summarizes Kampot Coffee's cookie and local storage usage, food an
 | **Payment Environment** | Stripe Sandbox (`pk_test_` / `sk_test_` enforced fail-fast) & optional CutLuy Bakong KHQR (USD) |
 | **GPS Geolocation** | Optional, strictly browser-side distance sorting — never transmitted or saved to server |
 | **Map Engine** | OpenFreeMap + MapLibre GL JS (OpenMapTiles schema & OpenStreetMap data under ODbL) |
-| **Database & Media Storage** | PostgreSQL with Row-Level Security (RLS) enabled on all 28 tables; Supabase Storage CDN for media |
+| **Database & Media Storage** | PostgreSQL with Row-Level Security (RLS) enabled on all application tables; Supabase Storage CDN for media |
 
 ---
 

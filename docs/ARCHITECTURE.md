@@ -1,6 +1,6 @@
 # System Architecture — Kampot Coffee
 
-> Status: **Single-Business Kampot Coffee Release (Domain 1–3 Complete for Modules 1–9, 18–21, 23–26; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding & Shared Marketplace Deferred)**
+> Status: **Single-Business Kampot Coffee Release (Domains 1–5 Complete & Hardened; Migrations `0000`–`0017`; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding, Shared Marketplace, Live Statutory Tax & Unapproved Live Loyalty Accrual Deferred)**
 > Scale target: Kampot Coffee (multi-branch Phnom Penh pickup network across 55 locations) across a unified **Telegram Mini App**, **Standalone Web Storefront** (`/`, `/m/kampot-coffee/*`), **Telegram Bot**, and **Staff & Roles Portal** (`/staff/*`, `/m/kampot-coffee/staff/*`).
 > Deployment lock: `ACTIVE_MERCHANT_SLUG=kampot-coffee` resolves all storefront and staff requests strictly to Kampot Coffee (`00000000-0000-4000-8000-000000000001`), blocks foreign merchant selectors across paths/headers/queries/hosts (`404`), bypasses SaaS plan/renewal gating, and deactivates `/api/platform/*` and `/api/discovery/*` (`404 ENDPOINT_DISABLED`).
 
@@ -26,9 +26,11 @@ flowchart TD
         API["REST API + Multi-Tenant Slug Resolver +\nCSRF Origin Check"]
         OPA["OPA RBAC Engine\n(@open-policy-agent/opa-wasm / OPA_URL)\n+ Branch Scope + SaaS Entitlements"]
         AUTH["Auth, MFA & Privacy Module\n(Better Auth + Email OTP + TOTP MFA +\nGuest Sessions + Telegram Linking)"]
-        ORD["Catalog, Cart & Order Engine\n(pg_trgm Search + CSV Import/Export +\nServer Cent/KHR Pricing + Slide-to-Pickup)"]
+        ORD["Catalog, Cart & Order Engine\n(pg_trgm Search + Recipe Servings +\nServer Cent/KHR Pricing + Slide-to-Pickup)"]
+        INV["Inventory, FIFO & Equipment Engine\n(FEFO Lots + FIFO Cost Layers + POs/Transfers +\nBatch Prep + Telemetry & Manual Overrides)"]
+        LOY["Loyalty, Drink Passes & Settlements\n(Points/Stamps/Vouchers + Atomic Settlements &\nRefund Claims + POS Drawer Reconciliation)"]
         PAY["Payment & Verification Ledger\n(Stripe Sandbox [simulated_sandbox] +\nCutLuy Evidence + Staff Cash/KHQR Verification)"]
-        SSE["OrderRealtimeHub\n(Merchant/Branch-Isolated SSE Streams)"]
+        SSE["Order & Branch Availability Streams\n(Merchant/Branch-Isolated SSE)"]
         BOT["Telegram Bot & Notification Outbox\n(Editable Single Receipt · Barista Alerts · SMTP)"]
     end
 
@@ -41,7 +43,7 @@ flowchart TD
     end
 
     subgraph Data["Supabase / PostgreSQL 16"]
-        DB[("PostgreSQL 16\n(RLS-Enabled Multi-Tenant Schema +\nDrizzle Migrations 0000–0008 + pg_trgm)")]
+        DB[("PostgreSQL 16\n(RLS-Enabled Schema +\nDrizzle Migrations 0000–0017 + pg_trgm)")]
         STORAGE["Supabase Storage + sharp WebP\n(drink-images: drinks/, foods/, banners/)"]
     end
 
@@ -58,10 +60,16 @@ flowchart TD
     API --> OPA
     API --> AUTH
     API --> ORD
+    API --> INV
+    API --> LOY
     API --> PAY
     API --> SSE
+    ORD --> INV
+    ORD --> LOY
     ORD --> BOT
     ORD --> SSE
+    INV --> SSE
+    LOY --> PAY
     PAY --> SSE
     PAY --> BOT
 
@@ -71,6 +79,8 @@ flowchart TD
     AUTH --> SMTP
     ORD --> DB
     ORD --> STORAGE
+    INV --> DB
+    LOY --> DB
     PAY --> DB
     PAY <-->|"PaymentIntents (Test Mode)"| STRIPE
     PAY <-->|"Bakong KHQR Payments"| CUTLUY
@@ -103,22 +113,25 @@ telegram-bot/
 ├── LICENSE                              # MIT License
 ├── docs/                                # Architecture, Design System, Deployment, Testing, Audit, Decisions, Legal docs
 ├── packages/
-│   └── shared/                          # Shared Zod schemas, DTO types, rbac.ts, i18n.ts, money.ts, eta.ts, passwordPolicy.ts
+│   └── shared/                          # Shared Zod schemas, DTO types, rbac.ts, i18n.ts, money.ts, eta.ts, passwordPolicy.ts, servings.ts, receipts.ts
 ├── apps/
 │   ├── api/                             # Fastify 5 + TypeScript + Drizzle ORM backend
 │   │   └── src/
-│   │       ├── config/env.ts            # Zod env validation + Stripe Sandbox, OPA & production secret guards
+│   │       ├── config/env.ts            # Zod env validation + Stripe Sandbox, OPA, synthetic tax & staging loyalty guards
 │   │       ├── db/
 │   │       │   ├── schema.ts            # Core storefront, catalog, cart, order, payment & auth Drizzle tables (.enableRLS())
 │   │       │   ├── merchantsSchema.ts   # merchants table + KAMPOT_MERCHANT_ID constant
 │   │       │   ├── domain1Schema.ts     # Applications, SaaS plans/subscriptions, RBAC roles/memberships, verification ledger, MFA, privacy, audit
 │   │       │   ├── domain2Schema.ts     # Recipes (BOM), pricing policies/taxes/schedules/adjustments, bundles/slots, availability, media, CMS, favorites
 │   │       │   ├── domain3Schema.ts     # Capacity configs, KDS station tickets, packaging items, pickup PIN/QR credentials, POS register sessions & cash movements, receipts/invoices, exceptions, refunds
-│   │       │   ├── migrations/          # SQL migrations 0000 through 0011
+│   │       │   ├── domain4Schema.ts     # Inventory items/locations/lots/movements, persisted FIFO cost layers, POs/receipts, transfers, batch prep, counts/waste, equipment telemetry
+│   │       │   ├── domain5Schema.ts     # Loyalty program configs/wallets/txns/stamps/vouchers/reservations, drink pass plans/purchases/redemptions, payment_settlements & pass_refund_claims
+│   │       │   ├── migrations/          # SQL migrations 0000 through 0017
 │   │       │   ├── backfillDomain1.ts   # Idempotent Kampot Coffee backfill + reconciliation checks
 │   │       │   ├── grantPlatformOperator.ts # Explicit CLI grant tool for Platform Operators
 │   │       │   ├── drinksCatalog.ts     # 13 categories, 3 promo banners, 160 drink & food items
-│   │       │   ├── seed.ts              # Idempotent DB seeder (55 branches, catalog, SaaS plans, staff/admin)
+│   │       │   ├── seedInventory.ts     # Realistic 43-item ingredient/packaging catalog, 160-item BOMs, equipment links & branch FEFO lots
+│   │       │   ├── seed.ts              # Idempotent DB seeder (55 branches, catalog, inventory, loyalty/pass defaults, SaaS plans, staff/admin)
 │   │       │   ├── seedImages.ts        # Bulk asset uploader (drinks/, foods/, banners/ -> Supabase or Data URL)
 │   │       │   └── client.ts            # pg Pool + Drizzle instance
 │   │       ├── lib/
@@ -139,10 +152,12 @@ telegram-bot/
 │   │       │   ├── catalog/             # queries.ts (pg_trgm search), routes.ts, domain2Routes.ts (CSV, reorder, banners), pricingBundlesRoutes.ts
 │   │       │   ├── entitlements/        # Active-deployment single-business bypass & legacy SaaS plan helpers
 │   │       │   ├── favorites/           # Saved custom drink favorites & 1-tap add-to-cart validation
+│   │       │   ├── inventory/           # Domain 4 ledger (FEFO/reserves/servings), FIFO costingAndBatch, suppliers/POs/transfers procurement, telemetry equipment, routes
+│   │       │   ├── loyalty/             # Domain 5 loyalty wallet, stamps/vouchers, drink passes, allowance reservations & verified grant/refund service & routes
 │   │       │   ├── media/               # Staff Media Library with sharp WebP variants & in-use checks
 │   │       │   ├── notifications/       # Localized outbox + delivery status persistence
-│   │       │   ├── orders/              # Order creation (KC-1001+), operations.ts (capacity lock, KDS/packaging/PIN-QR, receipts), exceptions.ts (cancel/modify/refund/disruption), stockLedger.ts (Domain 4 single-branch stock lifecycle & ledger), queries.ts
-│   │       │   ├── payments/            # routes.ts, verification.ts ledger (Stripe Sandbox, CutLuy evidence, Cash/KHQR), posAndRegisters.ts (POS counter, sessions, invoices, reconciliation)
+│   │       │   ├── orders/              # Order creation (KC-1001+), operations.ts (FOR NO KEY UPDATE capacity lock, KDS/packaging/PIN-QR, receipts), exceptions.ts (cancel/modify/refund/disruption), stockLedger.ts (Domain 4 adapter), queries.ts
+│   │       │   ├── payments/            # routes.ts, verification.ts, settlements.ts (canonical order/pass settlements & pass refund claims), posAndRegisters.ts (POS counter, sessions, invoices, reconciliation)
 │   │       │   ├── platform/            # Deferred Platform Operator routes (disabled under single-business Kampot mode)
 │   │       │   ├── privacy/             # Consent tracking, verified export & PII anonymization
 │   │       │   ├── realtime/            # OrderRealtimeHub + tenant/branch-scoped SSE routes
@@ -151,6 +166,8 @@ telegram-bot/
 │   │       │   ├── storefront/          # CMS collections, published pages, redirects, XML sitemap & custom domain DNS/HTTPS
 │   │       │   ├── telegram/            # initData/widget HMAC verify, bot webhook, editable receipt notifier, setupBot.ts
 │   │       │   └── tenancy/             # resolver.ts (single-business ACTIVE_MERCHANT_SLUG=kampot-coffee enforcement)
+│   │       ├── scripts/
+│   │       │   └── expireUnpaidOrders.ts # CLI scheduled cleanup for abandoned unpaid checkout reservations
 │   │       ├── app.ts                   # Fastify composition root (Helmet CSP, CORS, gzip, rate limit, URL rewrite)
 │   │       ├── vercel.ts                # Serverless Fastify handler wrapper
 │   │       └── server.ts                # Standalone Node.js server + graceful shutdown
@@ -161,19 +178,20 @@ telegram-bot/
 │           ├── styles/                  # tokens.css, global.css (motion keyframes, reduced-transparency, print CSS)
 │           ├── design-system/           # Button, CupTicket, AnimatedSelect, ModalDialog, ReceiptPrinter, PageSkeletons, StatusBadge, SandboxNotice, ToastContext
 │           ├── hooks/                   # useInfiniteScroll.tsx
-│           ├── lib/                     # apiClient.ts, authClient.ts, i18n.tsx, tenantPath.ts, queryClient.ts, qrcode.ts, imageUpload.ts, stripe.ts, useOrderEvents.ts
+│           ├── lib/                     # apiClient.ts, authClient.ts, i18n.tsx, tenantPath.ts, queryClient.ts, qrcode.ts, imageUpload.ts, stripe.ts, useOrderEvents.ts, inventorySync.ts
 │           ├── features/
 │           │   ├── auth/                # AuthPage (Account | Favorites tabs), Domain1AccountPanels, Forgot/ResetPasswordPage
 │           │   ├── cart/                # CartPage (Combo Unit card, Change/Remove Combo, guest flow)
-│           │   ├── checkout/            # CheckoutPage (CutLuy KHQR + Stripe Sandbox + Cash/External KHQR + KHR conversion)
+│           │   ├── checkout/            # CheckoutPage (CutLuy KHQR + Stripe Sandbox + Cash/External KHQR + Pass/Points redemption + $0.00 confirm + KHR conversion)
 │           │   ├── favorites/           # SavedFavoritesSection (used on Menu & User page Favorites tab)
-│           │   ├── menu/                # MenuPage (PromoBanner, Collections -> /drink/:slug, Bundles, Fuse.js), DrinkDetailPage, StorefrontCmsPage (/pages/:slug)
+│           │   ├── loyalty/             # LoyaltyPage (/rewards points, stamps, rewards, active passes, terms snapshot & purchase requests)
+│           │   ├── menu/                # MenuPage (PromoBanner, Collections -> /drink/:slug, Bundles, Fuse.js, safe serving caps), DrinkDetailPage (modifier-aware serving caps), StorefrontCmsPage (/pages/:slug)
 │           │   ├── orders/              # OrdersPage, ReorderAction, OrderDetailPage (tracker, map sheet, Pickup PIN/QR card, non-completing Slide ack, ReceiptPrinter)
 │           │   ├── map/                 # StoreMapPage (OpenFreeMap + MapLibre GL JS + Nominatim + geo.ts)
 │           │   ├── legal/               # LegalPage (/legal/terms, /legal/privacy, /legal/compliance)
-│           │   └── staff/               # StaffDashboardPage, StaffOrdersPage (combo slots, verify pickup, extend/no-show, refunds), StaffKdsPage (/staff/kds), StaffPosPage (/staff/pos), StaffAvailabilityPage, StaffMenuPage, StaffCatalogTools, StaffCommerceTools, StaffUsersPage, StaffRolesPage, StaffSettingsPage
+│           │   └── staff/               # StaffDashboardPage, StaffOrdersPage, StaffKdsPage (/staff/kds), StaffPosPage (/staff/pos), StaffAvailabilityPage (makeable servings & limiting ingredient), StaffInventoryPage (/staff/inventory), StaffLoyaltyPage (/staff/loyalty), StaffMenuPage, StaffCatalogTools, StaffCommerceTools, StaffUsersPage, StaffRolesPage, StaffSettingsPage
 │           ├── layouts/                 # CustomerShell & StaffShell (formatted role badge beside logo)
-│           └── router.tsx               # Lazy-loaded routes supporting Kampot Coffee, /pages/:slug, /m/kampot-coffee/*, and deferred redirects
+│           └── router.tsx               # Lazy-loaded routes supporting Kampot Coffee, /rewards, /pages/:slug, /m/kampot-coffee/*, and deferred redirects
 ```
 
 **Platform Isolation Rule:**
@@ -181,7 +199,7 @@ Only `apps/web/src/platform/telegram.ts` may access `window.Telegram.WebApp`. Al
 
 ---
 
-## 3. PostgreSQL Schema Specification (Migrations `0000`–`0011`, RLS Enabled)
+## 3. PostgreSQL Schema Specification (Migrations `0000`–`0017`, RLS Enabled)
 
 All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD` cents + converted `KHR` riel snapshots). All domain tables enable PostgreSQL Row-Level Security (`.enableRLS()`) to block unauthorized PostgREST/anon access on Supabase.
 
@@ -201,6 +219,10 @@ All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD
    - `orders` (preserving `pickup_location_id = NULL` on historical rows; Domain 3 orthogonal `acceptance_status`, `preparation_status`, `handoff_status`, `exception_status`, `priority_level`, `pickup_deadline_at`, `version`, `source_platform` in `0011`), `order_items`, `order_item_options`, `payments` (`payment_classification`, `verification_status`), `payment_verifications` ledger, `stripe_webhook_events`, `cutluy_webhook_events`, `order_status_events`, `notification_deliveries`, and `audit_logs`.
 5. **Domain 3 Store Operations, KDS, Pickup Credentials, POS Registers & Refunds (`0011`):**
    - `branch_capacity_configs`, `kds_order_item_tickets` (station routing + `version`/`last_mutation_key` bump idempotency), `order_packaging_items` (derived pack checklist + substitutions), `order_pickup_credentials` (single-use expiring PIN/QR revealed only to owning customer), `pos_register_sessions` & `pos_cash_movements`, `order_receipts_invoices` (`RCP-*`, `INV-*`, `CN-*`), `order_exceptions`, and `order_refunds`.
+6. **Domain 4 Inventory, Procurement, FIFO Layers & Equipment (`0012`–`0013`):**
+   - `merchant_inventory_policies`, `inventory_items`, `inventory_locations` (`central_warehouse` + per-branch stockrooms), `inventory_lots` (lot number, expiry, status, micro-cent cost), `order_inventory_requirements` (frozen snapshots at checkout), `order_inventory_allocations`, `inventory_movements` (idempotent double-entry ledger), `inventory_fifo_cost_layers` & `inventory_fifo_consumptions` (`0013` physical-expiry-independent FIFO cost tracking), `suppliers`, `supplier_catalog_items`, `inventory_purchase_orders` & `inventory_purchase_receipts`, `inventory_transfers`, `inventory_batches`, `inventory_physical_counts`, `inventory_waste_logs`, `inventory_cost_adjustments`, and `branch_equipment_status` / `equipment_telemetry_events`.
+7. **Domain 5 Loyalty, Drink Passes, Canonical Settlements & Refund Claims (`0014`–`0017`):**
+   - `loyalty_program_configs`, `customer_loyalty_wallets`, `loyalty_point_transactions`, `customer_stamp_cards`, `loyalty_reward_vouchers`, `loyalty_reservations`, `drink_pass_plans`, `customer_pass_purchases` (`terms_snapshot`, `settlement_key`, `settlement_review_status`, `refund_settlement_key`, `refund_review_status`), `customer_drink_passes`, `order_pass_redemptions`, `payment_settlements` (`0016` cross-path uniqueness across order & pass grants), and `pass_refund_claims` (`0017` atomic external refund reference claims).
 
 ---
 
@@ -250,7 +272,30 @@ stateDiagram-v2
 
 ---
 
-## 6. Security Controls & Production Operations
+## 6. Inventory, Procurement, FIFO Costing & Equipment (Domain 4)
+
+- **Branch-Scoped FEFO Stock Ledger & Live Servings (`modules/inventory/ledger.ts`, `packages/shared/src/servings.ts`):**
+  - Captures frozen ingredient & packaging snapshots (`order_inventory_requirements`) on order creation, allocates eligible non-expired/non-quarantined lots strictly by FEFO (`sortLotsFefo`), revalidates reservations on consumption/transfer dispatch, and releases reservations idempotently across cancel, expiry (`expireUnpaidOrders.ts` & `/api/internal/cron/expire-unpaid-orders`), and no-show flows.
+  - Calculates live makeable servings (`floor(eligibleUnreservedStock / requiredPerServing)` across base recipe + selected modifiers) for staff (`/staff/availability`, exposing limiting ingredient names) and safe `maxOrderableQuantity` caps for Web & Telegram customers (hiding raw grams/milliliters and limiting ingredients), pushing real-time updates over `GET /api/branches/:branchId/availability-stream`.
+- **Persisted FIFO Accounting Layers (`modules/inventory/costingAndBatch.ts`, `0013`):**
+  - Maintains arrival-ordered `inventory_fifo_cost_layers` independently of physical expiry/quarantine status so consuming an earlier-expiring batch never reuses a depleted receipt's cost after expiry; supports `fifo` vs `weighted_average` direct product costing, batch prep yields, and additive `inventory_cost_adjustments`.
+- **Procurement, Transfers & Equipment Telemetry (`modules/inventory/procurement.ts`, `equipment.ts`):**
+  - Manual supplier POs, multi-part receiving with quality discrepancies and over-receive guards, 4-stage `central_warehouse` <-> branch transfers, physical cycle counts, prep/spoilage waste logs, `X-Equipment-Telemetry-Token` device telemetry with sequence/stale guards, and staff manual equipment overrides.
+
+---
+
+## 7. Loyalty, Drink Passes & Canonical Settlement Uniqueness (Domain 5)
+
+- **Points, Stamps, Vouchers & Allowance Reservations (`modules/loyalty/service.ts`):**
+  - `ALLOW_STAGING_LOYALTY_RULES` gates unapproved staging loyalty rules while preserving negative reversals; customer Web & Telegram linked accounts share a single `customer_loyalty_wallets`, `customer_stamp_cards`, and `customer_drink_passes` balance; every pass/points reservation closes transactionally across prep cancellation, unpaid expiry, and no-show paths independently of ingredient prep waste.
+- **Canonical Settlements, Atomic External Refund Claims & Deadlock-Safe Reconciliation (`modules/payments/settlements.ts`, `posAndRegisters.ts`, `0016`–`0017`):**
+  - `payment_settlements` enforces cross-path `(merchant_id, canonical_provider, normalized_reference)` uniqueness across orders and pass purchases (requiring real counter receipts or drawer `paid_in` references for cash, never request-ID fallbacks, and blocking Stripe Sandbox / provider-evidence-only events from granting passes).
+  - `pass_refund_claims` atomically claims confirmed external pass refund references under `(merchant_id, canonical_provider, normalized_reference)` (`409` on concurrent reuse across purchases while allowing `idempotencyKey` retries), flags ambiguous legacy records for finance review, and reconciles Prepaid Pass Collections & Refunds separately from Drink Sales.
+  - `evaluateBranchCapacity` uses `FOR NO KEY UPDATE` on `pickup_locations` while POS cash checkout locks `pos_register_sessions FOR UPDATE` first, eliminating PostgreSQL `40P01` deadlocks against concurrent register closing.
+
+---
+
+## 8. Security Controls & Production Operations
 
 - **Security Hardening:** Helmet CSP (`frame-ancestors` `'self'`, `https://web.telegram.org`, `https://*.telegram.org`), CORS + CSRF Origin checks, `pino` redaction, auth rate limiting & lockout, `sharp` EXIF stripping & WebP sanitization (`storage.ts`), `DOMPurify` banner sanitization, and PostgreSQL RLS on all application tables.
 - **Performance:** Gzip response compression (Node server), route-level code splitting (`React.lazy`), `Cache-Control: no-store` on `/api/auth/*`, and `pg_trgm` GIN indexes for fast EN/KM menu & branch filtering.

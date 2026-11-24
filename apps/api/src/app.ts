@@ -22,6 +22,8 @@ import { registerMediaRoutes } from './modules/media/routes.js';
 import { registerOrderExceptionRoutes } from './modules/orders/exceptions.js';
 import { registerOrderRoutes } from './modules/orders/routes.js';
 import { registerBranchInventoryLedgerRoutes } from './modules/orders/stockLedger.js';
+import { registerDomain4InventoryRoutes } from './modules/inventory/routes.js';
+import { registerDomain5LoyaltyRoutes } from './modules/loyalty/routes.js';
 import { RealCutluyGateway, type CutluyGateway } from './modules/payments/cutluyGateway.js';
 import { RealStripeGateway, type StripeGateway } from './modules/payments/gateway.js';
 import { registerPosAndRegisterRoutes } from './modules/payments/posAndRegisters.js';
@@ -318,6 +320,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     telegramAppBaseUrl
   );
   registerBranchInventoryLedgerRoutes(fastify, db, env, betterAuth);
+  registerDomain4InventoryRoutes(fastify, db, env, betterAuth, realtimeHub);
+  registerDomain5LoyaltyRoutes(fastify, db, env, betterAuth);
   registerRealtimeRoutes(fastify, db, env, betterAuth, realtimeHub);
   registerTelegramRoutes(fastify, db, env, betterAuth, telegramBotClient, telegramAppBaseUrl);
 

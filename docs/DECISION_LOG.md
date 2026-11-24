@@ -1,6 +1,6 @@
 # Project Decision Log — Kampot Coffee
 
-> Last updated: 2026-11-23 (Domain 1–3 Implemented for Kampot Coffee)
+> Last updated: 2026-11-24 (Domains 1–5 Implemented & Hardened for Kampot Coffee)
 > Rule: Never reinterpret a **Proposed** item as **Confirmed** without explicit user approval.
 
 ---
@@ -63,8 +63,23 @@ _(None awaiting approval — Domain 3 implementation completed per authorized pl
 ## 4. Unresolved
 
 1. **Production Custom Domain & Live OAuth/SMTP Credentials:** Configure custom domain DNS, production Google/Facebook OAuth redirect URIs, and production Gmail SMTP App Password if not already populated in Vercel project environment variables.
-2. **Downstream Dependencies for Domain 2 Availability, Domain 3 Packaging & Statutory Taxes:** Live ingredient stock and **packaging item** (`hot_cup_sleeve`, `cold_cup_lid`, `cup_carrier`, `pastry_bistro_bag`) authoritative stock deductions/reservations (Domain 4 Inventory) and equipment IoT telemetry remain pilot/derived store controls; Cambodia statutory tax categories remain staging synthetic until legal tax policy approval.
-3. **Manual Real-Device Telegram Client Verification:** Final physical iOS/Android Telegram Mini App verification of `safeAreaInset`, `requestContact`, live CutLuy KHQR / Stripe Sandbox confirmation, and physical QR scanning at counter.
+2. **Downstream Dependencies for Domain 2 Availability, Domain 3 Packaging & Statutory Taxes:** Cambodia statutory tax categories remain staging synthetic until legal tax policy approval. Domain 4 accounting valuation policy defaults to `fifo` (`valuation_policy_status = 'configured_staging_pending_finance_signoff'`) and migrated prototype opening stock carries `cost_status = 'unresolved_opening_cost'` until finance enters opening unit costs via additive `inventory_cost_adjustments`.
+3. **Unpaid Order Expiration Window (`unpaid_order_expiry_minutes`):** Configurable in `merchant_inventory_policies` (default `30` minutes, nullable to disable). New unpaid checkout orders receive an explicit `orders.unpaid_expires_at` timestamp; pre-existing historical orders keep `unpaid_expires_at = NULL` untouched by migration `0012`.
+4. **Live Physical Equipment Hardware Telemetry Verification:** Backend ingestion (`POST /api/equipment/telemetry` with timing-safe `X-Equipment-Telemetry-Token` header), deduplication, out-of-order rejection, stale fail-closed gating, and manual override precedence are verified with software fixtures and the local simulator. Physical espresso/ice probe integration remains unverified until hardware arrives.
+5. **Manual Real-Device Telegram Client Verification:** Final physical iOS/Android Telegram Mini App verification of `safeAreaInset`, `requestContact`, live CutLuy KHQR / Stripe Sandbox confirmation, and physical QR scanning at counter.
+
+### Domain 4 Lifecycle & Precedence Rules
+
+| Order Event | Inventory Action | Idempotency / Retry Guard |
+|---|---|---|
+| Order created (`pending_payment` or counter POS) | Snapshot `order_inventory_requirements` (product, `optionValueId`, `optionCodeSnapshot`, packaging) and `reserve` FEFO lots (`order_reserve`). | Unique allocation & `idempotency_key` (`ord:<id>:reserve:...`). |
+| Unpaid cancel (`POST /api/orders/:orderId/cancel-unpaid`) or abandoned unpaid expiry sweep | `release_all` returns reserved quantities (`order_release`) back to lots/stocks and cancels KDS tickets. | Skips if `consumedQuantity > 0`; safe across repeat sweeps. |
+| Preparation starts (`preparing`) or packaging item packed (`sync_packaging`) | `consume_ingredients` / `consume_packaging` deducts `on_hand` & releases reservation (`order_consume` / `order_packaging_substitute`). | Subsequent pack retries or handoff (`verify-pickup`) delta-check `consumedQuantity` and never deduct twice. |
+| Cancel / exception after preparation started (`preparation_waste`) | Calls `waste_in_prep` on already-consumed ingredients (`alreadyDeductedFromStock = true`) so cost & yield waste is logged without double-deducting `on_hand`. | Guarded by remaining un-wasted `consumedQuantity`. |
+| Valuation vs Physical FEFO & Product Cost Estimate | Physical stock picking always uses FEFO (`expires_at` earliest first, then `received_at`) and revalidates lot eligibility at consumption/dispatch; accounting FIFO consumes unconsumed receipt layers strictly by arrival order (`received_at`) so posted consumption cost reconciles (`receipts = consumed + ending valuation`) and aligns directly with `GET /api/staff/inventory/products/:id/cost`. Opening costs (`unresolved_opening_cost`) and final valuation policy (`configured_staging_pending_finance_signoff`) remain pending finance signoff. |
+| Quarantine & Expiry Preservation on Receipt | Receiving additional stock (manual lot, PO receipt, or transfer receipt) into an existing `lotNumber` merges into `mergeExistingLotOnReceipt`, preserving existing `'quarantined'` status and retaining the earlier non-null `expires_at`. |
+| Independent Bounded Unpaid Expiry Sweep & Scoped Access | `expireAbandonedUnpaidOrders` enforces caller `allowedBranchIds` even when `branchId` is omitted, limits each sweep (`<= 100`, default `25`) using `FOR UPDATE SKIP LOCKED`, commits independently prior to checkout capacity/stock validation so `409 BRANCH_AT_CAPACITY` never blocks expiry cleanup, serializes via row locks against concurrent Stripe/CutLuy/manual payments, and never mutates historical `unpaid_expires_at IS NULL` orders. |
+| Equipment override vs telemetry | When `manual_override_active = true`, `manual_override_operational` dictates menu/checkout readiness (`readiness_source = 'manual_override'`), while telemetry continues recording `last_telemetry_status` & `last_telemetry_at`. Clearing override immediately resumes telemetry/stale evaluation. | Unique `(merchant_id, event_id)` + monotonic `sequence_num` comparison. |
 
 ---
 
@@ -74,3 +89,85 @@ _(None awaiting approval — Domain 3 implementation completed per authorized pl
 - **Payments:** Live Stripe keys (`sk_live_`, `pk_live_`, `rk_live_`), Telegram Stars, automatic SaaS subscription charging.
 - **Fulfillment & Marketplace:** Courier/driver delivery fleets, shared cross-business marketplace (`/discover`), scheduled future pickup time slots.
 - **Scope & Infra:** Redis, external message queues, microservices, NestJS rewrite.
+
+---
+
+## Domain 4 Closure — Persisted FIFO Accounting Layers & Scheduled Idle-Branch Expiry (2026-11-23)
+
+- **Persisted FIFO Accounting Layers (`0013_domain4_fifo_accounting_layers.sql`)**: Replaced physical-lot FIFO reconstruction with persisted `inventory_cost_layers` and `inventory_cost_layer_consumptions` (`FOR UPDATE` row locking in arrival order `received_at ASC, id ASC`), independent of physical FEFO picking (`sortLotsFefo`) and physical lot `expired` / `quarantined` status.
+  - Verified two-receipt `$1` then `$2` regression after depleted `$1` lot expires: second issue posts `$2` and ending valuation reconciles.
+  - Prototype residuals / ambiguous opening balances are tagged `ambiguous_opening_balance = true` (`cost_status = 'unresolved_opening_cost'`). Final valuation policy (`configured_staging_pending_finance_signoff`) and opening costs remain open for finance sign-off.
+- **Scheduled & CLI Idle-Branch Unpaid Order Cleanup**: Added `CRON_SECRET`-authenticated `GET/POST /api/internal/cron/expire-unpaid-orders` (supports `dryRun`, `limit` `1..100`, timing-safe Bearer comparison) and CLI `pnpm --filter @coffee/api expire-unpaid [--dry-run] [--limit N] [--branch-id UUID]`.
+  - Preserves historical orders where `unpaid_expires_at IS NULL` and serializes against late payments with `FOR UPDATE`.
+  - **Deployment Config Required**: Vercel Hobby plan supports daily cron cadence (configured in `vercel.json` or external scheduler); more frequent schedules (e.g., every 10 minutes) require Vercel Pro or an external scheduler (GitHub Actions / cron runner) calling `/api/internal/cron/expire-unpaid-orders` with `Authorization: Bearer <CRON_SECRET>`.
+- **Live Hardware Telemetry**: Live equipment telemetry endpoints and stale-gate guards are implemented and tested with simulated payloads; live physical coffee-machine / grinder verification remains open until hardware is connected.
+
+---
+
+## Domain 5 — Loyalty, Drink Passes & Memberships (Checkpoints 106–107, 2026-11-23)
+
+- **Source Checkpoints & Historical Gap**:
+  - Domain 5 was built from confirmed requirements in **Checkpoints 106–107**.
+  - **Checkpoints 1–105** original source wording remains **unavailable** in the repository context; all active Domains 1–4 workflows implemented in code remain preserved and documented without fabricated wording for Checkpoints 1–105.
+- **Schema & Migration (`0014_domain5_loyalty_passes_memberships.sql`)**: Added 8 RLS-enabled tables (`loyalty_program_configs`, `loyalty_tiers`, `customer_loyalty_accounts`, `loyalty_ledger_entries`, `pass_plans`, `customer_pass_purchases`, `customer_passes`, `pass_redemptions`) plus additive columns `orders.pass_covered_cents` and `orders.loyalty_discount_cents`.
+- **Verification & Payment Isolation**:
+  - Stripe Sandbox (`simulated_sandbox`) and unverified/provider-evidence-only KHQR scans (`webhook_scanned` / unverified CutLuy) **never** grant prepaid passes or award loyalty points/stamps.
+  - Prepaid pass purchases (`cash`, `external_khqr`, `cutluy_khqr`) require staff real-payment verification (`POST /api/staff/loyalty/pass-purchases/:purchaseId/verify`, replay-idempotent via `customer_passes.purchase_id` uniqueness) and snapshot eligibility terms onto the granted pass (`termsSnapshot`) so future plan edits never alter issued passes.
+  - `$0.00` pass-only drink orders auto-settle as `paid` + `staff_verified` with zero duplicate cash/KHQR rows in `payments` / financial reconciliation. Modifier and size upgrades above `coveredUnitCapCents` collect and earn points against real verified spend (`totalCents > 0`).
+- **Staging Defaults Pending Management / Policy Sign-Off (`policy_approval_status = 'configured_staging_pending_approval'`)**:
+  - `pointsPerDollar = 10`, `stampsPerEligibleDrink = 1`, `stampsForReward = 10`, `pointValueCents = 1` (`100 pts = $1.00`), `minRedeemPoints = 100`, `maxRedeemPctBps = 5000` (50%), `pointsExpiryDays = 365`, `earnMilestone = 'verified_pickup'`, `passFinalizeMilestone = 'preparing'`, `noShowPolicy = 'forfeit'`, `allowPassCarryover = false`, `alreadyRedeemedPassRefundPolicy = 'block_pending_approval'` (refunding an already-redeemed pass returns `409 ALREADY_REDEEMED_PASS_REFUND_REQUIRES_POLICY_APPROVAL`; unused passes revoke cleanly on refund).
+  - **Open Decisions Required Before Live Activation**: Final loyalty earn/burn rates, tier thresholds, point expiry window, pass-drink finalization milestone (`preparing` vs `verified_pickup`), customer no-show pass policy (`forfeit` vs `release`), renewal unused-drink carryover rule, and partial refund policy for already-redeemed passes. Statutory Cambodia tax activation (`ALLOW_SYNTHETIC_TAX_RULES=false` vs real VAT registration) remains deferred pending legal/finance sign-off.
+
+---
+
+## Domain 4 & Domain 5 Closeout Hardening (`0015_domain5_closeout_hardening.sql`, 2026-11-23)
+
+### Domain 5 Closeout Fixes 1–4
+
+1. **Unique Verified Settlement / Counter Receipt Granting (`Fix 1`)**:
+   - Normalized settlement uniqueness key `settlement_key` added to `customer_pass_purchases` (partial unique index `customer_pass_purchases_merchant_settlement_uq` on `(merchant_id, settlement_key)` when `verification_status IN ('staff_verified', 'refunded')`) and `customer_passes` (`customer_passes_merchant_settlement_uq`).
+   - QR methods (`external_khqr`, `cutluy_khqr`) require a non-empty provider reference (`qr:<method>:<NORM>`, rejecting missing refs with `400 PAYMENT_REFERENCE_REQUIRED`). Cash generates an explicit per-verification receipt key (`cash:verify:<purchaseId>` / `CASH-<8HEX>`) when no manual receipt is supplied so legitimate separate cash sales of identical amount succeed while reusing an already-settled ref fails transactionally with `409 DUPLICATE_PAYMENT_SETTLEMENT`.
+   - Stripe Sandbox and unverified provider webhooks (`providerEvidenceStatus` alone) remain permanently blocked from granting passes or earning value.
+2. **Full Allowance Cleanup on Prep Cancel, Unpaid Expiry & No-Show (`Fix 2`)**:
+   - `settleOrderLoyaltyAndPassOnCancellation` always closes reserved (`-> released`) and finalized (`-> reversed` with `reversed_at`, decremented `redeemed_drinks`, restored active status if unexpired, and auditable ledger reversals `pts-rev-cancel:` / `pts-rel:`) loyalty/pass allowances when staff cancels an order before or during `preparing`, regardless of `passFinalizeMilestone` (`preparing` vs `verified_pickup`).
+   - `handleNoShowPassAndLoyalty` handles both `noShowPolicy = 'release'` (restoring/reversing reserved or already-finalized passes/points via `pts-rev-noshow:` / `'reversed'`) and `'forfeit'` (marking redemptions `'forfeited'` and settling reserved points via `'pts-fin:'`), strictly separated from `waste_in_prep` physical ingredient ledger deductions.
+3. **Accepted Purchase Terms Snapshot & Legacy Reconfirmation (`Fix 3`)**:
+   - `customer_pass_purchases.terms_snapshot_json` snapshots the accepted plan price, currency, drink count, daily/order caps, validity days, covered unit cap, and eligible categories/products/branches at request time (`POST /api/loyalty/pass-purchases`). Counter verification grants strictly from that snapshot even if staff edits the plan afterward.
+   - Pre-`0015` unverified rows (`terms_snapshot_json IS NULL`) fail with `409 PASS_PURCHASE_TERMS_RECONFIRMATION_REQUIRED` until staff submits `confirmLegacyPlanTerms: true`.
+4. **Live Approval Gate & Stamp Reward Claiming (`Fix 4`)**:
+   - Added `ALLOW_STAGING_LOYALTY_RULES` env flag (defaults to `NODE_ENV !== 'production'`, overridable in any env). When live-blocked (`allowStagingLoyaltyRules === false` and `policy_approval_status = 'configured_staging_pending_approval'`), customer plan catalog (`GET /api/loyalty/plans`) returns `plans: [], liveGateBlocked: true`, loyalty mutations/redemptions fail with `409 LOYALTY_POLICY_APPROVAL_REQUIRED`, and verified pickups skip new earn while preserving historical balances/ledger.
+   - Added transactional `POST /api/loyalty/stamps/claim` (`FOR UPDATE` row lock + unique `idempotency_key` + `stamp-claim:` unique settlement key) supporting configurable `stampRewardType`: `single_drink_pass` (1-drink reward voucher `sourceType = 'stamp_reward'`) or `bonus_points` (`stampRewardBonusPoints`).
+
+### Cross-Device Branch Availability Notification & Idle-Order Cleanup Deployment
+
+- **Cross-Device Availability Sync**: Added branch-scoped SSE stream `GET /api/branches/:branchId/availability-stream` (`availability.updated`) and no-store version check `GET /api/branches/:branchId/availability-version`. Emits lightweight invalidation events on stock-affecting checkouts, `/cancel-unpaid`, staff cancels, unpaid expiry sweeps, lot receipts/status changes, PO receipts, transfers, batch prep, waste, and cycle count approvals without exposing raw ingredient quantities. Web/Telegram client views (`useInventoryLiveSync(enabled, branchId)`) subscribe with a bounded `15s` visibility-gated version poll fallback on disconnect while keeping server checkout reservations authoritative.
+- **Idle-Branch Scheduled Expiry Deployment Guide**:
+  - Endpoint: `GET/POST /api/internal/cron/expire-unpaid-orders` (or CLI `pnpm --filter @coffee/api expire-unpaid`), authenticated with `Authorization: Bearer <CRON_SECRET>` or `X-Cron-Secret` via `crypto.timingSafeEqual`.
+  - Recommended cadence: every `5–10` minutes on Vercel Pro or external cron runner (`0 * * * *` / daily minimum on Vercel Hobby), bounded to `limit = 25` (max `100`) per invocation (`hasMore` flag indicates remaining backlog; loop if `hasMore: true`).
+  - Supports `?dryRun=true` for non-mutating inspection, excludes historical `unpaid_expires_at IS NULL` orders, and serializes row-by-row with `FOR UPDATE SKIP LOCKED` against concurrent late payments (`409` or winning `paid` order cleanly serialized).
+- **Remaining Approvals Required Before Production Launch**:
+  1. Final finance sign-off on Domain 4 valuation policy (`valuation_policy_status` from `configured_staging_pending_finance_signoff`) and `unresolved_opening_cost` adjustments.
+  2. Live physical equipment telemetry hardware test (espresso/grinder probe against `POST /api/equipment/telemetry`).
+  3. Management approval of loyalty earn/burn/tier/no-show/refund policies (`policy_approval_status` -> `approved_live`) and switching `ALLOW_STAGING_LOYALTY_RULES=false` in production.
+  4. Shared database migration rollout (`0012`–`0017`), production `CRON_SECRET` cron schedule activation, and Cambodia statutory tax activation (`ALLOW_SYNTHETIC_TAX_RULES=false`).
+
+---
+
+## Domain 5 Closeout Hardening — Cross-Path Settlements, Pass Reconciliation, Approval/Branch Scopes & Receipt Math (`0016_domain5_settlement_reconciliation_receipts.sql`, 2026-11-24)
+
+1. **Cross-Path Canonical Settlements & Recorded Cash Receipts (`Fix 1`)**:
+   - Added RLS-enabled `payment_settlement_claims` (`(merchant_id, settlement_key)` unique index) shared across regular order verifications/manual payments/POS checkouts (`apps/api/src/modules/payments/verification.ts`, `posAndRegisters.ts`) and prepaid pass grants (`apps/api/src/modules/loyalty/service.ts`), implemented via `apps/api/src/modules/payments/settlements.ts`.
+   - Removed the request-derived `cash:verify:<purchaseId>` fallback for new cash pass verifications: new cash verifications require either a recorded counter cash receipt (`externalReference`) or a recorded `paid_in` drawer movement (`settlementId` -> `settlement:cash:MOVEMENT-<ID>`).
+   - Canonicalized provider transaction references across workflows (`cutluy` / `cutluy_khqr` -> `cutluy`, uppercase whitespace-collapsed reference), blocking cross-path order <-> pass QR/CutLuy reuse (`409 DUPLICATE_PAYMENT_SETTLEMENT`) while keeping separate providers with identical references/amounts distinct (`settlement:external_khqr:<REF>` vs `settlement:cutluy:<REF>`).
+   - Migration `0016` flags pre-existing legacy rows (`settlement_key IS NULL`, `cash:verify:*`, and pre-existing cross-path collisions) with `settlement_review_status = 'ambiguous_legacy_review_required'` and an explicit reason without inventing references or revoking granted passes.
+2. **Pass Purchase & Refund Reconciliation + Drawer Movements (`Fix 2`)**:
+   - `GET /api/staff/payments/reconciliation` and `StaffPosPage` report Drink Sales and Prepaid Pass Collections & Refunds separately (`drinkSales*`, `prepaidPass*`, `prepaidPassRefunded*`, `netPrepaidPassCents`, `ambiguousLegacyPassSettlementsCount`) alongside `totalVerifiedRealRevenueCents` and `netVerifiedRealRevenueCents`, keeping `$0.00` pass/points orders out of cash/QR collections and excluding Stripe Sandbox, `pending_payment` orders, and webhook-only provider evidence.
+   - Cash pass verification and cash pass refunds lock an open branch register (`pos_register_sessions FOR UPDATE`) and write idempotent `pos_cash_movements` (`cash_sale` / `cash_refund`, partial unique indexes `pos_cash_movements_pass_sale_uq` & `pos_cash_movements_pass_refund_uq`), while allowing post-close idempotent verify retries (`200`), handling drawer close races cleanly (`409 REGISTER_SESSION_CLOSED`), and guarding pass refunds with duplicate/idempotency protections (`customer_pass_purchases_refund_idem_uq`).
+   - **External Pass Refund Confirmation, Reference & Atomic Claim (`0017_domain5_external_refund_claim_uniqueness.sql`)**: Non-cash pass refunds (`external_khqr`, `cutluy_khqr`) require BOTH explicit completion confirmation (`confirmExternalRefundCompleted: true` -> `409 EXTERNAL_REFUND_CONFIRMATION_REQUIRED` when missing) AND a non-empty external refund transaction reference (`externalReference` -> `400 PAYMENT_REFERENCE_REQUIRED` when missing). The refund claim is enforced atomically in PostgreSQL via RLS-enabled `pass_refund_claims` with `UNIQUE (merchant_id, canonical_provider, normalized_reference)` (`refund:<provider>:<ref>`, kept separate from incoming `payment_settlement_claims` `settlement:*` keys), rejecting concurrent/duplicate cross-purchase refund claims with `409 DUPLICATE_PAYMENT_SETTLEMENT` before revoking the pass or counting in reconciliation while preserving idempotent `refundIdempotencyKey` retries (`200 { idempotentReplay: true }`). Migration `0017` safely backfills unambiguous historical external refunds and flags missing/duplicate historical refund references with `refund_review_status = 'ambiguous_legacy_review_required'` without altering historical amounts or pass statuses. Live refunds for already-redeemed passes remain disabled (`alreadyRedeemedPassRefundPolicy = 'block_pending_approval'`) pending rollout approval.
+   - **POS Cash Checkout vs Register Close Deadlock Elimination**: Changed branch capacity locking in `evaluateBranchCapacity` (`apps/api/src/modules/orders/operations.ts`) from `FOR UPDATE` to `FOR NO KEY UPDATE` (preserving strict serialization between capacity checks while staying compatible with foreign-key `FOR KEY SHARE` locks on `audit_logs`, `orders`, and `pos_cash_movements`), and locked open `pos_register_sessions FOR UPDATE` before `assertBranchCanAcceptOrder` in `POST /api/staff/pos/orders` (`posAndRegisters.ts`).
+3. **Approval/Disabled Gates & Branchless Pass Authority (`Fix 3`)**:
+   - Positive staff adjustments (`pointsDelta > 0 || stampsDelta > 0`) enforce live approval gating (`ALLOW_STAGING_LOYALTY_RULES=false` -> `409 LOYALTY_POLICY_APPROVAL_REQUIRED`) and program enablement (`isEnabled = false` -> `409 LOYALTY_DISABLED`), while preserving negative corrective reversals, order cancellation reservation releases, and authorized refunds.
+   - Branchless pass purchases (`branchId IS NULL`) are hidden from branch-scoped staff and read-only `all_branches` accounts (`barista@coffee.local`) across `/api/staff/loyalty/pass-purchases`, `/api/staff/loyalty/history`, and direct actions (`403`), and are routed only to authorized merchant-wide reviewers who assign a branch via audited `POST /api/staff/loyalty/pass-purchases/:purchaseId/assign-branch` (`loyalty.pass_purchase.branch_assigned`).
+4. **Coherent USD & KHR Receipts and Zero-Balance Labeling (`Fix 4`)**:
+   - Added shared `computeOrderReceiptSummary` in `packages/shared/src/receipts.ts` and persisted gross/benefit/net totals (`grossTotalCents`, `passCoveredCents`, `passDrinksCovered`, `passName`, `loyaltyDiscountCents`, `redeemedPoints`, `totalCents`, `checkoutTotalMinor`) in `orders.pricing_breakdown_json` and new `order_receipts_invoices.snapshot_json` without altering historical snapshots.
+   - Unified Web (`ReceiptPrinter`, `OrderDetailPage`, `OrdersPage`, `StaffOrdersPage`, `CheckoutPage`) and Telegram (`orderReceipt.ts`, `notifier.ts`) receipt/order displays in both USD and KHR (`0 ៛` when `$0.00`), clearly labeling `$0.00` redemptions (`Prepaid Drink Pass · $0.00 Due`, `Loyalty Points · $0.00 Due`) so they never appear as Cash, KHQR, or Stripe Sandbox.

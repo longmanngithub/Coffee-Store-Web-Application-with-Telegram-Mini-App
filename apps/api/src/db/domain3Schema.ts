@@ -329,6 +329,7 @@ export const posCashMovements = pgTable(
       { onDelete: 'set null' }
     ),
     refundId: uuid('refund_id').references(() => orderRefunds.id, { onDelete: 'set null' }),
+    passPurchaseId: uuid('pass_purchase_id'),
     movementType: text('movement_type').$type<CashMovementType>().notNull(),
     amountCents: integer('amount_cents').notNull(),
     currency: char('currency', { length: 3 }).notNull().default('USD'),
@@ -338,6 +339,12 @@ export const posCashMovements = pgTable(
   },
   (t) => [
     index('pos_cash_movements_session_idx').on(t.sessionId, t.createdAt),
+    uniqueIndex('pos_cash_movements_pass_sale_uq')
+      .on(t.passPurchaseId)
+      .where(sql`${t.passPurchaseId} IS NOT NULL AND ${t.movementType} = 'cash_sale'`),
+    uniqueIndex('pos_cash_movements_pass_refund_uq')
+      .on(t.passPurchaseId)
+      .where(sql`${t.passPurchaseId} IS NOT NULL AND ${t.movementType} = 'cash_refund'`),
     check(
       'pos_cash_movements_type_check',
       sql`${t.movementType} IN ('opening_float', 'cash_sale', 'cash_refund', 'paid_in', 'paid_out', 'drop_to_safe')`

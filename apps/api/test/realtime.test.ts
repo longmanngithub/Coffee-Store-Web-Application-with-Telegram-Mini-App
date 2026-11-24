@@ -26,12 +26,30 @@ describe('OrderRealtimeHub', () => {
     expect(customerAEvents).toEqual([event]);
     expect(customerBEvents).toEqual([]);
     expect(staffEvents).toEqual([event]);
-    expect(hub.getStats()).toEqual({ customerChannels: 2, staffSubscribers: 1 });
+    expect(hub.getStats()).toEqual({
+      customerChannels: 2,
+      staffSubscribers: 1,
+      branchAvailabilityChannels: 0
+    });
+
+    const availEvents: number[] = [];
+    const unsubAvail = hub.subscribeBranchAvailability('merch-1', 'branch-1', (e) =>
+      availEvents.push(e.version)
+    );
+    expect(hub.getStats().branchAvailabilityChannels).toBe(1);
+    hub.publishBranchAvailability({ merchantId: 'merch-1', branchId: 'branch-1', reason: 'order.reserved' });
+    expect(availEvents).toEqual([1]);
+    expect(hub.getBranchAvailabilityVersion('merch-1', 'branch-1')).toBe(1);
 
     unsubA();
     unsubB();
     unsubStaff();
+    unsubAvail();
 
-    expect(hub.getStats()).toEqual({ customerChannels: 0, staffSubscribers: 0 });
+    expect(hub.getStats()).toEqual({
+      customerChannels: 0,
+      staffSubscribers: 0,
+      branchAvailabilityChannels: 0
+    });
   });
 });

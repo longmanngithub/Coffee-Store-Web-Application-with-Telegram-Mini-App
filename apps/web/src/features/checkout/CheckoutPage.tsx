@@ -10,7 +10,8 @@ import {
   Phone,
   QrCode,
   RefreshCw,
-  ShieldAlert
+  ShieldAlert,
+  Ticket
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -33,6 +34,12 @@ import { CheckoutPageSkeleton } from '../../design-system/PageSkeletons.js';
 import { SandboxNotice } from '../../design-system/SandboxNotice.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import { useI18n } from '../../lib/i18n.js';
+import {
+  broadcastInventoryAndAvailabilityChange,
+  invalidateInventoryAndAvailabilityQueries,
+  useInventoryLiveSync
+} from '../../lib/inventorySync.js';
 import { encodeQrMatrix } from '../../lib/qrcode.js';
 import { getStripeAppearance, getStripePromise } from '../../lib/stripe.js';
 import { buildMerchantPath } from '../../lib/tenantPath.js';
@@ -237,8 +244,13 @@ export function CheckoutPage() {
   const { customer, isLoading: authLoading, continueAsGuest } = useCustomerAuth();
   const { selectedLocation } = usePickupLocation();
   const branchId = selectedLocation?.id;
+  useInventoryLiveSync(true, branchId);
+  const { t, locale } = useI18n();
   const { showToast } = useToast();
   const [locationPickerOpen, setLocationPickerOpen] = useState(false);
+  const [selectedPassId, setSelectedPassId] = useState<string>('');
+  const [passDrinksToRedeem, setPassDrinksToRedeem] = useState<number>(1);
+  const [redeemPointsInput, setRedeemPointsInput] = useState<number>(0);
 
   usePlatformBackButton(true, () => navigate(toTenant('/cart')));
 
@@ -302,6 +314,44 @@ export function CheckoutPage() {
     enabled: Boolean(customer) && !existingOrderId
   });
   const resolvedCart = cartBreakdownQuery.data ?? cartQuery.data;
+
+  const loyaltySummaryQuery = useQuery({
+    queryKey: ['loyalty-me', customer?.id ?? 'anon'],
+    queryFn: async () => (typeof api.loyalty?.me === 'function' ? api.loyalty.me() : null),
+    enabled: Boolean(customer) && !existingOrderId && typeof api.loyalty?.me === 'function'
+  });
+
+  const activePasses = (loyaltySummaryQuery.data?.passes ?? []).filter(
+    (pass) => pass.status === 'active' && pass.availableDrinks > 0
+  );
+
+  const redemptionPreviewQuery = useQuery({
+    queryKey: [
+      'loyalty-redemption-preview',
+      branchId ?? null,
+      selectedPassId || null,
+      passDrinksToRedeem,
+      redeemPointsInput,
+      resolvedCart?.subtotalCents ?? 0,
+      resolvedCart?.totalItemsCount ?? 0
+    ],
+    queryFn: async () => {
+      if (typeof api.loyalty?.redemptionPreview !== 'function') return null;
+      const res = await api.loyalty.redemptionPreview({
+        ...(branchId ? { branchId } : {}),
+        ...(selectedPassId ? { passId: selectedPassId, passDrinksToRedeem } : {}),
+        ...(redeemPointsInput > 0 ? { redeemPoints: redeemPointsInput } : {})
+      });
+      return res.preview;
+    },
+    enabled:
+      Boolean(customer) &&
+      !existingOrderId &&
+      Boolean(resolvedCart?.items.length) &&
+      Boolean(selectedPassId || redeemPointsInput > 0) &&
+      typeof api.loyalty?.redemptionPreview === 'function'
+  });
+  const loyaltyPreview = redemptionPreviewQuery.data ?? null;
 
   const resolvedMethod: 'cutluy' | 'stripe' =
     selectedMethod ??
@@ -394,23 +444,43 @@ export function CheckoutPage() {
   });
 
   const createOrderMutation = useMutation({
-    mutationFn: () =>
-      api.orders.create({
+    mutationFn: () => {
+      const baseExpected =
+        resolvedCart?.pricingBreakdown?.totalCents ?? resolvedCart?.subtotalCents ?? 0;
+      const netExpected = loyaltyPreview
+        ? Math.max(0, baseExpected - loyaltyPreview.passCoveredCents - loyaltyPreview.loyaltyDiscountCents)
+        : baseExpected;
+      return api.orders.create({
         pickupName: pickupName.trim(),
         contactPhone: contactPhone.trim(),
         ...(selectedLocation ? { pickupLocationId: selectedLocation.id } : {}),
         checkoutCurrency,
         ...(tipCents > 0 ? { tipCents } : {}),
         ...(trimmedAdjustmentCode ? { adjustmentCode: trimmedAdjustmentCode } : {}),
-        ...(resolvedCart
-          ? { expectedTotalCents: resolvedCart.pricingBreakdown?.totalCents ?? resolvedCart.subtotalCents }
-          : {})
-      }),
+        ...(selectedPassId ? { passId: selectedPassId, passDrinksToRedeem } : {}),
+        ...(redeemPointsInput > 0 ? { redeemPoints: redeemPointsInput } : {}),
+        ...(resolvedCart ? { expectedTotalCents: netExpected } : {})
+      });
+    },
     onSuccess: (res) => {
-      setActiveOrder(res.order);
-      setSearchParams({ orderId: res.order.id }, { replace: true });
       setCheckoutError(null);
       setCheckoutErrorCode(null);
+      invalidateInventoryAndAvailabilityQueries(qc);
+      void qc.invalidateQueries({ queryKey: ['loyalty-me'] });
+      broadcastInventoryAndAvailabilityChange('checkout_order_created');
+      if (res.order.status === 'paid') {
+        void qc.invalidateQueries({ queryKey: ['cart'] });
+        void qc.invalidateQueries({ queryKey: ['orders'] });
+        showToast(
+          locale === 'km'
+            ? 'បានបញ្ជាក់ការកម្ម៉ង់ដោយ Pass ($0.00) ដោយជោគជ័យ!'
+            : 'Pass-covered order ($0.00) confirmed — no cash payment needed!'
+        );
+        navigate(toTenant(`/orders/${res.order.id}?placed=1`), { replace: true });
+        return;
+      }
+      setActiveOrder(res.order);
+      setSearchParams({ orderId: res.order.id }, { replace: true });
     },
     onError: (err) => {
       if (err instanceof ApiClientError) {
@@ -460,6 +530,8 @@ export function CheckoutPage() {
       setConfirmCancelOpen(false);
       showToast('Unpaid order canceled');
       void qc.invalidateQueries({ queryKey: ['orders'] });
+      invalidateInventoryAndAvailabilityQueries(qc);
+      broadcastInventoryAndAvailabilityChange('checkout_cancel_unpaid');
       navigate(toTenant('/cart'));
     },
     onError: (err) => {
@@ -630,6 +702,9 @@ export function CheckoutPage() {
   const cart = resolvedCart;
   const hasInvalidCartItems = Boolean(cart?.items.some((i) => !i.isValid));
   const cartBreakdownTotal = cart?.pricingBreakdown?.totalCents ?? cart?.subtotalCents ?? 0;
+  const effectiveCartTotal = loyaltyPreview
+    ? Math.max(0, cartBreakdownTotal - loyaltyPreview.passCoveredCents - loyaltyPreview.loyaltyDiscountCents)
+    : cartBreakdownTotal;
 
   if (!activeOrder && !existingOrderId && cart && cart.items.length === 0) {
     return (
@@ -659,7 +734,7 @@ export function CheckoutPage() {
   ) : cart ? (
     <CupTicket
       subtitle="Order Summary"
-      totalCents={cartBreakdownTotal}
+      totalCents={effectiveCartTotal}
       lines={cart.items.map((item) => ({
         id: item.id,
         name: item.bundleNameSnapshot ? `${item.productName} (${item.bundleNameSnapshot})` : item.productName,
@@ -901,12 +976,15 @@ export function CheckoutPage() {
                     Estimated KHR total:{' '}
                     <strong className="tabular-nums">
                       {formatMoney(
-                        cart.pricingBreakdown?.checkoutTotalMinor ??
-                          convertUsdCentsToKhrRiel(
-                            cartBreakdownTotal,
-                            store?.exchangeRateKhrPerUsd ?? 4100,
-                            store?.khrRoundingStep ?? 100
-                          ),
+                        convertUsdCentsToKhrRiel(
+                          effectiveCartTotal,
+                          store?.exchangeRateKhrPerUsd ??
+                            cart.pricingBreakdown?.exchangeRateKhrPerUsd ??
+                            4100,
+                          store?.khrRoundingStep ??
+                            cart.pricingBreakdown?.khrRoundingStep ??
+                            100
+                        ),
                         'KHR'
                       )}
                     </strong>{' '}
@@ -1008,6 +1086,150 @@ export function CheckoutPage() {
                   </div>
                 ) : null}
               </div>
+
+              {loyaltySummaryQuery.data &&
+              (activePasses.length > 0 || loyaltySummaryQuery.data.availablePoints > 0) ? (
+                <div
+                  className="space-y-3 border-t pt-3.5"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[0.875rem] font-semibold">
+                      <Ticket className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+                      <span>{t('loyalty.apply_pass')} &amp; {t('loyalty.redeem_points')}</span>
+                    </span>
+                    <span className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                      {loyaltySummaryQuery.data.availablePoints.toLocaleString()} pts
+                    </span>
+                  </div>
+
+                  {activePasses.length > 0 ? (
+                    <div className="space-y-2">
+                      <label htmlFor="checkout-pass-select" className="block text-[0.8125rem] font-medium">
+                        {t('loyalty.apply_pass')}
+                      </label>
+                      <select
+                        id="checkout-pass-select"
+                        value={selectedPassId}
+                        onChange={(e) => setSelectedPassId(e.target.value)}
+                        className="min-h-[40px] w-full rounded-xl border px-3 text-[0.8125rem]"
+                        style={{
+                          backgroundColor: 'var(--bg-canvas)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)'
+                        }}
+                      >
+                        <option value="">No prepaid drink pass</option>
+                        {activePasses.map((pass) => (
+                          <option key={pass.id} value={pass.id}>
+                            {pass.planName} ({pass.availableDrinks} drinks left · cap {formatUsdCents(pass.termsSnapshot.coveredUnitCapCents)}/drink)
+                          </option>
+                        ))}
+                      </select>
+                      {selectedPassId ? (
+                        <div className="flex items-center gap-2 text-[0.8125rem]">
+                          <label htmlFor="checkout-pass-drinks" className="font-medium">
+                            Drinks to redeem:
+                          </label>
+                          <input
+                            id="checkout-pass-drinks"
+                            type="number"
+                            min={1}
+                            max={Math.max(1, cart.totalItemsCount)}
+                            value={passDrinksToRedeem}
+                            onChange={(e) =>
+                              setPassDrinksToRedeem(Math.max(1, Number(e.target.value) || 1))
+                            }
+                            className="min-h-[34px] w-20 rounded-lg border px-2 text-[0.8125rem]"
+                            style={{
+                              backgroundColor: 'var(--bg-canvas)',
+                              borderColor: 'var(--border-subtle)'
+                            }}
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {loyaltySummaryQuery.data.availablePoints >=
+                  loyaltySummaryQuery.data.config.minRedeemPoints ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[0.8125rem]">
+                      <label htmlFor="checkout-redeem-points" className="font-medium">
+                        {t('loyalty.redeem_points')} (min {loyaltySummaryQuery.data.config.minRedeemPoints}):
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="checkout-redeem-points"
+                          type="number"
+                          min={0}
+                          max={loyaltySummaryQuery.data.availablePoints}
+                          step={loyaltySummaryQuery.data.config.minRedeemPoints || 10}
+                          value={redeemPointsInput}
+                          onChange={(e) =>
+                            setRedeemPointsInput(Math.max(0, Number(e.target.value) || 0))
+                          }
+                          className="min-h-[34px] w-24 rounded-lg border px-2 text-[0.8125rem]"
+                          style={{
+                            backgroundColor: 'var(--bg-canvas)',
+                            borderColor: 'var(--border-subtle)'
+                          }}
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() =>
+                            setRedeemPointsInput(
+                              redeemPointsInput > 0 ? 0 : loyaltySummaryQuery.data!.availablePoints
+                            )
+                          }
+                        >
+                          {redeemPointsInput > 0 ? 'Clear' : 'Use Points'}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {loyaltyPreview ? (
+                    <div
+                      className="space-y-1 rounded-xl border p-3 text-[0.8125rem]"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-subtle)'
+                      }}
+                    >
+                      {loyaltyPreview.passCoveredCents > 0 ? (
+                        <div className="flex justify-between font-medium" style={{ color: 'var(--accent-primary)' }}>
+                          <span>Pass coverage ({loyaltyPreview.passDrinksCovered} drink(s))</span>
+                          <span>-{formatUsdCents(loyaltyPreview.passCoveredCents)}</span>
+                        </div>
+                      ) : null}
+                      {loyaltyPreview.modifierAndSizeUpgradeCents > 0 ? (
+                        <div className="flex justify-between font-medium">
+                          <span>{t('loyalty.upgrade_charge')}</span>
+                          <span>+{formatUsdCents(loyaltyPreview.modifierAndSizeUpgradeCents)}</span>
+                        </div>
+                      ) : null}
+                      {loyaltyPreview.loyaltyDiscountCents > 0 ? (
+                        <div className="flex justify-between font-medium" style={{ color: 'var(--accent-primary)' }}>
+                          <span>Points redeemed ({loyaltyPreview.redeemedPoints} pts)</span>
+                          <span>-{formatUsdCents(loyaltyPreview.loyaltyDiscountCents)}</span>
+                        </div>
+                      ) : null}
+                      {loyaltyPreview.passOnlyZeroSale ? (
+                        <div className="pt-1 font-semibold" style={{ color: 'var(--accent-primary)' }}>
+                          {t('loyalty.zero_sale_ready')}
+                        </div>
+                      ) : null}
+                      {loyaltyPreview.warnings.map((w, i) => (
+                        <div key={i} className="text-[0.75rem]" style={{ color: 'var(--signal-danger)' }}>
+                          {w}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
 
               <div className="space-y-1.5 border-t pt-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1415,7 +1637,11 @@ export function CheckoutPage() {
               loadingLabel="Preparing Checkout…"
               onClick={() => createOrderMutation.mutate()}
             >
-              Continue to Payment · {formatUsdCents(cartBreakdownTotal)}
+              {effectiveCartTotal === 0 && loyaltyPreview?.passOnlyZeroSale
+                ? loyaltyPreview.passCoveredCents > 0
+                  ? `Confirm Pass Order · ${formatUsdCents(0)}`
+                  : `Confirm Points Order · ${formatUsdCents(0)}`
+                : `Continue to Payment · ${formatUsdCents(effectiveCartTotal)}`}
             </Button>
 
             <p

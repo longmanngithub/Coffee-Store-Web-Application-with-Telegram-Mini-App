@@ -1,3 +1,4 @@
+import { computeOrderReceiptSummary } from '@coffee/shared';
 import { eq } from 'drizzle-orm';
 import type { AppDb } from '../../db/client.js';
 import { authUsers, customers, orders } from '../../db/schema.js';
@@ -88,6 +89,8 @@ export async function notifyAndPersistOrderReceipt(params: {
   const pickupInstructions = branch?.pickupInstructions ?? store.pickupInstructions;
   const operatingHoursText = branch?.operatingHoursText ?? store.operatingHoursText;
 
+  const receiptSummary = computeOrderReceiptSummary(fullOrder);
+
   const telegramTask = tgRecipient
     ? telegramNotifier
         .notifyOrderStatus({
@@ -104,8 +107,17 @@ export async function notifyAndPersistOrderReceipt(params: {
           pickupInstructions,
           operatingHoursText,
           subtotalCents: fullOrder.subtotalCents,
+          discountCents: receiptSummary.discountCents,
+          serviceChargeCents: receiptSummary.serviceChargeCents,
+          exclusiveTaxCents: receiptSummary.exclusiveTaxCents,
+          tipCents: receiptSummary.tipCents,
+          passCoveredCents: receiptSummary.passCoveredCents,
+          loyaltyDiscountCents: receiptSummary.loyaltyDiscountCents,
           totalCents: fullOrder.totalCents,
           currency: fullOrder.currency,
+          checkoutCurrency: receiptSummary.checkoutCurrency,
+          checkoutTotalMinor: receiptSummary.khrTotalRiel ?? fullOrder.totalCents,
+          paymentSummaryLabel: receiptSummary.receiptPaymentLabel,
           createdAt: fullOrder.createdAt,
           paidAt: fullOrder.paidAt,
           updatedAt: fullOrder.updatedAt,

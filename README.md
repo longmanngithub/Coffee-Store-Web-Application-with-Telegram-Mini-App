@@ -1,6 +1,6 @@
 # Kampot Coffee — Multi-Merchant SaaS Platform, Telegram Mini App & Staff Portal
 
-A full-stack specialty coffee & artisan bistro ordering, pickup, and multi-tenant SaaS platform anchored by **Kampot Coffee** (Phnom Penh, Kingdom of Cambodia) built as a TypeScript monorepo. A single React SPA adapts seamlessly between **Telegram Mini App** (iOS, Android, Desktop) and **Standalone Web**, backed by a **Fastify 5** modular monolith, **PostgreSQL 16 (Drizzle ORM)** with Row-Level Security (`0000`–`0008`), **Open Policy Agent (OPA WASM / Rego)** RBAC, **Better Auth**, dual payment gateways (**CutLuy Bakong KHQR** + **Stripe Sandbox**) plus staff-verified Cash/External QR, **Server-Sent Events (SSE)** live order updates, **Supabase Storage** (`sharp` WebP pipeline), **Telegram Bot commands**, and **Gmail SMTP** transactional emails.
+A full-stack specialty coffee & artisan bistro ordering, pickup, inventory, loyalty, and multi-tenant SaaS platform anchored by **Kampot Coffee** (Phnom Penh, Kingdom of Cambodia) built as a TypeScript monorepo. A single React SPA adapts seamlessly between **Telegram Mini App** (iOS, Android, Desktop) and **Standalone Web**, backed by a **Fastify 5** modular monolith, **PostgreSQL 16 (Drizzle ORM)** with Row-Level Security (`0000`–`0017`), **Open Policy Agent (OPA WASM / Rego)** RBAC, **Better Auth**, dual payment gateways (**CutLuy Bakong KHQR** + **Stripe Sandbox**) plus staff-verified Cash/External QR with canonical cross-path settlements & atomic refund claims, **FEFO lot + persisted FIFO costing inventory**, **points/stamps & prepaid Drink Passes**, **Server-Sent Events (SSE)** live order & branch availability updates, **Supabase Storage** (`sharp` WebP pipeline), **Telegram Bot commands**, and **Gmail SMTP** transactional emails.
 
 ---
 
@@ -25,8 +25,9 @@ A full-stack specialty coffee & artisan bistro ordering, pickup, and multi-tenan
 ### Staff, RBAC & Platform Console (`/staff/*` & `/platform/*`)
 - **Open Policy Agent (OPA) RBAC Engine & Roles Console (`/staff/roles`):** Powered by compiled Rego (`rbac.rego` → `rbac.wasm`) or optional external `OPA_URL` sidecar with 5 immutable system roles (`merchant_owner`, `branch_manager`, `cashier`, `barista`, `accountant`) plus customizable business roles, grouped and indented parent→child permissions (`buildMerchantPermissionTree()`), confirmation dialogs for deleting roles or removing members, and nullable `role_id` unassignment (preserving active staff accounts when removed from a role).
 - **Platform Console (`/platform/*`):** Platform Operator workflows (`platform_super_admin`, `platform_support`) for reviewing merchant onboarding applications, managing business activation/suspension, and assigning manual SaaS plans/subscriptions without automatic billing.
-- **Executive Dashboard, Live Queue & Availability (`/staff/dashboard`, `/staff/orders`, `/staff/availability`):** Real-time branch-scoped KPIs excluding simulated sandbox revenue, live SSE pickup queue transitions with Barista Issue Alerts, and item/modifier Sold-Out toggles.
-- **Modular Catalog & Media Tools (`/staff/menu`):** Full CRUD for categories/products/modifiers, `sharp` WebP server image optimization, `PapaParse` bilingual CSV export/import, `@dnd-kit` drag-and-drop catalog reordering, and scheduled promo banner management.
+- **Executive Dashboard, Live Queue, Availability & Inventory (`/staff/dashboard`, `/staff/orders`, `/staff/kds`, `/staff/pos`, `/staff/availability`, `/staff/inventory`):** Real-time branch-scoped KPIs excluding simulated sandbox revenue, station-routed KDS, counter POS & cash registers, live recipe-based makeable servings (`N available, limited by <ingredient>`) on FEFO branch stockrooms, persisted FIFO cost layers, POs/transfers/batch prep, waste & cycle counts, and `X-Equipment-Telemetry-Token` device telemetry with manual overrides.
+- **Loyalty, Drink Passes & Reconciliation (`/rewards`, `/staff/loyalty`, `/staff/pos`):** Cross-platform Web & Telegram points/stamps/voucher balances, prepaid Drink Passes locking customer-accepted `termsSnapshot`, cash/external QR verification backed by PostgreSQL canonical `payment_settlements` & atomic `pass_refund_claims`, open-register drawer tracking, and reconciliation separating Drink Sales from Prepaid Pass Collections & Refunds.
+- **Modular Catalog & Media Tools (`/staff/menu`):** Full CRUD for categories/products/modifiers/recipes, `sharp` WebP server image optimization, `PapaParse` bilingual CSV export/import, `@dnd-kit` drag-and-drop catalog reordering, and scheduled promo banner management.
 - **Customer & Staff Directories (`/staff/users`, `/staff/settings`):** Customer directory excluding platform operators and merchant staff memberships, store/branch editor, exchange rate settings, CutLuy status, bot sync, and staff account management.
 
 ---
@@ -55,24 +56,26 @@ telegram-bot/
 │   ├── api/                       # Fastify 5 REST API, SSE hub, OPA RBAC, Drizzle schema, migrations & seeders
 │   │   ├── src/
 │   │   │   ├── config/            # Zod env validation + Stripe Sandbox & OPA config guards
-│   │   │   ├── db/                # schema.ts, merchantsSchema.ts, domain1Schema.ts, migrations 0000–0008, backfill & grantPlatformOperator
-│   │   │   ├── lib/               # Better Auth setup, email (SMTP), Supabase Storage + sharp WebP, pricing calc, crypto, errors
+│   │   │   ├── db/                # schemas (core, domain1–5), migrations 0000–0017, seeders & grantPlatformOperator
+│   │   │   ├── lib/               # Better Auth setup, email (SMTP), Supabase Storage + sharp WebP, pricing & availability calc, crypto, errors
 │   │   │   ├── middleware/        # Customer/Staff auth, CORS/Origin CSRF checks
-│   │   │   └── modules/           # access (OPA WASM/HTTP + Rego), audit, auth, cart, catalog, entitlements, notifications, orders, payments, platform, privacy, realtime, staff (rbacRoutes), store, telegram, tenancy
-│   │   └── test/                  # Unit & real PostgreSQL integration tests (12 test files)
+│   │   │   └── modules/           # access (OPA), audit, auth, cart, catalog, entitlements, favorites, inventory, loyalty, media, notifications, orders, payments, platform, privacy, realtime, staff, store, storefront, telegram, tenancy
+│   │   ├── src/scripts/           # expireUnpaidOrders.ts scheduled cleanup CLI
+│   │   └── test/                  # Unit & real PostgreSQL integration tests
 │   └── web/                       # Shared React + Vite SPA (Telegram Mini App + Web + Staff + Platform Console)
 │       ├── public/assets/         # Brand SVG logos and static asset drop-in guide
 │       ├── src/
 │       │   ├── platform/          # Isolated Telegram WebApp vs. Web adapter
-│       │   ├── design-system/     # Tokens, animations, skeletons, ReceiptPrinter, CupTicket, ModalDialog, UI primitives
-│       │   ├── features/          # auth, menu, cart, checkout, orders, map, legal, platform, staff (incl. StaffRolesPage, StaffCatalogTools)
+│       │   ├── styles/            # Tokens & global CSS
+│       │   ├── design-system/     # UI primitives, skeletons, ReceiptPrinter, CupTicket, ModalDialog
+│       │   ├── features/          # auth, cart, checkout, favorites, legal, loyalty, map, menu, orders, staff
 │       │   ├── hooks/             # useInfiniteScroll
-│       │   ├── lib/               # apiClient, authClient, i18n, tenantPath, qrcode, imageUpload, stripe, useOrderEvents
+│       │   ├── lib/               # apiClient, authClient, i18n, tenantPath, qrcode, imageUpload, stripe, useOrderEvents, inventorySync
 │       │   └── layouts/           # Adaptive CustomerShell & StaffShell
-│       ├── test/                  # Frontend unit & component tests (11 test files)
+│       ├── test/                  # Frontend unit & component tests
 │       └── e2e/                   # Playwright full-stack E2E tests
 ├── packages/
-│   └── shared/                    # Shared Zod schemas, types, RBAC tree, i18n, password policy, ETA math & money helpers
+│   └── shared/                    # Shared Zod schemas, types, RBAC tree, i18n, password policy, ETA math, servings, receipts & money helpers
 ├── docker/
 │   └── init-test-db.sql           # Auto-creates `coffee_test` database alongside `coffee_dev`
 ├── docs/                          # Architecture, Design System, Deployment, Testing, Audit, Decisions & Legal docs
@@ -143,6 +146,11 @@ See [`.env.example`](.env.example) for the complete template.
 | `TELEGRAM_WEBHOOK_URL` / `TELEGRAM_BOT_USERNAME` | API | Optional webhook override URL and bot username (without `@`) for `t.me/<bot>?start=...` deep links. |
 | `TELEGRAM_INIT_DATA_MAX_AGE_SECONDS` | API | Max age for Telegram `initData` replay protection (default `900`). |
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_STORAGE_BUCKET` | API / Seed | Optional Supabase Storage config (uploads `drinks/`, `foods/`, `banners/` as WebP to `drink-images` bucket; falls back locally when unset). |
+| `ACTIVE_MERCHANT_SLUG` | API | Single-business deployment lock (`kampot-coffee` default). |
+| `EQUIPMENT_TELEMETRY_SECRET` | API | Optional shared secret for `X-Equipment-Telemetry-Token` device telemetry webhook auth. |
+| `CRON_SECRET` | API | Bearer token protecting `POST /api/internal/cron/expire-unpaid-orders`. |
+| `ALLOW_SYNTHETIC_TAX_RULES` | API | Staging synthetic tax toggle (defaults `true` in dev/test, `false` in `production`). |
+| `ALLOW_STAGING_LOYALTY_RULES` | API | Staging loyalty & drink-pass promotion toggle (defaults `true` in dev/test, `false` in `production`). |
 | `OPA_URL` / `OPA_POLICY_PATH` | API | Optional external OPA HTTP sidecar endpoint and policy path (`/v1/data/coffee/rbac` default); uses compiled in-process `rbac.wasm` when unset. |
 | `SEED_ADMIN_*` / `SEED_STAFF_*` | Seed | Initial Owner and Barista credentials. |
 | `VITE_API_BASE_URL` | Web | Leave empty for Vite proxy / same-origin rewrites, or set full API origin. |
@@ -159,11 +167,12 @@ See [`.env.example`](.env.example) for the complete template.
 | `pnpm dev:web` | Run Vite dev server |
 | `pnpm build` | Build `@coffee/shared`, `@coffee/api` (`server.js` + `vercel.js`), and `@coffee/web` |
 | `pnpm typecheck` | Run TypeScript typechecking across all workspace packages |
-| `pnpm test` | Run backend unit/PostgreSQL integration tests (12 files, 67 tests) and frontend tests (11 files, 41 tests) |
+| `pnpm test` | Run backend unit/PostgreSQL integration tests (16 files, 116 tests) and frontend tests (14 files, 66 tests) |
 | `pnpm --filter @coffee/web test:e2e` | Run Playwright full-stack E2E tests |
 | `pnpm db:generate` | Generate Drizzle SQL migrations from schema files |
-| `pnpm db:migrate` | Apply pending database migrations (`0000`–`0008`) |
-| `pnpm db:seed` | Seed store settings, 55 branches, 13 categories, 160 items, 3 promo banners, SaaS plans & staff accounts |
+| `pnpm db:migrate` | Apply pending database migrations (`0000`–`0017`) |
+| `pnpm db:seed` | Seed store settings, 55 branches, 13 categories, 160 items, realistic inventory/recipes, loyalty/pass defaults, SaaS plans & staff accounts |
+| `pnpm --filter @coffee/api expire-unpaid --dry-run` | Preview or clean up abandoned unpaid checkout stock & loyalty reservations |
 | `pnpm db:seed-images` | Bulk-upload images from `apps/api/src/db/seed-assets/{drinks,foods,banners}/` to Supabase Storage or PostgreSQL |
 | `pnpm telegram:setup` | Register all 8 Telegram bot commands, Mini App chat menu button, and webhook |
 

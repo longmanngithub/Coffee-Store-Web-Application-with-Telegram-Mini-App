@@ -37,6 +37,10 @@ import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { canAccessBranch, requireScopedStaff, type ResolvedMerchantAccess } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
+import {
+  clawbackOrderLoyaltyOnRefund,
+  settleOrderLoyaltyAndPassOnCancellation
+} from '../loyalty/service.js';
 import { ensureOrderReceiptSnapshot } from '../orders/operations.js';
 import { loadOrderDtoById } from '../orders/queries.js';
 import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
@@ -209,6 +213,15 @@ export async function executeStageGatedOrderCancellation(
       actorUserId: scoped.staff.staffUserId
     });
 
+    await settleOrderLoyaltyAndPassOnCancellation(tx, {
+      merchantId: scoped.merchant.merchantId,
+      orderId,
+      actorUserId: scoped.staff.staffUserId,
+      reason,
+      inPreparationOrReady: policy.inPreparationOrReady,
+      now
+    });
+
     await tx.insert(orderExceptions).values({
       merchantId: scoped.merchant.merchantId,
       orderId,
@@ -279,6 +292,14 @@ export async function executeStageGatedOrderCancellation(
     status: 'canceled',
     updatedAt: now.toISOString()
   });
+  if (txResult.existing.pickupLocationId) {
+    params.realtimeHub?.publishBranchAvailability({
+      merchantId: scoped.merchant.merchantId,
+      branchId: txResult.existing.pickupLocationId,
+      reason: 'order.canceled',
+      updatedAt: now.toISOString()
+    });
+  }
 
   return { order: fullOrder, approvalPending: false, needsRefund: txResult.needsRefund };
 }
@@ -448,6 +469,7 @@ export function registerOrderExceptionRoutes(
         orderId,
         reason: body.reason,
         requestApprovalOnly: body.requestApprovalOnly,
+        expectedVersion: body.expectedVersion,
         realtimeHub,
         telegramNotifier,
         emailSender,
@@ -1052,6 +1074,14 @@ async function applyVerifiedRefundEffects(
     orderId: order.id,
     documentType: 'credit_note',
     issuedByUserId: actorUserId
+  });
+
+  await clawbackOrderLoyaltyOnRefund(tx, {
+    merchantId,
+    order,
+    refund,
+    actorUserId,
+    now
   });
 
   await tx

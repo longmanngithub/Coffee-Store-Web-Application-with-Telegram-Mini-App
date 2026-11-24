@@ -27,6 +27,7 @@ import {
   posCashMovements,
   posRegisterSessions
 } from '../../db/domain3Schema.js';
+import { customerPassPurchases } from '../../db/domain5Schema.js';
 import {
   customers,
   orderItemOptions,
@@ -60,8 +61,14 @@ import {
 } from '../orders/operations.js';
 import { loadOrderDtoById } from '../orders/queries.js';
 import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
+import {
+  expireAbandonedUnpaidOrders,
+  getOrCreateInventoryPolicy,
+  snapshotOrderInventoryRequirements
+} from '../inventory/ledger.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import { ensureMerchantCustomerRecord } from '../tenancy/resolver.js';
+import { claimVerifiedPaymentSettlement } from './settlements.js';
 
 function resolveDefaultOptionValueIds(
   product: { temperatureMode: TemperatureMode },
@@ -175,6 +182,7 @@ async function mapRegisterSessionDto(
     orderId: m.orderId,
     paymentVerificationId: m.paymentVerificationId,
     refundId: m.refundId,
+    passPurchaseId: m.passPurchaseId ?? null,
     movementType: m.movementType,
     amountCents: m.amountCents,
     currency: m.currency.trim() === 'KHR' ? 'KHR' : 'USD',
@@ -236,21 +244,20 @@ export function registerPosAndRegisterRoutes(
       throw badRequest('EMPTY_POS_ORDER', 'Add at least one drink, food item, or combo to the POS order.');
     }
 
+    await db.transaction(async (sweepTx) => {
+      await expireAbandonedUnpaidOrders(sweepTx, {
+        merchantId: scoped.merchant.merchantId,
+        branchId: body.branchId,
+        limit: 25,
+        actorUserId: scoped.staff.staffUserId
+      });
+    });
+
     const result = await db.transaction(async (tx) => {
       const branch = await loadPickupLocationById(tx, body.branchId, scoped.merchant.merchantId);
       if (!branch) {
         throw notFound('LOCATION_NOT_FOUND', 'Selected branch was not found.');
       }
-
-      const incomingCups =
-        body.items.reduce((s, i) => s + i.quantity, 0) +
-        body.bundles.reduce((s, b) => s + b.quantity * b.selections.length, 0);
-
-      await assertBranchCanAcceptOrder(tx, {
-        merchantId: scoped.merchant.merchantId,
-        branchId: branch.id,
-        incomingCupCount: incomingCups
-      });
 
       let openRegisterSession: typeof posRegisterSessions.$inferSelect | undefined;
       if (body.paymentMethod === 'cash') {
@@ -310,6 +317,16 @@ export function registerPosAndRegisterRoutes(
           openRegisterSession = reg;
         }
       }
+
+      const incomingCups =
+        body.items.reduce((s, i) => s + i.quantity, 0) +
+        body.bundles.reduce((s, b) => s + b.quantity * b.selections.length, 0);
+
+      await assertBranchCanAcceptOrder(tx, {
+        merchantId: scoped.merchant.merchantId,
+        branchId: branch.id,
+        incomingCupCount: incomingCups
+      });
 
       const pricingCtx = await loadMerchantPricingContext(tx, scoped.merchant.merchantId);
       const approvalRow = body.adjustmentCode
@@ -382,6 +399,7 @@ export function registerPosAndRegisterRoutes(
           equipmentStatuses: loaded.equipmentStatuses,
           ingredientStocks: loaded.ingredientStocks,
           recipeItems: loaded.recipeItems,
+          optionValueIds: item.optionValueIds,
           optionQuantities: item.optionQuantities,
           quantity: item.quantity,
           now
@@ -459,10 +477,13 @@ export function registerPosAndRegisterRoutes(
         for (const bundleReq of body.bundles) {
           const instanceKey = `pos_${randomUUID()}`;
           for (const sel of bundleReq.selections) {
+            const preResolvedIds = sel.optionValueIds;
             const loaded = await loadProductDetailBySlugOrId(tx, {
               merchantId: scoped.merchant.merchantId,
               id: sel.productId,
-              branchId: branch.id
+              branchId: branch.id,
+              optionValueIds: preResolvedIds,
+              optionQuantities: sel.optionQuantities
             });
             if (!loaded || !loaded.availability.isAvailable) {
               throw conflict('ITEM_UNAVAILABLE', 'Bundle item is unavailable at this branch.');
@@ -471,6 +492,36 @@ export function registerPosAndRegisterRoutes(
               sel.optionValueIds.length > 0
                 ? sel.optionValueIds
                 : resolveDefaultOptionValueIds(loaded.priceable, loaded.groups);
+
+            const bundleItemAvail = evaluateUnifiedProductAvailability({
+              product: {
+                id: loaded.detail.id,
+                name: loaded.detail.name,
+                isAvailable: true,
+                isArchived: loaded.detail.isArchived,
+                availableFromTime: loaded.detail.availableFromTime,
+                availableUntilTime: loaded.detail.availableUntilTime,
+                startsAt: loaded.detail.startsAt,
+                endsAt: loaded.detail.endsAt,
+                requiredEquipmentCodes: loaded.detail.requiredEquipmentCodes ?? []
+              },
+              branch: { id: branch.id, name: branch.name, isOpen: branch.isOpen },
+              branchOverrideAvailable: loaded.branchOverrideAvailable,
+              restrictions: loaded.restrictions,
+              equipmentStatuses: loaded.equipmentStatuses,
+              ingredientStocks: loaded.ingredientStocks,
+              recipeItems: loaded.recipeItems,
+              optionValueIds: resolvedSelOptionIds,
+              optionQuantities: sel.optionQuantities,
+              quantity: bundleReq.quantity,
+              now
+            });
+            if (!bundleItemAvail.isAvailable) {
+              throw conflict(
+                'ITEM_UNAVAILABLE',
+                bundleItemAvail.unavailableReason ?? `${loaded.detail.name} is unavailable.`
+              );
+            }
 
             const baseMod = validateAndPriceDrinkSelection({
               product: loaded.priceable,
@@ -585,6 +636,14 @@ export function registerPosAndRegisterRoutes(
 
       const isImmediateReal = body.paymentMethod === 'cash' || body.paymentMethod === 'external_khqr';
       const isSandbox = body.paymentMethod === 'sandbox_test';
+      const inventoryPolicy = await getOrCreateInventoryPolicy(tx, scoped.merchant.merchantId);
+      const unpaidExpiresAt =
+        !isImmediateReal &&
+        !isSandbox &&
+        inventoryPolicy.unpaidOrderExpiryMinutes &&
+        inventoryPolicy.unpaidOrderExpiryMinutes > 0
+          ? new Date(now.getTime() + inventoryPolicy.unpaidOrderExpiryMinutes * 60_000)
+          : null;
 
       const [insertedOrder] = await tx
         .insert(orders)
@@ -600,6 +659,7 @@ export function registerPosAndRegisterRoutes(
           pickupLocationAddressSnapshot: branch.address,
           status: isImmediateReal || isSandbox ? 'paid' : 'pending_payment',
           paidAt: isImmediateReal || isSandbox ? now : null,
+          unpaidExpiresAt,
           subtotalCents: breakdown.itemsSubtotalCents,
           totalCents: breakdown.totalCents,
           currency: 'USD',
@@ -674,6 +734,8 @@ export function registerPosAndRegisterRoutes(
           await tx.insert(orderItemOptions).values(
             line.pricing.selectedOptions.map((opt) => ({
               orderItemId: insertedItem!.id,
+              optionValueId: opt.optionValueId,
+              optionCodeSnapshot: opt.optionCode,
               groupNameSnapshot: opt.groupName,
               optionLabelSnapshot: opt.optionLabel,
               priceDeltaCentsSnapshot: opt.priceDeltaCents,
@@ -728,6 +790,20 @@ export function registerPosAndRegisterRoutes(
             })
             .returning();
 
+          if (body.externalReference?.trim()) {
+            await claimVerifiedPaymentSettlement(tx, {
+              merchantId: scoped.merchant.merchantId,
+              providerOrMethod: body.paymentMethod,
+              rawReference: body.externalReference.trim(),
+              amountCents: breakdown.totalCents,
+              currency: 'USD',
+              claimSourceType: 'order_payment',
+              orderId: insertedOrder!.id,
+              paymentVerificationId: verif?.id ?? null,
+              actorUserId: scoped.staff.staffUserId
+            });
+          }
+
           if (body.paymentMethod === 'cash' && openRegisterSession && verif) {
             await tx
               .insert(posCashMovements)
@@ -758,6 +834,11 @@ export function registerPosAndRegisterRoutes(
       });
 
       await ensureOrderOperationalArtifacts(tx, {
+        merchantId: scoped.merchant.merchantId,
+        orderId: insertedOrder!.id
+      });
+
+      await snapshotOrderInventoryRequirements(tx, {
         merchantId: scoped.merchant.merchantId,
         orderId: insertedOrder!.id
       });
@@ -1207,18 +1288,73 @@ export function registerPosAndRegisterRoutes(
         throw notFound('LOCATION_NOT_FOUND', 'Branch is outside your authorized scope.');
       }
 
+      if (
+        !branchId &&
+        scoped.access.branchScopeMode === 'selected_branches' &&
+        scoped.access.allowedBranchIds.length === 0
+      ) {
+        const emptySummary: PaymentReconciliationSummaryDto = {
+          branchId: null,
+          verifiedCashCents: 0,
+          verifiedExternalKhqrCents: 0,
+          verifiedCutluyKhqrCents: 0,
+          totalVerifiedRealRevenueCents: 0,
+          refundedRealCents: 0,
+          netVerifiedRealRevenueCents: 0,
+          awaitingVerificationCents: 0,
+          excludedSandboxCount: 0,
+          excludedSandboxCents: 0,
+          verifiedLedgerEntryCount: 0,
+          duplicateLedgerEntriesDetected: 0,
+          invoicesIssuedCount: 0,
+          drinkSalesCashCents: 0,
+          drinkSalesExternalKhqrCents: 0,
+          drinkSalesCutluyKhqrCents: 0,
+          drinkSalesVerifiedCents: 0,
+          drinkSalesRefundedCents: 0,
+          netDrinkSalesCents: 0,
+          prepaidPassCashCents: 0,
+          prepaidPassExternalKhqrCents: 0,
+          prepaidPassCutluyKhqrCents: 0,
+          prepaidPassVerifiedCents: 0,
+          prepaidPassRefundedCashCents: 0,
+          prepaidPassRefundedExternalKhqrCents: 0,
+          prepaidPassRefundedCutluyKhqrCents: 0,
+          prepaidPassRefundedCents: 0,
+          netPrepaidPassCents: 0,
+          prepaidPassAwaitingVerificationCents: 0,
+          refundedCashCents: 0,
+          refundedExternalKhqrCents: 0,
+          refundedCutluyKhqrCents: 0,
+          netVerifiedCashCents: 0,
+          netVerifiedQrCents: 0,
+          ambiguousLegacyPassSettlementsCount: 0
+        };
+        return { reconciliation: emptySummary };
+      }
+
       const branchFilter = branchId
         ? [eq(orders.pickupLocationId, branchId)]
         : scoped.access.branchScopeMode === 'selected_branches'
-          ? scoped.access.allowedBranchIds.length > 0
-            ? [inArray(orders.pickupLocationId, scoped.access.allowedBranchIds)]
-            : []
+          ? [inArray(orders.pickupLocationId, scoped.access.allowedBranchIds)]
           : [];
 
-      const orderRows = await db
-        .select()
-        .from(orders)
-        .where(and(eq(orders.merchantId, scoped.merchant.merchantId), ...branchFilter));
+      const passBranchFilter = branchId
+        ? [eq(customerPassPurchases.branchId, branchId)]
+        : scoped.access.branchScopeMode === 'selected_branches'
+          ? [inArray(customerPassPurchases.branchId, scoped.access.allowedBranchIds)]
+          : [];
+
+      const [orderRows, passPurchaseRows] = await Promise.all([
+        db
+          .select()
+          .from(orders)
+          .where(and(eq(orders.merchantId, scoped.merchant.merchantId), ...branchFilter)),
+        db
+          .select()
+          .from(customerPassPurchases)
+          .where(and(eq(customerPassPurchases.merchantId, scoped.merchant.merchantId), ...passBranchFilter))
+      ]);
 
       const orderIds = orderRows.map((o) => o.id);
       const [paymentRows, verifRows, refundRows, invoiceRows] =
@@ -1252,10 +1388,10 @@ export function registerPosAndRegisterRoutes(
       );
       const refundedOrderIds = new Set(completedRealRefunds.map((r) => r.orderId));
 
-      let verifiedCashCents = 0;
-      let verifiedExternalKhqrCents = 0;
-      let verifiedCutluyKhqrCents = 0;
-      let awaitingVerificationCents = 0;
+      let drinkSalesCashCents = 0;
+      let drinkSalesExternalKhqrCents = 0;
+      let drinkSalesCutluyKhqrCents = 0;
+      let orderAwaitingCents = 0;
       let excludedSandboxCount = 0;
       let excludedSandboxCents = 0;
 
@@ -1272,24 +1408,109 @@ export function registerPosAndRegisterRoutes(
           o.verificationStatus === 'staff_verified' ||
           (o.verificationStatus === 'reversed' && refundedOrderIds.has(o.id))
         ) {
+          if (o.totalCents <= 0) {
+            // Pass-only / points-only $0 orders were prepaid/redeemed separately; do not record a second cash/KHQR sale.
+            continue;
+          }
           const latestP = latestPaymentByOrderId.get(o.id);
           if (latestP?.provider === 'cash') {
-            verifiedCashCents += o.totalCents;
+            drinkSalesCashCents += o.totalCents;
           } else if (latestP?.provider === 'cutluy') {
-            verifiedCutluyKhqrCents += o.totalCents;
+            drinkSalesCutluyKhqrCents += o.totalCents;
           } else {
-            verifiedExternalKhqrCents += o.totalCents;
+            drinkSalesExternalKhqrCents += o.totalCents;
           }
         } else if (
           o.status !== 'canceled' &&
           o.verificationStatus !== 'rejected' &&
           o.verificationStatus !== 'reversed'
         ) {
-          awaitingVerificationCents += o.totalCents;
+          orderAwaitingCents += o.totalCents;
         }
       }
 
-      const refundedRealCents = completedRealRefunds.reduce((s, r) => s + r.amountCents, 0);
+      let refundedOrderCashCents = 0;
+      let refundedOrderExternalKhqrCents = 0;
+      let refundedOrderCutluyKhqrCents = 0;
+      for (const r of completedRealRefunds) {
+        if (r.refundMethod === 'cash') {
+          refundedOrderCashCents += r.amountCents;
+        } else if (r.refundMethod === 'cutluy_khqr') {
+          refundedOrderCutluyKhqrCents += r.amountCents;
+        } else {
+          refundedOrderExternalKhqrCents += r.amountCents;
+        }
+      }
+      const drinkSalesRefundedCents =
+        refundedOrderCashCents + refundedOrderExternalKhqrCents + refundedOrderCutluyKhqrCents;
+
+      let prepaidPassCashCents = 0;
+      let prepaidPassExternalKhqrCents = 0;
+      let prepaidPassCutluyKhqrCents = 0;
+      let prepaidPassRefundedCashCents = 0;
+      let prepaidPassRefundedExternalKhqrCents = 0;
+      let prepaidPassRefundedCutluyKhqrCents = 0;
+      let prepaidPassAwaitingVerificationCents = 0;
+      let verifiedPassPurchasesCount = 0;
+      let ambiguousLegacyPassSettlementsCount = 0;
+
+      for (const pp of passPurchaseRows) {
+        if ((pp.paymentClassification as string) !== 'real_external') {
+          continue;
+        }
+        if (pp.verificationStatus === 'staff_verified' || pp.verificationStatus === 'refunded') {
+          verifiedPassPurchasesCount += 1;
+          if (
+            pp.settlementReviewStatus === 'ambiguous_legacy_review_required' ||
+            pp.refundReviewStatus === 'ambiguous_legacy_review_required'
+          ) {
+            ambiguousLegacyPassSettlementsCount += 1;
+          }
+          if (pp.paymentMethod === 'cash') {
+            prepaidPassCashCents += pp.amountCents;
+          } else if (pp.paymentMethod === 'cutluy_khqr') {
+            prepaidPassCutluyKhqrCents += pp.amountCents;
+          } else {
+            prepaidPassExternalKhqrCents += pp.amountCents;
+          }
+
+          if (pp.verificationStatus === 'refunded') {
+            const rMethod = pp.refundMethod ?? pp.paymentMethod;
+            if (rMethod === 'cash') {
+              prepaidPassRefundedCashCents += pp.amountCents;
+            } else if (rMethod === 'cutluy_khqr') {
+              prepaidPassRefundedCutluyKhqrCents += pp.amountCents;
+            } else {
+              prepaidPassRefundedExternalKhqrCents += pp.amountCents;
+            }
+          }
+        } else if (pp.verificationStatus === 'unverified') {
+          // Provider evidence alone (webhook_scanned / webhook_completed) never counts as verified cash or QR revenue.
+          prepaidPassAwaitingVerificationCents += pp.amountCents;
+        }
+      }
+
+      const drinkSalesVerifiedCents =
+        drinkSalesCashCents + drinkSalesExternalKhqrCents + drinkSalesCutluyKhqrCents;
+      const prepaidPassVerifiedCents =
+        prepaidPassCashCents + prepaidPassExternalKhqrCents + prepaidPassCutluyKhqrCents;
+      const prepaidPassRefundedCents =
+        prepaidPassRefundedCashCents +
+        prepaidPassRefundedExternalKhqrCents +
+        prepaidPassRefundedCutluyKhqrCents;
+
+      const verifiedCashCents = drinkSalesCashCents + prepaidPassCashCents;
+      const verifiedExternalKhqrCents =
+        drinkSalesExternalKhqrCents + prepaidPassExternalKhqrCents;
+      const verifiedCutluyKhqrCents =
+        drinkSalesCutluyKhqrCents + prepaidPassCutluyKhqrCents;
+
+      const refundedCashCents = refundedOrderCashCents + prepaidPassRefundedCashCents;
+      const refundedExternalKhqrCents =
+        refundedOrderExternalKhqrCents + prepaidPassRefundedExternalKhqrCents;
+      const refundedCutluyKhqrCents =
+        refundedOrderCutluyKhqrCents + prepaidPassRefundedCutluyKhqrCents;
+      const refundedRealCents = drinkSalesRefundedCents + prepaidPassRefundedCents;
 
       // Deduplication check: verify no order has multiple active verify_real/record_manual entries
       const seenVerifyOrders = new Set<string>();
@@ -1314,12 +1535,37 @@ export function registerPosAndRegisterRoutes(
         totalVerifiedRealRevenueCents,
         refundedRealCents,
         netVerifiedRealRevenueCents: Math.max(0, totalVerifiedRealRevenueCents - refundedRealCents),
-        awaitingVerificationCents,
+        awaitingVerificationCents: orderAwaitingCents + prepaidPassAwaitingVerificationCents,
         excludedSandboxCount,
         excludedSandboxCents,
-        verifiedLedgerEntryCount: verifRows.length,
+        verifiedLedgerEntryCount: verifRows.length + verifiedPassPurchasesCount,
         duplicateLedgerEntriesDetected,
-        invoicesIssuedCount: invoiceRows.length
+        invoicesIssuedCount: invoiceRows.length,
+        drinkSalesCashCents,
+        drinkSalesExternalKhqrCents,
+        drinkSalesCutluyKhqrCents,
+        drinkSalesVerifiedCents,
+        drinkSalesRefundedCents,
+        netDrinkSalesCents: Math.max(0, drinkSalesVerifiedCents - drinkSalesRefundedCents),
+        prepaidPassCashCents,
+        prepaidPassExternalKhqrCents,
+        prepaidPassCutluyKhqrCents,
+        prepaidPassVerifiedCents,
+        prepaidPassRefundedCashCents,
+        prepaidPassRefundedExternalKhqrCents,
+        prepaidPassRefundedCutluyKhqrCents,
+        prepaidPassRefundedCents,
+        netPrepaidPassCents: Math.max(0, prepaidPassVerifiedCents - prepaidPassRefundedCents),
+        prepaidPassAwaitingVerificationCents,
+        refundedCashCents,
+        refundedExternalKhqrCents,
+        refundedCutluyKhqrCents,
+        netVerifiedCashCents: verifiedCashCents - refundedCashCents,
+        netVerifiedQrCents:
+          verifiedExternalKhqrCents +
+          verifiedCutluyKhqrCents -
+          (refundedExternalKhqrCents + refundedCutluyKhqrCents),
+        ambiguousLegacyPassSettlementsCount
       };
 
       return { reconciliation: summary };

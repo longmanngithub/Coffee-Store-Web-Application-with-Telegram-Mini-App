@@ -10,7 +10,12 @@ import { paymentVerifications } from '../../db/domain1Schema.js';
 import { posCashMovements, posRegisterSessions } from '../../db/domain3Schema.js';
 import { orderStatusEvents, orders, payments } from '../../db/schema.js';
 import { recordAuditLog } from '../audit/logger.js';
+import { finalizePassAndLoyaltyForOrderMilestone } from '../loyalty/service.js';
 import { ensureOrderReceiptSnapshot } from '../orders/operations.js';
+import {
+  claimVerifiedPaymentSettlement,
+  normalizeSettlementReference
+} from './settlements.js';
 
 export class PaymentVerificationError extends Error {
   readonly statusCode: number;
@@ -100,6 +105,7 @@ export async function verifyOrderPayment(
     actorUserId: string;
     externalReference?: string;
     note?: string;
+    allowStagingLoyaltyRules?: boolean;
   }
 ): Promise<{ verification: PaymentVerificationRecordDto; statusChanged: boolean }> {
   return db.transaction(async (tx) => {
@@ -107,6 +113,7 @@ export async function verifyOrderPayment(
       .select()
       .from(orders)
       .where(and(eq(orders.id, input.orderId), eq(orders.merchantId, input.merchantId)))
+      .for('update')
       .limit(1);
 
     if (!order) {
@@ -196,6 +203,51 @@ export async function verifyOrderPayment(
       })
       .returning();
 
+    const throwOrderDupError = (code: string, message: string): never => {
+      throw new PaymentVerificationError(409, code, message);
+    };
+    const explicitOrderRef = (
+      input.externalReference ??
+      latestPayment?.externalReference ??
+      ''
+    ).trim();
+    const cutluyPaymentRef =
+      latestPayment?.provider === 'cutluy' ? (latestPayment.cutluyPaymentId ?? '').trim() : '';
+
+    if (explicitOrderRef) {
+      await claimVerifiedPaymentSettlement(tx, {
+        merchantId: input.merchantId,
+        providerOrMethod: method,
+        rawReference: explicitOrderRef,
+        amountCents: order.totalCents,
+        currency: order.currency,
+        claimSourceType: 'order_payment',
+        orderId: order.id,
+        paymentVerificationId: verification?.id ?? null,
+        actorUserId: input.actorUserId,
+        onDuplicate: throwOrderDupError
+      });
+    }
+    if (
+      cutluyPaymentRef &&
+      (!explicitOrderRef ||
+        normalizeSettlementReference(cutluyPaymentRef) !==
+          normalizeSettlementReference(explicitOrderRef))
+    ) {
+      await claimVerifiedPaymentSettlement(tx, {
+        merchantId: input.merchantId,
+        providerOrMethod: 'cutluy',
+        rawReference: cutluyPaymentRef,
+        amountCents: order.totalCents,
+        currency: order.currency,
+        claimSourceType: 'order_payment',
+        orderId: order.id,
+        paymentVerificationId: verification?.id ?? null,
+        actorUserId: input.actorUserId,
+        onDuplicate: throwOrderDupError
+      });
+    }
+
     if (shouldTransitionPaid) {
       await tx.insert(orderStatusEvents).values({
         merchantId: input.merchantId,
@@ -213,6 +265,15 @@ export async function verifyOrderPayment(
       orderId: order.id,
       documentType: 'receipt',
       issuedByUserId: input.actorUserId
+    });
+
+    await finalizePassAndLoyaltyForOrderMilestone(tx, {
+      merchantId: input.merchantId,
+      orderId: order.id,
+      milestone: 'paid',
+      actorUserId: input.actorUserId,
+      allowStagingLoyaltyRules: input.allowStagingLoyaltyRules,
+      now
     });
 
     await recordAuditLog(tx as unknown as AppDb, {
@@ -263,6 +324,7 @@ export async function recordManualOrderPayment(
     amountCents?: number;
     externalReference?: string;
     note?: string;
+    allowStagingLoyaltyRules?: boolean;
   }
 ): Promise<{ verification: PaymentVerificationRecordDto; statusChanged: boolean }> {
   return db.transaction(async (tx) => {
@@ -270,6 +332,7 @@ export async function recordManualOrderPayment(
       .select()
       .from(orders)
       .where(and(eq(orders.id, input.orderId), eq(orders.merchantId, input.merchantId)))
+      .for('update')
       .limit(1);
 
     if (!order) {
@@ -365,6 +428,24 @@ export async function recordManualOrderPayment(
       })
       .returning();
 
+    const manualRef = input.externalReference?.trim();
+    if (manualRef) {
+      await claimVerifiedPaymentSettlement(tx, {
+        merchantId: input.merchantId,
+        providerOrMethod: input.method,
+        rawReference: manualRef,
+        amountCents: amount,
+        currency: order.currency,
+        claimSourceType: 'order_payment',
+        orderId: order.id,
+        paymentVerificationId: verification?.id ?? null,
+        actorUserId: input.actorUserId,
+        onDuplicate: (code, message) => {
+          throw new PaymentVerificationError(409, code, message);
+        }
+      });
+    }
+
     if (shouldTransitionPaid) {
       await tx.insert(orderStatusEvents).values({
         merchantId: input.merchantId,
@@ -416,6 +497,15 @@ export async function recordManualOrderPayment(
       orderId: order.id,
       documentType: 'receipt',
       issuedByUserId: input.actorUserId
+    });
+
+    await finalizePassAndLoyaltyForOrderMilestone(tx, {
+      merchantId: input.merchantId,
+      orderId: order.id,
+      milestone: 'paid',
+      actorUserId: input.actorUserId,
+      allowStagingLoyaltyRules: input.allowStagingLoyaltyRules,
+      now
     });
 
     await recordAuditLog(tx as unknown as AppDb, {
@@ -471,6 +561,7 @@ export async function correctOrderPaymentVerification(
       .select()
       .from(orders)
       .where(and(eq(orders.id, input.orderId), eq(orders.merchantId, input.merchantId)))
+      .for('update')
       .limit(1);
 
     if (!order) {

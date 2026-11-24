@@ -1,6 +1,6 @@
 # Deployment & Local Operations Guide — Kampot Coffee
 
-> Last updated: 2026-11-23
+> Last updated: 2026-11-24
 > **Payment Boundaries:** Stripe integration strictly enforces **Stripe Sandbox (`sk_test_`, `pk_test_`, `whsec_`)** at boot and in the browser. Real USD/KHR payments run through optional **CutLuy Bakong KHQR** (`provider_evidence_received` on webhook) or staff-verified Cash/External KHQR recorded in `payment_verifications`.
 
 ---
@@ -22,7 +22,7 @@ docker compose up -d --wait
 # 2. Copy environment template and fill in credentials
 cp .env.example .env
 
-# 3. Install dependencies, apply migrations (0000–0008), and seed database
+# 3. Install dependencies, apply migrations (0000–0017), and seed database
 pnpm install
 pnpm db:migrate
 pnpm db:seed
@@ -71,7 +71,7 @@ Admins can also upload or replace individual product photos directly inside `/st
 # Build @coffee/shared, @coffee/api (dist/server.js + dist/vercel.js), and @coffee/web (dist/)
 pnpm build
 
-# Apply pending Drizzle SQL migrations (0000–0008, including multi-tenancy, OPA metadata, nullable membership role_id, pg_trgm & RLS policies)
+# Apply pending Drizzle SQL migrations (0000–0017, including multi-tenancy, OPA RBAC, Domain 2–5 schemas, FIFO layers, atomic settlements/refund claims & RLS policies)
 DATABASE_URL="postgresql://..." pnpm db:migrate
 
 # Idempotent Kampot Coffee backfill + count/financial reconciliation (safe on existing DBs)
@@ -80,8 +80,11 @@ DATABASE_URL="postgresql://..." pnpm --filter @coffee/api tsx src/db/runBackfill
 # Grant Platform Operator role explicitly to a designated Better Auth account (never auto-escalates store admins)
 DATABASE_URL="postgresql://..." pnpm --filter @coffee/api tsx src/db/grantPlatformOperator.ts <email> platform_super_admin
 
-# Seed store settings, 55 Phnom Penh branches, 13 categories, 160 items, 3 banners, SaaS plans & staff accounts
+# Seed store settings, 55 Phnom Penh branches, 13 categories, 160 items, 43 inventory items, BOM recipes, branch FEFO lots, loyalty/pass plans & staff accounts
 DATABASE_URL="postgresql://..." pnpm db:seed
+
+# Dry-run or clean up expired unpaid checkout reservations for idle branches
+DATABASE_URL="postgresql://..." pnpm --filter @coffee/api expire-unpaid --dry-run
 ```
 
 To run the standalone Node.js API server directly:
@@ -99,7 +102,7 @@ node apps/api/dist/server.js
   - `api/index.mjs` exports `config = { api: { bodyParser: false } }` so Fastify receives unmodified raw `Buffer` bodies for Stripe and CutLuy webhook signature checks.
   - `vercel.json` enforces `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=(self)`, static caching, and rewrites `/api/*` → `/api/index.mjs` and SPA routes → `/index.html`.
 - **Database & Storage (Supabase):**
-  - Managed PostgreSQL 16 connected via Supabase Pooler (`DATABASE_URL`), with Row-Level Security (`.enableRLS()`) enabled on all 28 tables.
+  - Managed PostgreSQL 16 connected via Supabase Pooler (`DATABASE_URL`), with Row-Level Security (`.enableRLS()`) enabled on all application tables.
   - Public Supabase Storage bucket (`drink-images` by default) organized into `drinks/`, `foods/`, and `banners/` prefixes (`storage.ts`).
 - **GitHub Actions CI/CD (`.github/workflows/ci.yml`):**
   - `vercel.json` sets `git.deploymentEnabled.main: false` so pushes to `main` are gated by CI first.
@@ -138,6 +141,11 @@ node apps/api/dist/server.js
 | `TELEGRAM_WEBHOOK_URL` / `TELEGRAM_BOT_USERNAME` | API | Optional webhook URL override and bot username (without `@`) for deep links. |
 | `TELEGRAM_INIT_DATA_MAX_AGE_SECONDS` | API | Replay protection window in seconds (default `900`). |
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_STORAGE_BUCKET` | API / Seed | Enables `sharp`-optimized WebP CDN uploads (`drink-images` bucket default). |
+| `ACTIVE_MERCHANT_SLUG` | API | Single-business deployment lock (`kampot-coffee` default). |
+| `EQUIPMENT_TELEMETRY_SECRET` | API | Optional shared secret for `X-Equipment-Telemetry-Token` device telemetry webhook authentication. |
+| `CRON_SECRET` | API | Bearer token protecting `POST /api/internal/cron/expire-unpaid-orders`. |
+| `ALLOW_SYNTHETIC_TAX_RULES` | API | Staging tax flag (defaults `true` outside `production`, `false` in `production` until statutory tax sign-off). |
+| `ALLOW_STAGING_LOYALTY_RULES` | API | Staging loyalty & drink-pass promotion flag (defaults `true` outside `production`, `false` in `production` until live reward approval). |
 | `OPA_URL` / `OPA_POLICY_PATH` | API | Optional external Open Policy Agent HTTP sidecar URL and decision path (`/v1/data/coffee/rbac` default); uses in-process compiled `rbac.wasm` when unset. |
 | `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | Seed | Initial Owner credentials. |
 | `SEED_STAFF_EMAIL` / `SEED_STAFF_PASSWORD` | Seed | Initial Barista credentials. |

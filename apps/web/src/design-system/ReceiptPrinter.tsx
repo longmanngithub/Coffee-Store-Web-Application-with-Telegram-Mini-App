@@ -1,7 +1,12 @@
 import { CheckCircle2, MapPin, Printer, RotateCcw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
-import { formatUsdCents, type OrderDto, type StoreSettingsDto } from '@coffee/shared';
+import {
+  computeOrderReceiptSummary,
+  formatUsdCents,
+  type OrderDto,
+  type StoreSettingsDto
+} from '@coffee/shared';
 import { buildMerchantPath, getActiveMerchantSlug } from '../lib/tenantPath.js';
 import { Button } from './Button.js';
 
@@ -46,6 +51,7 @@ export function ReceiptPrinter({
   });
 
   const totalDrinks = order.items.reduce((sum, item) => sum + item.quantity, 0);
+  const summary = computeOrderReceiptSummary(order);
 
   return (
     <section className="space-y-4" aria-label="Order receipt">
@@ -158,22 +164,7 @@ export function ReceiptPrinter({
                 ) : null}
                 <div className="flex items-center justify-between">
                   <span className="text-[#626E66]">PAYMENT</span>
-                  <span className="text-[#18201B]">
-                    {order.status === 'pending_payment'
-                      ? 'Pending'
-                      : order.status === 'canceled'
-                        ? 'Canceled'
-                        : order.paymentClassification === 'simulated_sandbox' ||
-                            order.latestPayment?.provider === 'stripe'
-                          ? 'Stripe Sandbox · Test Only'
-                          : order.verificationStatus === 'staff_verified'
-                            ? `${order.latestPayment?.provider === 'cash' ? 'Cash' : 'KHQR'} · Staff Verified`
-                            : order.verificationStatus === 'rejected'
-                              ? 'Verification Rejected'
-                              : order.verificationStatus === 'reversed'
-                                ? 'Reversed / Refunded'
-                                : 'CutLuy KHQR · Evidence Received'}
-                  </span>
+                  <span className="text-[#18201B]">{summary.receiptPaymentLabel}</span>
                 </div>
               </div>
 
@@ -255,6 +246,30 @@ export function ReceiptPrinter({
                     <span>+{formatUsdCents(order.tipCents ?? 0)}</span>
                   </div>
                 ) : null}
+                {summary.passCoveredCents > 0 ? (
+                  <div className="flex items-center justify-between text-[#007A3D]">
+                    <span>
+                      PASS COVERAGE
+                      {summary.passDrinksCovered ? ` (${summary.passDrinksCovered} DRINK)` : ''}
+                    </span>
+                    <span>-{formatUsdCents(summary.passCoveredCents)}</span>
+                  </div>
+                ) : null}
+                {summary.loyaltyDiscountCents > 0 ? (
+                  <div className="flex items-center justify-between text-[#007A3D]">
+                    <span>
+                      LOYALTY DISCOUNT
+                      {summary.redeemedPoints ? ` (${summary.redeemedPoints} PTS)` : ''}
+                    </span>
+                    <span>-{formatUsdCents(summary.loyaltyDiscountCents)}</span>
+                  </div>
+                ) : null}
+                {summary.unattributedLegacyBenefitCents > 0 ? (
+                  <div className="flex items-center justify-between text-[#007A3D]">
+                    <span>PASS / REWARD CREDIT</span>
+                    <span>-{formatUsdCents(summary.unattributedLegacyBenefitCents)}</span>
+                  </div>
+                ) : null}
                 <div className="flex items-center justify-between text-[#626E66]">
                   <span>PICKUP FEE</span>
                   <span>$0.00</span>
@@ -262,12 +277,23 @@ export function ReceiptPrinter({
                 <div className="flex items-center justify-between border-t border-dashed border-[#D1D7D3] pt-2 text-[1rem] font-bold text-[#18201B]">
                   <span>TOTAL</span>
                   <span style={{ color: '#D96B1B' }}>
-                    {formatUsdCents(order.totalCents)}
-                    {order.checkoutCurrency === 'KHR' && order.checkoutTotalMinor
-                      ? ` (${order.checkoutTotalMinor.toLocaleString('en-US')} ៛)`
+                    {formatUsdCents(summary.netTotalCents)}
+                    {summary.checkoutCurrency === 'KHR' && summary.khrTotalRiel !== null
+                      ? ` (${summary.khrTotalRiel.toLocaleString('en-US')} ៛)`
                       : ''}
                   </span>
                 </div>
+                {(order.status === 'pending_payment' || summary.isZeroBalanceRedemption) ? (
+                  <div className="flex items-center justify-between text-[0.75rem] text-[#626E66]">
+                    <span>AMOUNT DUE</span>
+                    <span className="font-semibold text-[#18201B]">
+                      {formatUsdCents(summary.amountDueCents)}
+                      {summary.checkoutCurrency === 'KHR'
+                        ? ` (${(order.status === 'pending_payment' ? (summary.khrTotalRiel ?? 0) : 0).toLocaleString('en-US')} ៛)`
+                        : ''}
+                    </span>
+                  </div>
+                ) : null}
               </div>
 
               {/* Decorative Pickup Barcode (vector SVG so it prints cleanly in PDF/print mode) */}

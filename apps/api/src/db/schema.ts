@@ -613,6 +613,8 @@ export const orders = pgTable(
     exclusiveTaxCents: integer('exclusive_tax_cents').notNull().default(0),
     inclusiveTaxCents: integer('inclusive_tax_cents').notNull().default(0),
     tipCents: integer('tip_cents').notNull().default(0),
+    passCoveredCents: integer('pass_covered_cents').notNull().default(0),
+    loyaltyDiscountCents: integer('loyalty_discount_cents').notNull().default(0),
     pricingBreakdownJson: jsonb('pricing_breakdown_json').$type<CheckoutPricingBreakdownDto | null>(),
     isGuestOrder: boolean('is_guest_order').notNull().default(false),
     acceptanceStatus: text('acceptance_status').notNull().default('accepted'),
@@ -627,6 +629,7 @@ export const orders = pgTable(
     handoffVerifiedByUserId: text('handoff_verified_by_user_id'),
     pickupDeadlineAt: timestamp('pickup_deadline_at', { withTimezone: true }),
     noShowAt: timestamp('no_show_at', { withTimezone: true }),
+    unpaidExpiresAt: timestamp('unpaid_expires_at', { withTimezone: true }),
     posRegisterSessionId: uuid('pos_register_session_id'),
     packagingCompletedAt: timestamp('packaging_completed_at', { withTimezone: true }),
     version: integer('version').notNull().default(1),
@@ -686,6 +689,10 @@ export const orderItemOptions = pgTable(
     orderItemId: uuid('order_item_id')
       .notNull()
       .references(() => orderItems.id, { onDelete: 'cascade' }),
+    optionValueId: uuid('option_value_id').references(() => optionValues.id, {
+      onDelete: 'set null'
+    }),
+    optionCodeSnapshot: text('option_code_snapshot'),
     groupNameSnapshot: text('group_name_snapshot').notNull(),
     optionLabelSnapshot: text('option_label_snapshot').notNull(),
     priceDeltaCentsSnapshot: integer('price_delta_cents_snapshot').notNull(),

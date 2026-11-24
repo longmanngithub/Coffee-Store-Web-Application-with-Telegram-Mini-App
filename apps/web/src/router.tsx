@@ -90,6 +90,11 @@ function withLazy(node: ReactNode, fallback: ReactNode) {
   return <Suspense fallback={fallback}>{node}</Suspense>;
 }
 
+const LazyLoyaltyPage = lazy(async () => {
+  const mod = await import('./features/loyalty/LoyaltyPage.js');
+  return { default: mod.LoyaltyPage };
+});
+
 function renderCustomerOutletRoutes() {
   return (
     <>
@@ -101,6 +106,7 @@ function renderCustomerOutletRoutes() {
       <Route path="orders" element={withLazy(<LazyOrdersPage />, <OrdersPageSkeleton />)} />
       <Route path="orders/:orderId" element={withLazy(<LazyOrderDetailPage />, <OrderDetailSkeleton />)} />
       <Route path="favorites" element={<Navigate to="../auth?tab=favorites" replace />} />
+      <Route path="rewards" element={withLazy(<LazyLoyaltyPage />, <OrderDetailSkeleton />)} />
       <Route path="map" element={withLazy(<LazyStoreMapPage />, <StoreMapSkeleton />)} />
       <Route path="auth" element={withLazy(<LazyAuthPage />, <AuthPageSkeleton />)} />
       <Route path="auth/forgot-password" element={withLazy(<LazyForgotPasswordPage />, <AuthPageSkeleton />)} />

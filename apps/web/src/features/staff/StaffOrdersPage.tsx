@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import {
+  computeOrderReceiptSummary,
   evaluateOrderCancellationPolicy,
   formatMoney,
   formatUsdCents,
@@ -27,10 +28,15 @@ import { CupTicket } from '../../design-system/CupTicket.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { StaffOrdersSkeleton } from '../../design-system/PageSkeletons.js';
+import { ReceiptPrinter } from '../../design-system/ReceiptPrinter.js';
 import { OrderStatusBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import {
+  broadcastInventoryAndAvailabilityChange,
+  invalidateInventoryAndAvailabilityQueries
+} from '../../lib/inventorySync.js';
 
 function formatElapsed(iso: string): string {
   const diffMin = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60_000));
@@ -134,6 +140,7 @@ function CustomerContactChips({ order }: { order: OrderDto }) {
 }
 
 function PaymentClassificationBadge({ order }: { order: OrderDto }) {
+  const receiptSummary = computeOrderReceiptSummary(order);
   const isSandbox =
     order.paymentClassification === 'simulated_sandbox' ||
     order.latestPayment?.provider === 'stripe';
@@ -145,6 +152,17 @@ function PaymentClassificationBadge({ order }: { order: OrderDto }) {
         style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
       >
         Sandbox Test (Excluded)
+      </span>
+    );
+  }
+  if (receiptSummary.staffBadgeLabel) {
+    return (
+      <span
+        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+        style={{ backgroundColor: 'var(--accent-tint)', color: 'var(--accent-primary)' }}
+      >
+        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+        <span>{receiptSummary.staffBadgeLabel}</span>
       </span>
     );
   }
@@ -209,6 +227,7 @@ export function StaffOrdersPage() {
   const [refundMethod, setRefundMethod] = useState<'cash' | 'external_khqr' | 'cutluy_khqr'>('cash');
   const [refundReason, setRefundReason] = useState('');
   const [refundRef, setRefundRef] = useState('');
+  const [receiptTarget, setReceiptTarget] = useState<OrderDto | null>(null);
 
   const statusFilter =
     viewMode === 'active'
@@ -279,6 +298,8 @@ export function StaffOrdersPage() {
       setCancelTarget(null);
       setCancelReason('');
       void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+      invalidateInventoryAndAvailabilityQueries(qc);
+      broadcastInventoryAndAvailabilityChange('staff_order_transition');
     },
     onError: (err) => {
       showToast(
@@ -657,12 +678,53 @@ export function StaffOrdersPage() {
                                 </span>
                               ) : null}
                             </div>
-                            {order.checkoutCurrency === 'KHR' && order.checkoutTotalMinor ? (
-                              <span className="tabular-nums text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                                {formatMoney(order.checkoutTotalMinor, 'KHR')}
-                              </span>
-                            ) : null}
+                            {(() => {
+                              const s = computeOrderReceiptSummary(order);
+                              return s.checkoutCurrency === 'KHR' && s.khrTotalRiel !== null ? (
+                                <span className="tabular-nums text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                                  {formatMoney(s.khrTotalRiel, 'KHR')}
+                                </span>
+                              ) : null;
+                            })()}
                           </div>
+
+                          {(() => {
+                            const s = computeOrderReceiptSummary(order);
+                            if (
+                              s.passCoveredCents <= 0 &&
+                              s.loyaltyDiscountCents <= 0 &&
+                              s.unattributedLegacyBenefitCents <= 0
+                            ) {
+                              return null;
+                            }
+                            return (
+                              <div
+                                className="rounded-xl px-2.5 py-1.5 text-[0.75rem] space-y-0.5"
+                                style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--accent-primary)' }}
+                              >
+                                {s.passCoveredCents > 0 ? (
+                                  <div className="flex justify-between font-medium">
+                                    <span>Pass coverage</span>
+                                    <span className="tabular-nums">-{formatUsdCents(s.passCoveredCents)}</span>
+                                  </div>
+                                ) : null}
+                                {s.loyaltyDiscountCents > 0 ? (
+                                  <div className="flex justify-between font-medium">
+                                    <span>Loyalty discount</span>
+                                    <span className="tabular-nums">-{formatUsdCents(s.loyaltyDiscountCents)}</span>
+                                  </div>
+                                ) : null}
+                                {s.unattributedLegacyBenefitCents > 0 ? (
+                                  <div className="flex justify-between font-medium">
+                                    <span>Pass / reward credit</span>
+                                    <span className="tabular-nums">
+                                      -{formatUsdCents(s.unattributedLegacyBenefitCents)}
+                                    </span>
+                                  </div>
+                                ) : null}
+                              </div>
+                            );
+                          })()}
 
                           <CupTicket
                             orderNumber={order.orderNumber}
@@ -681,6 +743,15 @@ export function StaffOrdersPage() {
                           />
 
                           <div className="flex flex-col gap-2">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="w-full"
+                              onClick={() => setReceiptTarget(order)}
+                            >
+                              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>View Receipt</span>
+                            </Button>
                             {order.acceptanceStatus === 'pending_acceptance' ? (
                               <Button
                                 size="sm"
@@ -896,11 +967,14 @@ export function StaffOrdersPage() {
                     <div className="tabular-nums font-bold" style={{ color: 'var(--price-accent)' }}>
                       {formatUsdCents(order.totalCents)}
                     </div>
-                    {order.checkoutCurrency === 'KHR' && order.checkoutTotalMinor ? (
-                      <div className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                        {formatMoney(order.checkoutTotalMinor, 'KHR')}
-                      </div>
-                    ) : null}
+                    {(() => {
+                      const s = computeOrderReceiptSummary(order);
+                      return s.checkoutCurrency === 'KHR' && s.khrTotalRiel !== null ? (
+                        <div className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                          {formatMoney(s.khrTotalRiel, 'KHR')}
+                        </div>
+                      ) : null;
+                    })()}
                   </div>
                 </div>
                 <PaymentClassificationBadge order={order} />
@@ -1086,6 +1160,48 @@ export function StaffOrdersPage() {
                         Canceled reason: {order.cancelReason}
                       </p>
                     ) : null}
+                    {(() => {
+                      const summary = computeOrderReceiptSummary(order);
+                      return (
+                        <div
+                          className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        >
+                          <div className="flex flex-wrap items-center gap-2 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                            {summary.passCoveredCents > 0 ? (
+                              <span
+                                className="rounded-full px-2 py-0.5 font-medium"
+                                style={{ backgroundColor: 'var(--accent-tint)', color: 'var(--accent-primary)' }}
+                              >
+                                Pass −{formatUsdCents(summary.passCoveredCents)}
+                              </span>
+                            ) : null}
+                            {summary.loyaltyDiscountCents > 0 ? (
+                              <span
+                                className="rounded-full px-2 py-0.5 font-medium"
+                                style={{ backgroundColor: 'var(--accent-tint)', color: 'var(--accent-primary)' }}
+                              >
+                                Points −{formatUsdCents(summary.loyaltyDiscountCents)}
+                              </span>
+                            ) : null}
+                            <span>
+                              Due: {formatUsdCents(summary.netTotalCents)}
+                              {summary.checkoutCurrency === 'KHR' && summary.khrTotalRiel !== null
+                                ? ` (${formatMoney(summary.khrTotalRiel, 'KHR')})`
+                                : ''}
+                            </span>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setReceiptTarget(order)}
+                          >
+                            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Receipt</span>
+                          </Button>
+                        </div>
+                      );
+                    })()}
                   </div>
                 ) : null}
               </div>
@@ -1229,13 +1345,31 @@ export function StaffOrdersPage() {
                         Reverse
                       </Button>
                     ) : null}
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setReceiptTarget(order)}
+                    >
+                      <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Receipt</span>
+                    </Button>
                   </div>
-                  <span
-                    className="tabular-nums text-[1.0625rem] font-extrabold"
-                    style={{ color: 'var(--price-accent)' }}
-                  >
-                    {formatUsdCents(order.totalCents)}
-                  </span>
+                  <div className="text-right">
+                    <span
+                      className="tabular-nums text-[1.0625rem] font-extrabold"
+                      style={{ color: 'var(--price-accent)' }}
+                    >
+                      {formatUsdCents(order.totalCents)}
+                    </span>
+                    {(() => {
+                      const s = computeOrderReceiptSummary(order);
+                      return s.checkoutCurrency === 'KHR' && s.khrTotalRiel !== null ? (
+                        <div className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                          {formatMoney(s.khrTotalRiel, 'KHR')}
+                        </div>
+                      ) : null;
+                    })()}
+                  </div>
                 </div>
               </article>
             );
@@ -1625,6 +1759,16 @@ export function StaffOrdersPage() {
             </div>
           </form>
         ) : null}
+      </ModalDialog>
+      {/* Staff Receipt Preview Modal */}
+      <ModalDialog
+        open={Boolean(receiptTarget)}
+        onOpenChange={(open) => {
+          if (!open) setReceiptTarget(null);
+        }}
+        title={receiptTarget ? `Order Receipt · #${receiptTarget.orderNumber}` : 'Order Receipt'}
+      >
+        {receiptTarget ? <ReceiptPrinter order={receiptTarget} /> : null}
       </ModalDialog>
     </div>
   );

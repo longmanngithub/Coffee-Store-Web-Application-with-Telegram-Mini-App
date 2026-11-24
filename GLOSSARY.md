@@ -149,3 +149,79 @@ _Avoid_: Recomputing Past Receipts From Live Menu
 **Order Exception & Verified Refund (`order_exceptions`, `order_refunds`)**:
 Auditable operational recovery trail for stage-gated modifications/cancellations, branch disruptions, pickup extensions, no-show outcomes, and staff-verified real payment refunds/reversals.
 _Avoid_: Silent Order Mutation Or Unverified Refund
+
+---
+
+## Inventory, Procurement & Equipment (Domain 4)
+
+**Inventory Item (`inventory_items`)**:
+Canonical merchant-scoped stockable entity (`ingredient`, `packaging`, or `prepared_item`) identified by stable `item_code`, base `RecipeUnit`, reorder point, par level, and weighted-average unit cost (`micro_cents`).
+_Avoid_: Matching Stock By Product Name Or Display Label
+
+**Storage Location (`inventory_locations`)**:
+Named physical stockroom boundary scoped cleanly to either `central_warehouse` (`KAMPOT-CENTRAL-WH`) or a single `branch_stockroom` so branch balances remain independent.
+_Avoid_: Shared Cross-Branch Stock Pool
+
+**Stock Lot (`inventory_lots`)**:
+Traceable batch of an `Inventory Item` at a `Storage Location` holding lot number, receipt timestamp, optional expiry (`expires_at`), status (`available`, `quarantined`, `expired`, `depleted`), `quantity_on_hand`, `quantity_reserved`, and `unit_cost_micro_cents`.
+_Avoid_: Negative Or Unlotted On-Hand Adjustments
+
+**FEFO Lot Selection (`sortLotsFefo`)**:
+Deterministic physical picking rule that always allocates earliest eligible expiring lots first, followed deterministically by non-expiring lots ordered by receipt and creation time, while excluding `expired` and `quarantined` lots.
+_Avoid_: Mixing Accounting Costing With Physical Expiry Order
+
+**Order Inventory Requirement Snapshot (`order_inventory_requirements`)**:
+Frozen per-order ingredient and packaging demand captured at order creation using stable `product_id`, `option_value_id`, `option_code_snapshot`, and `item_code` so later recipe or packaging edits never mutate open orders.
+_Avoid_: Reading Live Recipes During Preparation Or Handoff
+
+**Order Inventory Allocation (`order_inventory_allocations`)**:
+Lot-level reservation, consumption, and waste ledger tracking how much of each order's frozen requirement is reserved, physically deducted, or marked as prep waste idempotently.
+_Avoid_: Double-Deducting Stock On Pack Or Handoff Retries
+
+**Inventory Movement Ledger (`inventory_movements`)**:
+Append-only double-entry quantity & cost ledger keyed by unique `idempotency_key` reconciling every `inventory_lots` balance without mutating historical entries.
+_Avoid_: Replaying Prototype Audit Logs Into Stock Balances
+
+**Purchase Order & Partial Receipt (`inventory_purchase_orders`, `inventory_purchase_receipts`)**:
+Manually reviewed and approved supplier procurement workflow supporting multi-part receiving, rejected/quarantined quality discrepancies, duplicate receipt idempotency, and over-receive guards (`409 OVER_RECEIVE_NOT_ALLOWED`).
+_Avoid_: Automatic Supplier Ordering Or Unapproved Receiving
+
+**Stock Transfer & In-Transit Stock (`inventory_transfers`, `inventory_transfer_lines`)**:
+Four-stage inter-location movement (`requested` → `approved` → `in_transit` → `received`) that deducts source stock on dispatch and creates the destination lot only upon receipt, preserving lot number, expiry, and unit cost.
+_Avoid_: Making In-Transit Stock Available At Both Locations Simultaneously
+
+**Prepared Batch & Yield (`inventory_batches`, `inventory_batch_inputs`)**:
+In-house preparation record (e.g., cold brew concentrate or house syrup) deducting FEFO input lots, rolling up input costs, recording expected vs actual `yield_pct`, and creating a dated output lot.
+_Avoid_: Uncosted Or Untracked Batch Prep
+
+**Accounting Valuation Policy (`merchant_inventory_policies.valuation_method`)**:
+Merchant-configured financial costing method (`fifo` or `weighted_average`) used independently of physical FEFO picking to compute direct product costs (base recipe + modifiers + packaging + batch cost), with additive `inventory_cost_adjustments`.
+_Avoid_: Overwriting Historical Lot Costs In Place
+
+**Equipment Telemetry & Manual Override Precedence (`branch_equipment_status`, `equipment_telemetry_events`)**:
+Authenticated, sequence-guarded device health pipeline with deduplication, out-of-order rejection, stale fail-closed gating, and authorized manual overrides that take precedence over telemetry while continuing to log incoming sensor state.
+_Avoid_: Claiming Live Hardware Verification From Simulator Fixtures
+
+---
+
+## Loyalty, Drink Passes & Memberships (Domain 5)
+
+**Loyalty Program Config (`loyalty_program_configs`)**:
+Merchant-level loyalty rules (`pointsPerDollar`, `stampsPerEligibleDrink`, `stampsPerReward`, `earnMilestone`, `passFinalizeMilestone`, `noShowPolicy`, `approvalStatus`), initialized in staging (`configured_staging_pending_approval`) and gated behind `ALLOW_STAGING_LOYALTY_RULES` until formal approval.
+_Avoid_: Hardcoded Live Reward Multipliers Or Unapproved Auto-Activation
+
+**Drink Pass Plan & Purchase Terms Snapshot (`drink_pass_plans`, `customer_pass_purchases.terms_snapshot`)**:
+Prepaid pass catalog template (`includedDrinks`, `unitValueCapCents`, `validityDays`, branch eligibility) whose commercial terms are frozen onto each `customer_pass_purchases` row at request time so later plan edits never silently alter an already-requested or granted pass.
+_Avoid_: Mutating Active Passes When Admin Edits Plan Templates
+
+**Canonical Payment Settlement (`payment_settlements`)**:
+PostgreSQL-enforced unique settlement identity (`merchant_id`, normalized `canonical_provider`, normalized `normalized_reference`) spanning regular orders (`orders`) and prepaid pass purchases (`customer_pass_purchases`) so one receipt or external QR/CutLuy transaction can never grant more than one order verification or drink pass.
+_Avoid_: Synthesizing Fallback Settlement Keys From Purchase Request IDs
+
+**Pass Refund Claim (`pass_refund_claims`)**:
+Separate PostgreSQL-enforced uniqueness identity (`merchant_id`, `canonical_provider`, `normalized_reference`, plus unique `pass_purchase_id`) atomically claiming confirmed external refund references (`409` on cross-purchase conflicts while permitting identical `idempotencyKey` retries) independently of incoming payment identities.
+_Avoid_: Reusing Incoming Settlement Keys Or Application-Only Duplicate Checks
+
+**Allowance Reservation & Pass Coverage (`loyalty_reservations`, `order_pass_redemptions`)**:
+Order-scoped holds on customer points and pass drink allowances created at checkout, finalized at the configured milestone (`verified_pickup` or `preparing`), and released across all order terminations (including post-prep staff cancellations, no-shows, and unpaid expiry) independently of prep ingredient waste.
+_Avoid_: Stranded Pass Allowances On Staff Cancel Or Non-`$0.00` Pass Totals

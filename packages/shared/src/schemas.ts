@@ -2,12 +2,20 @@ import { z } from 'zod';
 import {
   ADMIN_CUSTOMER_PLATFORM_FILTERS,
   ALLERGEN_TAGS,
+  ALREADY_REDEEMED_PASS_REFUND_POLICIES,
   BRANCH_DISRUPTION_MODES,
   BRANCH_SCOPE_MODES,
   DIETARY_TAGS,
   DOMAIN1_PERMISSIONS,
+  EQUIPMENT_OPERATIONAL_STATUSES,
+  EQUIPMENT_SIMULATION_SCENARIOS,
+  INVENTORY_ITEM_TYPES,
+  INVENTORY_LOT_STATUSES,
+  INVENTORY_VALUATION_METHODS,
+  INVENTORY_WASTE_REASONS,
   KDS_STATION_CODES,
   KDS_TICKET_STATUSES,
+  LOYALTY_EARN_MILESTONES,
   MANUAL_PAYMENT_METHODS,
   MARKETING_CONSENT_STATUSES,
   MERCHANT_STATUSES,
@@ -16,7 +24,12 @@ import {
   ORDER_REFUND_METHODS,
   ORDER_STATUSES,
   PACKAGING_ITEM_STATUSES,
+  PASS_FINALIZE_MILESTONES,
+  PASS_NOSHOW_POLICIES,
+  PASS_PLAN_TYPES,
+  PURCHASE_RECEIPT_QUALITY_STATUSES,
   RECIPE_UNITS,
+  STAMP_REWARD_TYPES,
   SAAS_SUBSCRIPTION_STATUSES,
   STAFF_ROLES,
   SUPPORTED_CURRENCIES,
@@ -108,7 +121,10 @@ export const createOrderSchema = z.object({
   checkoutCurrency: z.enum(SUPPORTED_CURRENCIES).optional(),
   tipCents: z.number().int().min(0).max(50000).optional(),
   adjustmentCode: z.string().trim().min(1).max(40).optional(),
-  expectedTotalCents: z.number().int().min(0).max(100_000_000).optional()
+  expectedTotalCents: z.number().int().min(0).max(100_000_000).optional(),
+  passId: z.string().uuid().optional(),
+  passDrinksToRedeem: z.number().int().min(1).max(20).optional(),
+  redeemPoints: z.number().int().min(0).max(1_000_000).optional()
 });
 
 export const updateCustomerProfileSchema = z
@@ -1066,7 +1082,8 @@ export const modifyOrderExceptionSchema = z.object({
 
 export const stageCancelOrderSchema = z.object({
   reason: z.string().trim().min(3).max(300),
-  requestApprovalOnly: z.boolean().optional().default(false)
+  requestApprovalOnly: z.boolean().optional().default(false),
+  expectedVersion: z.number().int().nonnegative().optional()
 });
 
 export const createOrderRefundSchema = z.object({
@@ -1098,4 +1115,354 @@ export const kdsQuerySchema = z.object({
   branchId: z.string().uuid().optional(),
   station: z.enum(KDS_STATION_CODES).optional(),
   includeCompleted: z.coerce.boolean().optional().default(false)
+});
+
+
+// ---------------------------------------------------------------------------
+// Domain 4 — Inventory, Procurement & Equipment Schemas
+// ---------------------------------------------------------------------------
+
+export const updateInventoryPolicySchema = z.object({
+  valuationMethod: z.enum(INVENTORY_VALUATION_METHODS).optional(),
+  valuationPolicyStatus: z.string().trim().min(3).max(80).optional(),
+  unpaidOrderExpiryMinutes: z.number().int().min(1).max(1440).nullable().optional(),
+  defaultTelemetryStaleSeconds: z.number().int().min(10).max(86400).optional(),
+  failClosedOnStaleTelemetry: z.boolean().optional()
+});
+
+export const upsertInventoryItemSchema = z.object({
+  itemCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  name: z.string().trim().min(1).max(120),
+  nameKm: z.string().trim().max(120).nullable().optional(),
+  itemType: z.enum(INVENTORY_ITEM_TYPES).default('ingredient'),
+  baseUnit: z.enum(RECIPE_UNITS).default('g'),
+  reorderPoint: z.number().min(0).max(1_000_000).default(0),
+  parLevel: z.number().min(0).max(1_000_000).default(0),
+  defaultUnitCostMicroCents: z.number().int().min(0).max(1_000_000_000).optional(),
+  isLotTracked: z.boolean().optional().default(true),
+  isActive: z.boolean().optional().default(true)
+});
+
+export const receiveManualInventoryLotSchema = z.object({
+  branchId: z.string().uuid().optional(),
+  locationId: z.string().uuid().optional(),
+  itemCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  itemName: z.string().trim().min(1).max(120).optional(),
+  itemType: z.enum(INVENTORY_ITEM_TYPES).optional().default('ingredient'),
+  unit: z.enum(RECIPE_UNITS).optional().default('g'),
+  lotNumber: z.string().trim().min(1).max(80),
+  quantity: z.number().positive().max(1_000_000),
+  unitCostMicroCents: z.number().int().min(0).max(1_000_000_000).optional(),
+  expiresAt: z.string().datetime().nullable().optional(),
+  manufacturedAt: z.string().datetime().nullable().optional(),
+  status: z.enum(['available', 'quarantined']).optional().default('available'),
+  notes: z.string().trim().max(300).nullable().optional(),
+  idempotencyKey: z.string().trim().min(1).max(120).optional()
+});
+
+export const updateInventoryLotStatusSchema = z.object({
+  status: z.enum(INVENTORY_LOT_STATUSES),
+  reason: z.string().trim().min(2).max(240),
+  quantityAdjustment: z.number().min(-1_000_000).max(1_000_000).optional()
+});
+
+export const upsertSupplierSchema = z.object({
+  code: z.string().trim().min(2).max(60).regex(/^[a-z0-9_-]+$/i),
+  name: z.string().trim().min(1).max(140),
+  contactName: z.string().trim().max(120).nullable().optional(),
+  email: z.string().trim().email().max(255).nullable().optional(),
+  phone: z.string().trim().max(40).nullable().optional(),
+  address: z.string().trim().max(240).nullable().optional(),
+  leadTimeDays: z.number().int().min(0).max(180).optional().default(2),
+  isActive: z.boolean().optional().default(true)
+});
+
+export const recordSupplierPriceSchema = z.object({
+  itemCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  unit: z.enum(RECIPE_UNITS).optional().default('g'),
+  unitCostMicroCents: z.number().int().min(0).max(1_000_000_000),
+  currency: z.enum(SUPPORTED_CURRENCIES).optional().default('USD'),
+  minOrderQty: z.number().positive().max(1_000_000).optional().default(1)
+});
+
+export const createPurchaseOrderSchema = z.object({
+  supplierId: z.string().uuid(),
+  destinationLocationId: z.string().uuid().optional(),
+  branchId: z.string().uuid().optional(),
+  currency: z.enum(SUPPORTED_CURRENCIES).optional().default('USD'),
+  notes: z.string().trim().max(400).nullable().optional(),
+  lines: z
+    .array(
+      z.object({
+        itemCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+        itemName: z.string().trim().min(1).max(120).optional(),
+        itemType: z.enum(INVENTORY_ITEM_TYPES).optional(),
+        unit: z.enum(RECIPE_UNITS).optional(),
+        orderedQuantity: z.number().positive().max(1_000_000),
+        unitCostMicroCents: z.number().int().min(0).max(1_000_000_000)
+      })
+    )
+    .min(1)
+    .max(50)
+});
+
+export const receivePurchaseOrderSchema = z.object({
+  idempotencyKey: z.string().trim().min(3).max(120),
+  supplierInvoiceRef: z.string().trim().max(120).nullable().optional(),
+  notes: z.string().trim().max(400).nullable().optional(),
+  lines: z
+    .array(
+      z.object({
+        poLineId: z.string().uuid(),
+        receivedQuantity: z.number().min(0).max(1_000_000),
+        rejectedQuantity: z.number().min(0).max(1_000_000).optional().default(0),
+        qualityStatus: z.enum(PURCHASE_RECEIPT_QUALITY_STATUSES).optional().default('accepted'),
+        discrepancyReason: z.string().trim().max(240).nullable().optional(),
+        lotNumber: z.string().trim().min(1).max(80),
+        expiresAt: z.string().datetime().nullable().optional(),
+        unitCostMicroCents: z.number().int().min(0).max(1_000_000_000).optional()
+      })
+    )
+    .min(1)
+    .max(50)
+});
+
+export const createStockTransferSchema = z.object({
+  sourceLocationId: z.string().uuid(),
+  destinationLocationId: z.string().uuid(),
+  notes: z.string().trim().max(400).nullable().optional(),
+  lines: z
+    .array(
+      z.object({
+        itemCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+        sourceLotId: z.string().uuid(),
+        requestedQuantity: z.number().positive().max(1_000_000)
+      })
+    )
+    .min(1)
+    .max(50)
+});
+
+export const receiveStockTransferSchema = z.object({
+  idempotencyKey: z.string().trim().min(3).max(120),
+  notes: z.string().trim().max(400).nullable().optional(),
+  lines: z
+    .array(
+      z.object({
+        transferLineId: z.string().uuid(),
+        receivedQuantity: z.number().min(0).max(1_000_000),
+        discrepancyQuantity: z.number().min(0).max(1_000_000).optional().default(0),
+        discrepancyReason: z.string().trim().max(240).nullable().optional()
+      })
+    )
+    .min(1)
+    .max(50)
+});
+
+export const createPreparedBatchSchema = z.object({
+  branchId: z.string().uuid().optional(),
+  locationId: z.string().uuid().optional(),
+  outputItemCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  outputItemName: z.string().trim().min(1).max(120),
+  outputUnit: z.enum(RECIPE_UNITS).default('ml'),
+  outputLotNumber: z.string().trim().min(1).max(80),
+  expectedOutputQuantity: z.number().positive().max(1_000_000),
+  actualOutputQuantity: z.number().positive().max(1_000_000),
+  expiresAt: z.string().datetime().nullable().optional(),
+  notes: z.string().trim().max(400).nullable().optional(),
+  inputs: z
+    .array(
+      z.object({
+        itemCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+        lotId: z.string().uuid().optional(),
+        quantityUsed: z.number().positive().max(1_000_000)
+      })
+    )
+    .min(1)
+    .max(30)
+});
+
+export const recordInventoryWasteSchema = z.object({
+  branchId: z.string().uuid().optional(),
+  locationId: z.string().uuid().optional(),
+  itemCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  lotId: z.string().uuid().optional(),
+  orderId: z.string().uuid().optional(),
+  batchId: z.string().uuid().optional(),
+  reason: z.enum(INVENTORY_WASTE_REASONS),
+  quantity: z.number().positive().max(1_000_000),
+  alreadyDeductedFromStock: z.boolean().optional().default(false),
+  notes: z.string().trim().max(300).nullable().optional()
+});
+
+export const createInventoryCountSchema = z.object({
+  branchId: z.string().uuid().optional(),
+  locationId: z.string().uuid().optional(),
+  notes: z.string().trim().max(400).nullable().optional(),
+  lines: z
+    .array(
+      z.object({
+        itemCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+        lotId: z.string().uuid().optional(),
+        countedQuantity: z.number().min(0).max(1_000_000),
+        note: z.string().trim().max(240).nullable().optional()
+      })
+    )
+    .min(1)
+    .max(100)
+});
+
+export const approveInventoryCountSchema = z.object({
+  decision: z.enum(['approve', 'reject']).default('approve'),
+  note: z.string().trim().max(300).optional()
+});
+
+export const createCostAdjustmentSchema = z.object({
+  itemCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  locationId: z.string().uuid().optional(),
+  lotId: z.string().uuid().optional(),
+  newUnitCostMicroCents: z.number().int().min(0).max(1_000_000_000),
+  reason: z.string().trim().min(3).max(300)
+});
+
+export const ingestEquipmentTelemetrySchema = z.object({
+  branchId: z.string().uuid(),
+  equipmentCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  equipmentName: z.string().trim().min(1).max(100).optional(),
+  eventId: z.string().trim().min(3).max(120),
+  operationalStatus: z.enum(['operational', 'degraded', 'offline']),
+  sequenceNum: z.number().int().min(0).max(1_000_000_000).default(1),
+  observedAt: z.string().datetime().optional(),
+  staleAfterSeconds: z.number().int().min(10).max(86400).optional(),
+  note: z.string().trim().max(240).nullable().optional(),
+  metrics: z.record(z.unknown()).optional().default({})
+});
+
+export const simulateEquipmentTelemetrySchema = z.object({
+  branchId: z.string().uuid(),
+  equipmentCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  equipmentName: z.string().trim().min(1).max(100).optional(),
+  scenario: z.enum(EQUIPMENT_SIMULATION_SCENARIOS),
+  note: z.string().trim().max(240).nullable().optional()
+});
+
+export const setEquipmentManualOverrideSchema = z.object({
+  branchId: z.string().uuid(),
+  equipmentCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
+  equipmentName: z.string().trim().min(1).max(100).optional(),
+  manualOverrideActive: z.boolean(),
+  isOperational: z.boolean().optional(),
+  reason: z.string().trim().max(240).nullable().optional()
+});
+
+export const expireAbandonedUnpaidOrdersSchema = z.object({
+  branchId: z.string().uuid().optional(),
+  limit: z.number().int().min(1).max(100).optional()
+});
+
+export const updateLoyaltyConfigSchema = z.object({
+  isEnabled: z.boolean().optional(),
+  policyApprovalStatus: z.enum(['configured_staging_pending_approval', 'approved_live']).optional(),
+  pointsPerDollar: z.number().int().min(0).max(1000).optional(),
+  stampsPerEligibleDrink: z.number().int().min(0).max(10).optional(),
+  stampsForReward: z.number().int().min(1).max(100).optional(),
+  pointValueCents: z.number().int().min(1).max(500).optional(),
+  minRedeemPoints: z.number().int().min(0).max(100_000).optional(),
+  maxRedeemPctBps: z.number().int().min(100).max(10000).optional(),
+  pointsExpiryDays: z.number().int().min(1).max(3650).nullable().optional(),
+  earnMilestone: z.enum(LOYALTY_EARN_MILESTONES).optional(),
+  passFinalizeMilestone: z.enum(PASS_FINALIZE_MILESTONES).optional(),
+  noShowPolicy: z.enum(PASS_NOSHOW_POLICIES).optional(),
+  allowPassCarryover: z.boolean().optional(),
+  maxCarryoverDrinks: z.number().int().min(0).max(50).optional(),
+  alreadyRedeemedPassRefundPolicy: z.enum(ALREADY_REDEEMED_PASS_REFUND_POLICIES).optional(),
+  eligibleCategorySlugs: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+  eligibleBranchIds: z.array(z.string().uuid()).max(100).optional(),
+  stampRewardType: z.enum(STAMP_REWARD_TYPES).optional(),
+  stampRewardLabel: z.string().trim().min(1).max(120).optional(),
+  stampRewardLabelKm: z.string().trim().max(160).nullable().optional(),
+  stampRewardCapCents: z.number().int().min(50).max(50_000).optional(),
+  stampRewardValidityDays: z.number().int().min(1).max(365).optional(),
+  stampRewardBonusPoints: z.number().int().min(1).max(100_000).optional()
+});
+
+export const upsertLoyaltyTierSchema = z.object({
+  code: z.string().trim().min(1).max(40).regex(/^[a-z0-9_]+$/),
+  name: z.string().trim().min(1).max(80),
+  nameKm: z.string().trim().max(120).nullable().optional(),
+  minLifetimePoints: z.number().int().min(0).max(10_000_000),
+  earnMultiplierBps: z.number().int().min(10000).max(50000).default(10000),
+  perksSummary: z.string().trim().max(300).nullable().optional(),
+  perksSummaryKm: z.string().trim().max(300).nullable().optional(),
+  sortOrder: z.number().int().min(0).max(100).default(0),
+  isActive: z.boolean().optional().default(true)
+});
+
+export const upsertPassPlanSchema = z.object({
+  code: z.string().trim().min(1).max(50).regex(/^[a-z0-9_-]+$/),
+  name: z.string().trim().min(1).max(120),
+  nameKm: z.string().trim().max(160).nullable().optional(),
+  description: z.string().trim().max(400).nullable().optional(),
+  descriptionKm: z.string().trim().max(400).nullable().optional(),
+  planType: z.enum(PASS_PLAN_TYPES).default('drink_pass'),
+  priceCents: z.number().int().min(100).max(10_000_000),
+  totalDrinks: z.number().int().min(1).max(200),
+  maxDrinksPerDay: z.number().int().min(1).max(20).nullable().optional(),
+  maxDrinksPerOrder: z.number().int().min(1).max(20).nullable().optional(),
+  validityDays: z.number().int().min(1).max(3650).default(30),
+  coveredUnitCapCents: z.number().int().min(50).max(50_000).default(500),
+  eligibleCategorySlugs: z.array(z.string().trim().min(1).max(80)).max(50).default([]),
+  eligibleProductIds: z.array(z.string().uuid()).max(200).default([]),
+  eligibleBranchIds: z.array(z.string().uuid()).max(100).default([]),
+  isActive: z.boolean().optional().default(true)
+});
+
+export const createPassPurchaseSchema = z.object({
+  planId: z.string().uuid(),
+  branchId: z.string().uuid().optional(),
+  renewedFromPassId: z.string().uuid().optional(),
+  paymentMethod: z.enum(['cash', 'external_khqr', 'cutluy_khqr']),
+  externalReference: z.string().trim().max(120).optional()
+});
+
+export const verifyPassPurchaseSchema = z.object({
+  externalReference: z.string().trim().max(120).optional(),
+  settlementId: z.string().uuid().optional(),
+  registerSessionId: z.string().uuid().optional(),
+  branchId: z.string().uuid().optional(),
+  note: z.string().trim().max(300).optional(),
+  confirmLegacyPlanTerms: z.boolean().optional().default(false)
+});
+
+export const assignPassPurchaseBranchSchema = z.object({
+  branchId: z.string().uuid(),
+  note: z.string().trim().max(300).optional()
+});
+
+export const claimStampRewardSchema = z.object({
+  idempotencyKey: z.string().trim().min(1).max(120).optional()
+});
+
+export const refundPassPurchaseSchema = z.object({
+  reason: z.string().trim().min(3).max(300),
+  refundMethod: z.enum(['cash', 'external_khqr', 'cutluy_khqr']).optional(),
+  externalReference: z.string().trim().max(120).optional(),
+  confirmExternalRefundCompleted: z.boolean().optional(),
+  registerSessionId: z.string().uuid().optional(),
+  idempotencyKey: z.string().trim().min(1).max(120).optional()
+});
+
+export const loyaltyRedemptionPreviewSchema = z.object({
+  branchId: z.string().uuid().optional(),
+  passId: z.string().uuid().optional(),
+  passDrinksToRedeem: z.number().int().min(1).max(20).optional(),
+  redeemPoints: z.number().int().min(0).max(1_000_000).optional()
+});
+
+export const staffLoyaltyAdjustmentSchema = z.object({
+  customerId: z.string().uuid(),
+  branchId: z.string().uuid().optional(),
+  pointsDelta: z.number().int().min(-100_000).max(100_000).default(0),
+  stampsDelta: z.number().int().min(-100).max(100).default(0),
+  reason: z.string().trim().min(3).max(300)
 });

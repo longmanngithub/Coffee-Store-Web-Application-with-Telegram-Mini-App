@@ -1,12 +1,15 @@
+import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
+import { pickupLocations } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
-import { forbidden } from '../../lib/errors.js';
+import { forbidden, notFound } from '../../lib/errors.js';
+import { parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
 import { requireScopedStaff } from '../access/guard.js';
 import { requireActiveMerchant } from '../tenancy/resolver.js';
-import type { OrderRealtimeEvent, OrderRealtimeHub } from './hub.js';
+import type { OrderRealtimeHub } from './hub.js';
 
 const HEARTBEAT_INTERVAL_MS = 25_000;
 export const MAX_SSE_STREAMS_PER_PRINCIPAL = 5;
@@ -30,11 +33,12 @@ export function registerRealtimeRoutes(
     streamsByPrincipal.clear();
   });
 
-  function openSseStream(
+  function openSseStream<TEvent extends { type: string }>(
     request: FastifyRequest,
     reply: FastifyReply,
     principalKey: string,
-    subscribe: (listener: (event: OrderRealtimeEvent) => void) => () => void
+    subscribe: (listener: (event: TEvent) => void) => () => void,
+    connectedPayload: Record<string, unknown> = { ok: true }
   ): void {
     const origin = request.headers.origin;
     const corsHeaders: Record<string, string> = {};
@@ -75,7 +79,7 @@ export function registerRealtimeRoutes(
       reply.raw.write(chunk);
     };
 
-    writeFrame(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+    writeFrame(`event: connected\ndata: ${JSON.stringify(connectedPayload)}\n\n`);
 
     const unsubscribe = subscribe((event) => {
       writeFrame(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
@@ -148,6 +152,61 @@ export function registerRealtimeRoutes(
             listener
           )
       );
+    }
+  );
+
+  fastify.get<{ Params: { branchId: string } }>(
+    '/api/branches/:branchId/availability-stream',
+    { config: { rateLimit: false } },
+    async (request, reply) => {
+      const branchId = parseUuid(request.params.branchId, 'branchId');
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
+      const [branch] = await db
+        .select({ id: pickupLocations.id })
+        .from(pickupLocations)
+        .where(
+          and(eq(pickupLocations.id, branchId), eq(pickupLocations.merchantId, merchant.merchantId))
+        )
+        .limit(1);
+      if (!branch) {
+        throw notFound('LOCATION_NOT_FOUND', 'Pickup location not found.');
+      }
+
+      const currentVersion = hub.getBranchAvailabilityVersion(merchant.merchantId, branchId);
+      openSseStream(
+        request,
+        reply,
+        `branch-avail:${merchant.merchantId}:${branchId}:${request.ip}`,
+        (listener) => hub.subscribeBranchAvailability(merchant.merchantId, branchId, listener),
+        { ok: true, branchId, version: currentVersion }
+      );
+    }
+  );
+
+  fastify.get<{ Params: { branchId: string } }>(
+    '/api/branches/:branchId/availability-version',
+    async (request, reply) => {
+      const branchId = parseUuid(request.params.branchId, 'branchId');
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
+      const [branch] = await db
+        .select({ id: pickupLocations.id })
+        .from(pickupLocations)
+        .where(
+          and(eq(pickupLocations.id, branchId), eq(pickupLocations.merchantId, merchant.merchantId))
+        )
+        .limit(1);
+      if (!branch) {
+        throw notFound('LOCATION_NOT_FOUND', 'Pickup location not found.');
+      }
+
+      reply.header('Cache-Control', 'no-store');
+      return {
+        branchId,
+        version: hub.getBranchAvailabilityVersion(merchant.merchantId, branchId),
+        serverTime: new Date().toISOString()
+      };
     }
   );
 }

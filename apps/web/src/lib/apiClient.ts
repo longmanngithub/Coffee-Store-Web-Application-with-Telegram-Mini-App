@@ -12,19 +12,42 @@ import type {
   BranchDisruptionMode,
   BranchEquipmentStatusDto,
   BranchIngredientStockDto,
+  BranchInventoryLedgerResponseDto,
   BranchProductOverrideDto,
   CartDto,
   CategoryDto,
   CustomerDto,
   CustomerFavoriteDto,
+  CustomerLoyaltySummaryDto,
+  CustomerPassDto,
+  CustomerPassPurchaseDto,
   CutluyPaymentResponseDto,
   CutluyUsageDto,
   DietaryTag,
   DiscoveryMerchantDto,
   DiscoveryProductDto,
+  EquipmentBranchOverviewDto,
+  EquipmentOperationalStatus,
+  EquipmentSimulationScenario,
+  InventoryCostAdjustmentDto,
+  InventoryCountSessionDto,
+  InventoryItemDto,
+  InventoryItemType,
+  InventoryLocationDto,
+  InventoryLotDto,
+  InventoryLotStatus,
+  InventoryPolicyDto,
+  InventoryReconciliationReportDto,
+  InventoryValuationMethod,
+  InventoryWasteReason,
+  InventoryWasteRecordDto,
   KdsStationCode,
   KdsStationTicketDto,
   KdsTicketStatus,
+  LoyaltyLedgerEntryDto,
+  LoyaltyProgramConfigDto,
+  LoyaltyRedemptionPreviewDto,
+  LoyaltyTierDto,
   ManualPaymentMethod,
   MarketingConsentStatus,
   MediaAssetDto,
@@ -52,6 +75,12 @@ import type {
   OrderRefundMethod,
   OrderStatus,
   PackagingItemStatus,
+  PassFinalizeMilestone,
+  PassNoShowPolicy,
+  PassPlanDto,
+  PassPlanType,
+  AlreadyRedeemedPassRefundPolicy,
+  LoyaltyEarnMilestone,
   PaymentIntentResponseDto,
   PaymentProvidersConfigDto,
   PaymentReconciliationSummaryDto,
@@ -60,26 +89,37 @@ import type {
   PilotAvailabilityOverviewDto,
   PlatformRole,
   PosRegisterSessionDto,
+  PreparedBatchDto,
   PricingAdjustmentApprovalDto,
   PrivacyExportDto,
   PrivacyOverviewDto,
   ProductAvailabilityRestrictionDto,
   ProductBundleDto,
   ProductDetailDto,
+  ProductDirectCostBreakdownDto,
   ProductRecipeItemDto,
   ProductSummaryDto,
   PromoBannerDto,
+  PurchaseOrderDto,
+  PurchaseOrderStatus,
+  PurchaseReceiptQualityStatus,
   RecipeUnit,
   ReorderResponseDto,
+  ReplenishmentSuggestionDto,
   SaasPlanDto,
   ScheduledPriceChangeDto,
   StaffRole,
   StaffUserDto,
+  StampRewardType,
+  StockTransferDto,
+  StockTransferStatus,
   StoreSettingsDto,
   StorefrontCollectionDto,
   StorefrontPageDto,
   StorefrontRedirectDto,
   StorefrontResponseDto,
+  SupplierDto,
+  SupplierPriceHistoryDto,
   SupportedCurrency,
   SupportedLocale,
   TaxCategoryDto,
@@ -87,6 +127,7 @@ import type {
   TelegramLoginRequestDto,
   TelegramWidgetAuthPayload,
   TemperatureMode,
+  UsageAndYieldReportDto,
   UserSessionDto
 } from '@coffee/shared';
 import { ACTIVE_MERCHANT_SLUG } from './tenantPath.js';
@@ -242,9 +283,26 @@ export const api = {
       const query = qs.toString();
       return request<MenuResponseDto>(query ? `/api/menu?${query}` : '/api/menu');
     },
-    detail: (slug: string, params?: { branchId?: string }) => {
-      const qs = params?.branchId ? `?branchId=${encodeURIComponent(params.branchId)}` : '';
-      return request<{ product: ProductDetailDto }>(`/api/menu/${encodeURIComponent(slug)}${qs}`);
+    detail: (
+      slug: string,
+      params?: {
+        branchId?: string;
+        optionValueIds?: string[];
+        optionQuantities?: Record<string, number>;
+      }
+    ) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.optionValueIds && params.optionValueIds.length > 0) {
+        qs.set('optionValueIds', params.optionValueIds.join(','));
+      }
+      if (params?.optionQuantities && Object.keys(params.optionQuantities).length > 0) {
+        qs.set('optionQuantities', JSON.stringify(params.optionQuantities));
+      }
+      const query = qs.toString();
+      return request<{ product: ProductDetailDto }>(
+        `/api/menu/${encodeURIComponent(slug)}${query ? `?${query}` : ''}`
+      );
     }
   },
 
@@ -475,6 +533,9 @@ export const api = {
       tipCents?: number;
       adjustmentCode?: string;
       expectedTotalCents?: number;
+      passId?: string;
+      passDrinksToRedeem?: number;
+      redeemPoints?: number;
     }) =>
       request<{ order: OrderDto }>('/api/orders', {
         method: 'POST',
@@ -985,7 +1046,12 @@ export const api = {
   },
 
   staffMenu: {
-    list: () => request<StaffMenuResponse>('/api/staff/menu'),
+    list: (branchId?: string) =>
+      request<StaffMenuResponse>(
+        branchId
+          ? `/api/staff/menu?branchId=${encodeURIComponent(branchId)}`
+          : '/api/staff/menu'
+      ),
     setBranchProductOverride: (
       locationId: string,
       productId: string,
@@ -1668,6 +1734,602 @@ export const api = {
       request<{ domain: MerchantCustomDomainDto }>(
         `/api/staff/storefront/domains/${domainId}/verify`,
         { method: 'POST', body: JSON.stringify({ verificationToken }) }
+      )
+  },
+
+  staffInventory: {
+    getBranchLedger: (branchId: string) =>
+      request<BranchInventoryLedgerResponseDto>(
+        `/api/staff/inventory/branches/${encodeURIComponent(branchId)}/ledger`
+      ),
+    getPolicy: () => request<{ policy: InventoryPolicyDto }>('/api/staff/inventory/policy'),
+    updatePolicy: (payload: {
+      valuationMethod?: InventoryValuationMethod;
+      valuationPolicyStatus?: string;
+      unpaidOrderExpiryMinutes?: number | null;
+      defaultTelemetryStaleSeconds?: number;
+      failClosedOnStaleTelemetry?: boolean;
+    }) =>
+      request<{ policy: InventoryPolicyDto }>('/api/staff/inventory/policy', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }),
+    listLocations: () =>
+      request<{ locations: InventoryLocationDto[] }>('/api/staff/inventory/locations'),
+    listItems: () => request<{ items: InventoryItemDto[] }>('/api/staff/inventory/items'),
+    upsertItem: (payload: {
+      itemCode: string;
+      name: string;
+      nameKm?: string | null;
+      itemType?: InventoryItemType;
+      baseUnit?: RecipeUnit;
+      reorderPoint?: number;
+      parLevel?: number;
+      defaultUnitCostMicroCents?: number;
+      isLotTracked?: boolean;
+      isActive?: boolean;
+    }) =>
+      request<{ item: InventoryItemDto }>('/api/staff/inventory/items', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }),
+    receiveManualLot: (payload: {
+      branchId?: string;
+      locationId?: string;
+      itemCode: string;
+      itemName?: string;
+      itemType?: InventoryItemType;
+      unit?: RecipeUnit;
+      lotNumber: string;
+      quantity: number;
+      unitCostMicroCents?: number;
+      expiresAt?: string | null;
+      manufacturedAt?: string | null;
+      status?: 'available' | 'quarantined';
+      notes?: string | null;
+      idempotencyKey?: string;
+    }) =>
+      request<{ lot: InventoryLotDto }>('/api/staff/inventory/lots/receive', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updateLotStatus: (
+      lotId: string,
+      payload: { status: InventoryLotStatus; reason: string; quantityAdjustment?: number }
+    ) =>
+      request<{ lot: InventoryLotDto }>(`/api/staff/inventory/lots/${encodeURIComponent(lotId)}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    expireAbandonedUnpaid: (branchId?: string) =>
+      request<{ expiredCount: number; expiredOrderIds: string[]; expiredOrderNumbers: string[] }>(
+        '/api/staff/orders/expire-abandoned-unpaid',
+        { method: 'POST', body: JSON.stringify(branchId ? { branchId } : {}) }
+      ),
+    reconciliationReport: (params?: { branchId?: string; locationId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.locationId) qs.set('locationId', params.locationId);
+      const q = qs.toString();
+      return request<{ reconciliation: InventoryReconciliationReportDto }>(
+        `/api/staff/inventory/reports/reconciliation${q ? `?${q}` : ''}`
+      );
+    },
+    listSuppliers: () => request<{ suppliers: SupplierDto[] }>('/api/staff/inventory/suppliers'),
+    createSupplier: (payload: {
+      code: string;
+      name: string;
+      contactName?: string | null;
+      email?: string | null;
+      phone?: string | null;
+      address?: string | null;
+      leadTimeDays?: number;
+      isActive?: boolean;
+    }) =>
+      request<{ supplier: SupplierDto }>('/api/staff/inventory/suppliers', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    getSupplierPrices: (supplierId: string) =>
+      request<{ supplier: SupplierDto; prices: SupplierPriceHistoryDto[] }>(
+        `/api/staff/inventory/suppliers/${encodeURIComponent(supplierId)}/prices`
+      ),
+    recordSupplierPrice: (
+      supplierId: string,
+      payload: {
+        itemCode: string;
+        unit?: RecipeUnit;
+        unitCostMicroCents: number;
+        currency?: SupportedCurrency;
+        minOrderQty?: number;
+      }
+    ) =>
+      request<{ price: SupplierPriceHistoryDto }>(
+        `/api/staff/inventory/suppliers/${encodeURIComponent(supplierId)}/prices`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    replenishmentSuggestions: (params?: { branchId?: string; locationId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.locationId) qs.set('locationId', params.locationId);
+      const q = qs.toString();
+      return request<{ suggestions: ReplenishmentSuggestionDto[] }>(
+        `/api/staff/inventory/replenishment-suggestions${q ? `?${q}` : ''}`
+      );
+    },
+    listPurchaseOrders: (params?: { branchId?: string; status?: PurchaseOrderStatus }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.status) qs.set('status', params.status);
+      const q = qs.toString();
+      return request<{ purchaseOrders: PurchaseOrderDto[] }>(
+        `/api/staff/inventory/purchase-orders${q ? `?${q}` : ''}`
+      );
+    },
+    createPurchaseOrder: (payload: {
+      supplierId: string;
+      destinationLocationId?: string;
+      branchId?: string;
+      currency?: SupportedCurrency;
+      notes?: string | null;
+      lines: Array<{
+        itemCode: string;
+        itemName?: string;
+        itemType?: InventoryItemType;
+        unit?: RecipeUnit;
+        orderedQuantity: number;
+        unitCostMicroCents: number;
+      }>;
+    }) =>
+      request<{ purchaseOrder: PurchaseOrderDto }>('/api/staff/inventory/purchase-orders', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    submitPurchaseOrder: (poId: string) =>
+      request<{ purchaseOrder: PurchaseOrderDto }>(
+        `/api/staff/inventory/purchase-orders/${encodeURIComponent(poId)}/submit`,
+        { method: 'POST', body: JSON.stringify({}) }
+      ),
+    approvePurchaseOrder: (poId: string) =>
+      request<{ purchaseOrder: PurchaseOrderDto }>(
+        `/api/staff/inventory/purchase-orders/${encodeURIComponent(poId)}/approve`,
+        { method: 'POST', body: JSON.stringify({}) }
+      ),
+    receivePurchaseOrder: (
+      poId: string,
+      payload: {
+        idempotencyKey: string;
+        supplierInvoiceRef?: string | null;
+        notes?: string | null;
+        lines: Array<{
+          poLineId: string;
+          receivedQuantity: number;
+          rejectedQuantity?: number;
+          qualityStatus?: PurchaseReceiptQualityStatus;
+          discrepancyReason?: string | null;
+          lotNumber: string;
+          expiresAt?: string | null;
+          unitCostMicroCents?: number;
+        }>;
+      }
+    ) =>
+      request<{ purchaseOrder: PurchaseOrderDto; idempotentReplay: boolean }>(
+        `/api/staff/inventory/purchase-orders/${encodeURIComponent(poId)}/receive`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    listTransfers: (params?: { branchId?: string; status?: StockTransferStatus }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.status) qs.set('status', params.status);
+      const q = qs.toString();
+      return request<{ transfers: StockTransferDto[] }>(
+        `/api/staff/inventory/transfers${q ? `?${q}` : ''}`
+      );
+    },
+    createTransfer: (payload: {
+      sourceLocationId: string;
+      destinationLocationId: string;
+      notes?: string | null;
+      lines: Array<{ itemCode: string; sourceLotId: string; requestedQuantity: number }>;
+    }) =>
+      request<{ transfer: StockTransferDto }>('/api/staff/inventory/transfers', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    approveTransfer: (transferId: string) =>
+      request<{ transfer: StockTransferDto }>(
+        `/api/staff/inventory/transfers/${encodeURIComponent(transferId)}/approve`,
+        { method: 'POST', body: JSON.stringify({}) }
+      ),
+    dispatchTransfer: (transferId: string) =>
+      request<{ transfer: StockTransferDto }>(
+        `/api/staff/inventory/transfers/${encodeURIComponent(transferId)}/dispatch`,
+        { method: 'POST', body: JSON.stringify({}) }
+      ),
+    receiveTransfer: (
+      transferId: string,
+      payload: {
+        idempotencyKey: string;
+        notes?: string | null;
+        lines: Array<{
+          transferLineId: string;
+          receivedQuantity: number;
+          discrepancyQuantity?: number;
+          discrepancyReason?: string | null;
+        }>;
+      }
+    ) =>
+      request<{ transfer: StockTransferDto; idempotentReplay: boolean }>(
+        `/api/staff/inventory/transfers/${encodeURIComponent(transferId)}/receive`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    listBatches: (params?: { branchId?: string; locationId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.locationId) qs.set('locationId', params.locationId);
+      const q = qs.toString();
+      return request<{ batches: PreparedBatchDto[] }>(
+        `/api/staff/inventory/batches${q ? `?${q}` : ''}`
+      );
+    },
+    createBatch: (payload: {
+      branchId?: string;
+      locationId?: string;
+      outputItemCode: string;
+      outputItemName: string;
+      outputUnit?: RecipeUnit;
+      outputLotNumber: string;
+      expectedOutputQuantity: number;
+      actualOutputQuantity: number;
+      expiresAt?: string | null;
+      notes?: string | null;
+      inputs: Array<{ itemCode: string; lotId?: string; quantityUsed: number }>;
+    }) =>
+      request<{ batch: PreparedBatchDto }>('/api/staff/inventory/batches', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    listWaste: (params?: { branchId?: string; locationId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.locationId) qs.set('locationId', params.locationId);
+      const q = qs.toString();
+      return request<{ wasteRecords: InventoryWasteRecordDto[] }>(
+        `/api/staff/inventory/waste${q ? `?${q}` : ''}`
+      );
+    },
+    recordWaste: (payload: {
+      branchId?: string;
+      locationId?: string;
+      itemCode: string;
+      lotId?: string;
+      orderId?: string;
+      batchId?: string;
+      reason: InventoryWasteReason;
+      quantity: number;
+      alreadyDeductedFromStock?: boolean;
+      notes?: string | null;
+    }) =>
+      request<{ wasteRecord: InventoryWasteRecordDto }>('/api/staff/inventory/waste', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    listCounts: (params?: { branchId?: string; locationId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.locationId) qs.set('locationId', params.locationId);
+      const q = qs.toString();
+      return request<{ counts: InventoryCountSessionDto[] }>(
+        `/api/staff/inventory/counts${q ? `?${q}` : ''}`
+      );
+    },
+    createCount: (payload: {
+      branchId?: string;
+      locationId?: string;
+      notes?: string | null;
+      lines: Array<{ itemCode: string; lotId?: string; countedQuantity: number; note?: string | null }>;
+    }) =>
+      request<{ count: InventoryCountSessionDto }>('/api/staff/inventory/counts', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    approveCount: (countId: string, payload: { decision: 'approve' | 'reject'; note?: string }) =>
+      request<{ count: InventoryCountSessionDto }>(
+        `/api/staff/inventory/counts/${encodeURIComponent(countId)}/approve`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    listCostAdjustments: () =>
+      request<{ adjustments: InventoryCostAdjustmentDto[] }>('/api/staff/inventory/cost-adjustments'),
+    createCostAdjustment: (payload: {
+      itemCode: string;
+      locationId?: string;
+      lotId?: string;
+      newUnitCostMicroCents: number;
+      reason: string;
+    }) =>
+      request<{ adjustment: InventoryCostAdjustmentDto }>('/api/staff/inventory/cost-adjustments', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    getProductDirectCost: (productId: string, params?: { branchId?: string; optionValueIds?: string[] }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.optionValueIds?.length) qs.set('optionValueIds', params.optionValueIds.join(','));
+      const q = qs.toString();
+      return request<{ costBreakdown: ProductDirectCostBreakdownDto }>(
+        `/api/staff/inventory/products/${encodeURIComponent(productId)}/cost${q ? `?${q}` : ''}`
+      );
+    },
+    usageAndYieldReport: (branchId?: string) =>
+      request<{ report: UsageAndYieldReportDto }>(
+        `/api/staff/inventory/reports/usage-and-yield${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
+      )
+  },
+
+  staffEquipment: {
+    getOverview: (branchId?: string) =>
+      request<{ overview: EquipmentBranchOverviewDto }>(
+        `/api/staff/equipment/overview${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
+      ),
+    sendTelemetry: (payload: {
+      branchId: string;
+      equipmentCode: string;
+      equipmentName?: string;
+      eventId: string;
+      operationalStatus: Exclude<EquipmentOperationalStatus, 'maintenance_override'>;
+      sequenceNum?: number;
+      observedAt?: string;
+      staleAfterSeconds?: number;
+      note?: string | null;
+    }) =>
+      request<{ ok: boolean; idempotentReplay: boolean; processingOutcome: string }>(
+        '/api/staff/equipment/telemetry',
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    simulate: (payload: {
+      branchId: string;
+      equipmentCode: string;
+      equipmentName?: string;
+      scenario: EquipmentSimulationScenario;
+      note?: string | null;
+    }) =>
+      request<{
+        scenario: EquipmentSimulationScenario;
+        processingOutcome: string;
+        idempotentReplay: boolean;
+        overview: EquipmentBranchOverviewDto;
+      }>('/api/staff/equipment/simulate', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    setManualOverride: (payload: {
+      branchId: string;
+      equipmentCode: string;
+      equipmentName?: string;
+      manualOverrideActive: boolean;
+      isOperational?: boolean;
+      reason?: string | null;
+    }) =>
+      request<{ overview: EquipmentBranchOverviewDto }>('/api/staff/equipment/manual-override', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      })
+  },
+
+  availability: {
+    version: (branchId: string) =>
+      request<{ branchId: string; version: number; serverTime: string }>(
+        `/api/branches/${encodeURIComponent(branchId)}/availability-version`
+      )
+  },
+
+  loyalty: {
+    me: () => request<CustomerLoyaltySummaryDto>('/api/loyalty/me'),
+    plans: () =>
+      request<{ config: LoyaltyProgramConfigDto; plans: PassPlanDto[]; liveGateBlocked?: boolean }>(
+        '/api/loyalty/plans'
+      ),
+    claimStampReward: (payload?: { branchId?: string; idempotencyKey?: string }) =>
+      request<{
+        entry: LoyaltyLedgerEntryDto;
+        grantedPass?: CustomerPassDto | null;
+        pointsAwarded: number;
+        idempotentReplay: boolean;
+      }>('/api/loyalty/stamps/claim', {
+        method: 'POST',
+        body: JSON.stringify(payload ?? {})
+      }),
+    createPassPurchase: (payload: {
+      planId: string;
+      branchId?: string;
+      renewedFromPassId?: string;
+      paymentMethod: 'cash' | 'external_khqr' | 'cutluy_khqr';
+      externalReference?: string;
+    }) =>
+      request<{ purchase: CustomerPassPurchaseDto }>('/api/loyalty/pass-purchases', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    redemptionPreview: (payload: {
+      branchId?: string;
+      passId?: string;
+      passDrinksToRedeem?: number;
+      redeemPoints?: number;
+    }) =>
+      request<{ preview: LoyaltyRedemptionPreviewDto }>('/api/loyalty/redemption-preview', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      })
+  },
+
+  staffLoyalty: {
+    getConfig: () => request<{ config: LoyaltyProgramConfigDto }>('/api/staff/loyalty/config'),
+    updateConfig: (payload: {
+      isEnabled?: boolean;
+      policyApprovalStatus?: 'configured_staging_pending_approval' | 'approved_live';
+      pointsPerDollar?: number;
+      stampsPerEligibleDrink?: number;
+      stampsForReward?: number;
+      stampRewardType?: StampRewardType;
+      stampRewardLabel?: string;
+      stampRewardLabelKm?: string | null;
+      stampRewardBonusPoints?: number;
+      stampRewardValidityDays?: number;
+      stampRewardCapCents?: number;
+      pointValueCents?: number;
+      minRedeemPoints?: number;
+      maxRedeemPctBps?: number;
+      pointsExpiryDays?: number | null;
+      earnMilestone?: LoyaltyEarnMilestone;
+      passFinalizeMilestone?: PassFinalizeMilestone;
+      noShowPolicy?: PassNoShowPolicy;
+      allowPassCarryover?: boolean;
+      maxCarryoverDrinks?: number;
+      alreadyRedeemedPassRefundPolicy?: AlreadyRedeemedPassRefundPolicy;
+      eligibleCategorySlugs?: string[];
+      eligibleBranchIds?: string[];
+    }) =>
+      request<{ config: LoyaltyProgramConfigDto }>('/api/staff/loyalty/config', {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    listTiers: () => request<{ tiers: LoyaltyTierDto[] }>('/api/staff/loyalty/tiers'),
+    upsertTier: (payload: {
+      code: string;
+      name: string;
+      nameKm?: string | null;
+      minLifetimePoints: number;
+      earnMultiplierBps?: number;
+      perksSummary?: string | null;
+      perksSummaryKm?: string | null;
+      sortOrder?: number;
+      isActive?: boolean;
+    }) =>
+      request<{ tier: LoyaltyTierDto }>('/api/staff/loyalty/tiers', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    listPlans: () => request<{ plans: PassPlanDto[] }>('/api/staff/loyalty/plans'),
+    createPlan: (payload: {
+      code: string;
+      name: string;
+      nameKm?: string | null;
+      description?: string | null;
+      descriptionKm?: string | null;
+      planType?: PassPlanType;
+      priceCents: number;
+      totalDrinks: number;
+      maxDrinksPerDay?: number | null;
+      maxDrinksPerOrder?: number | null;
+      validityDays?: number;
+      coveredUnitCapCents?: number;
+      eligibleCategorySlugs?: string[];
+      eligibleProductIds?: string[];
+      eligibleBranchIds?: string[];
+      isActive?: boolean;
+    }) =>
+      request<{ plan: PassPlanDto }>('/api/staff/loyalty/plans', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updatePlan: (
+      planId: string,
+      payload: Partial<{
+        code: string;
+        name: string;
+        nameKm?: string | null;
+        description?: string | null;
+        descriptionKm?: string | null;
+        planType?: PassPlanType;
+        priceCents: number;
+        totalDrinks: number;
+        maxDrinksPerDay?: number | null;
+        maxDrinksPerOrder?: number | null;
+        validityDays?: number;
+        coveredUnitCapCents?: number;
+        eligibleCategorySlugs?: string[];
+        eligibleProductIds?: string[];
+        eligibleBranchIds?: string[];
+        isActive?: boolean;
+      }>
+    ) =>
+      request<{ plan: PassPlanDto }>(`/api/staff/loyalty/plans/${encodeURIComponent(planId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    listPassPurchases: (params?: { status?: string; branchId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.status) qs.set('status', params.status);
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      const q = qs.toString();
+      return request<{ purchases: CustomerPassPurchaseDto[] }>(
+        `/api/staff/loyalty/pass-purchases${q ? `?${q}` : ''}`
+      );
+    },
+    assignPassPurchaseBranch: (
+      purchaseId: string,
+      payload: { branchId: string; note?: string }
+    ) =>
+      request<{ purchase: CustomerPassPurchaseDto }>(
+        `/api/staff/loyalty/pass-purchases/${encodeURIComponent(purchaseId)}/assign-branch`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    verifyPassPurchase: (
+      purchaseId: string,
+      payload?: {
+        externalReference?: string;
+        settlementId?: string;
+        registerSessionId?: string;
+        branchId?: string;
+        note?: string;
+        confirmLegacyPlanTerms?: boolean;
+      }
+    ) =>
+      request<{
+        purchase: CustomerPassPurchaseDto;
+        pass: CustomerPassDto;
+        idempotentReplay: boolean;
+      }>(`/api/staff/loyalty/pass-purchases/${encodeURIComponent(purchaseId)}/verify`, {
+        method: 'POST',
+        body: JSON.stringify(payload ?? {})
+      }),
+    refundPassPurchase: (
+      purchaseId: string,
+      payload: {
+        reason: string;
+        refundMethod?: 'cash' | 'external_khqr' | 'cutluy_khqr';
+        externalReference?: string;
+        confirmExternalRefundCompleted?: boolean;
+        registerSessionId?: string;
+        idempotencyKey?: string;
+      }
+    ) =>
+      request<{
+        purchase: CustomerPassPurchaseDto;
+        pass: CustomerPassDto | null;
+        idempotentReplay?: boolean;
+      }>(
+        `/api/staff/loyalty/pass-purchases/${encodeURIComponent(purchaseId)}/refund`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    getCustomer: (customerId: string) =>
+      request<CustomerLoyaltySummaryDto>(
+        `/api/staff/loyalty/customers/${encodeURIComponent(customerId)}`
+      ),
+    adjustCustomer: (payload: {
+      customerId: string;
+      branchId?: string;
+      pointsDelta: number;
+      stampsDelta: number;
+      reason: string;
+    }) =>
+      request<{ entry: LoyaltyLedgerEntryDto }>('/api/staff/loyalty/adjustments', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    history: (branchId?: string) =>
+      request<{ ledgerEntries: LoyaltyLedgerEntryDto[]; redemptions: unknown[] }>(
+        `/api/staff/loyalty/history${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
       )
   }
 };

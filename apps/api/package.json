@@ -15,6 +15,7 @@
     "db:seed": "tsx --env-file=../../.env src/db/seed.ts",
     "db:seed-images": "tsx --env-file=../../.env src/db/seedImages.ts",
     "platform:grant-operator": "tsx --env-file=../../.env src/db/grantPlatformOperator.ts",
+    "expire-unpaid": "tsx --env-file=../../.env src/scripts/expireUnpaidOrders.ts",
     "telegram:setup": "tsx --env-file=../../.env src/modules/telegram/setupBot.ts"
   },
   "dependencies": {

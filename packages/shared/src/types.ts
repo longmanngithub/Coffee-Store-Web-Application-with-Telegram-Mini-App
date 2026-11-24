@@ -1,6 +1,7 @@
 import type {
   AllergenClaimStatus,
   AllergenTag,
+  AlreadyRedeemedPassRefundPolicy,
   AuthMethodType,
   AvailabilityReasonCode,
   BranchDisruptionMode,
@@ -10,10 +11,23 @@ import type {
   CashMovementType,
   CmsPublishStatus,
   CustomDomainVerificationStatus,
+  CustomerPassStatus,
   DietaryTag,
   Domain1Permission,
+  EquipmentOperationalStatus,
+  EquipmentReadinessSource,
+  InventoryCostStatus,
+  InventoryCountStatus,
+  InventoryItemType,
+  InventoryLocationType,
+  InventoryLotStatus,
+  InventoryMovementType,
+  InventoryValuationMethod,
+  InventoryWasteReason,
   KdsStationCode,
   KdsTicketStatus,
+  LoyaltyEarnMilestone,
+  LoyaltyLedgerEntryType,
   ManualPaymentMethod,
   MarketingConsentStatus,
   MediaFolder,
@@ -33,6 +47,12 @@ import type {
   OrderPriorityLevel,
   OrderRefundMethod,
   OrderRefundStatus,
+  PassFinalizeMilestone,
+  PassNoShowPolicy,
+  PassPlanType,
+  PassRedemptionStatus,
+  PassSourceType,
+  StampRewardType,
   OrderSourcePlatform,
   OrderStatus,
   PackagingItemStatus,
@@ -46,11 +66,15 @@ import type {
   PlatformRole,
   PrivacyRequestStatus,
   PrivacyRequestType,
+  ProductServingAvailabilityStatus,
   ProviderEvidenceStatus,
+  PurchaseOrderStatus,
+  PurchaseReceiptQualityStatus,
   RecipeUnit,
   RegisterSessionStatus,
   SaasSubscriptionStatus,
   StaffRole,
+  StockTransferStatus,
   SupportedCurrency,
   SupportedLocale,
   TaxTreatment,
@@ -133,6 +157,7 @@ export interface OptionValueDto {
   isAvailable: boolean;
   sortOrder: number;
   maxQuantity?: number;
+  maxAvailableQuantity?: number;
   allergens?: AllergenTag[];
   dietaryTags?: DietaryTag[];
   allergenClaimStatus?: AllergenClaimStatus;
@@ -194,6 +219,10 @@ export interface ProductSummaryDto {
   endsAt?: string | null;
   outsideAvailabilityWindow?: boolean;
   availabilityWindowLabel?: string | null;
+  servingsRemaining?: number | null;
+  maxOrderableQuantity?: number;
+  servingStatus?: ProductServingAvailabilityStatus;
+  servingAvailability?: StaffProductServingAvailabilityDto | null;
   translationsJson?: Record<string, unknown> | null;
 }
 
@@ -253,6 +282,8 @@ export interface CartItemDto {
   isValid: boolean;
   unavailableReason: string | null;
   availabilityReasonCode?: AvailabilityReasonCode | null;
+  servingsRemaining?: number | null;
+  maxOrderableQuantity?: number;
   bundleId?: string | null;
   bundleInstanceKey?: string | null;
   bundleNameSnapshot?: string | null;
@@ -369,6 +400,8 @@ export interface OrderDto {
   exclusiveTaxCents?: number;
   inclusiveTaxCents?: number;
   tipCents?: number;
+  passCoveredCents?: number;
+  loyaltyDiscountCents?: number;
   pricingBreakdown?: CheckoutPricingBreakdownDto | null;
   isGuestOrder?: boolean;
   acceptanceStatus?: OrderAcceptanceStatus;
@@ -870,6 +903,13 @@ export interface CheckoutPricingBreakdownDto {
   inclusiveTaxCents: number;
   taxLines: CheckoutTaxLineDto[];
   tipCents: number;
+  grossTotalCents?: number;
+  passCoveredCents?: number;
+  passDrinksCovered?: number;
+  passName?: string | null;
+  upgradeChargeCents?: number;
+  loyaltyDiscountCents?: number;
+  redeemedPoints?: number;
   totalCents: number;
   exchangeRateKhrPerUsd: number;
   khrRoundingStep: number;
@@ -948,6 +988,19 @@ export interface BranchEquipmentStatusDto {
   isOperational: boolean;
   note: string | null;
   updatedAt: string;
+  operationalStatus?: EquipmentOperationalStatus;
+  readinessSource?: EquipmentReadinessSource;
+  manualOverrideActive?: boolean;
+  manualOverrideOperational?: boolean | null;
+  manualOverrideReason?: string | null;
+  manualOverrideAt?: string | null;
+  lastTelemetryStatus?: EquipmentOperationalStatus | null;
+  lastTelemetryAt?: string | null;
+  lastSequenceNum?: number;
+  staleAfterSeconds?: number;
+  isStale?: boolean;
+  staleReason?: string | null;
+  affectedProducts?: Array<{ id: string; slug: string; name: string }>;
 }
 
 export interface BranchIngredientStockDto {
@@ -969,6 +1022,7 @@ export interface PilotAvailabilityOverviewDto {
   restrictions: ProductAvailabilityRestrictionDto[];
   equipment: BranchEquipmentStatusDto[];
   ingredients: BranchIngredientStockDto[];
+  productServings?: StaffProductServingAvailabilityDto[];
   openDependencies: string[];
 }
 
@@ -1270,6 +1324,7 @@ export interface PosCashMovementDto {
   orderId: string | null;
   paymentVerificationId: string | null;
   refundId: string | null;
+  passPurchaseId?: string | null;
   movementType: CashMovementType;
   amountCents: number;
   currency: SupportedCurrency;
@@ -1372,4 +1427,850 @@ export interface PaymentReconciliationSummaryDto {
   verifiedLedgerEntryCount: number;
   duplicateLedgerEntriesDetected: number;
   invoicesIssuedCount: number;
+  drinkSalesCashCents?: number;
+  drinkSalesExternalKhqrCents?: number;
+  drinkSalesCutluyKhqrCents?: number;
+  drinkSalesVerifiedCents?: number;
+  drinkSalesRefundedCents?: number;
+  netDrinkSalesCents?: number;
+  prepaidPassCashCents?: number;
+  prepaidPassExternalKhqrCents?: number;
+  prepaidPassCutluyKhqrCents?: number;
+  prepaidPassVerifiedCents?: number;
+  prepaidPassRefundedCashCents?: number;
+  prepaidPassRefundedExternalKhqrCents?: number;
+  prepaidPassRefundedCutluyKhqrCents?: number;
+  prepaidPassRefundedCents?: number;
+  netPrepaidPassCents?: number;
+  prepaidPassAwaitingVerificationCents?: number;
+  refundedCashCents?: number;
+  refundedExternalKhqrCents?: number;
+  refundedCutluyKhqrCents?: number;
+  netVerifiedCashCents?: number;
+  netVerifiedQrCents?: number;
+  ambiguousLegacyPassSettlementsCount?: number;
+}
+
+
+// ---------------------------------------------------------------------------
+// Domain 4 — Inventory, Procurement & Equipment DTOs
+// ---------------------------------------------------------------------------
+
+export interface InventoryPolicyDto {
+  merchantId: string;
+  valuationMethod: InventoryValuationMethod;
+  valuationPolicyStatus: string;
+  unpaidOrderExpiryMinutes: number | null;
+  defaultTelemetryStaleSeconds: number;
+  failClosedOnStaleTelemetry: boolean;
+  updatedByUserId: string | null;
+  updatedAt: string;
+}
+
+export interface InventoryLocationDto {
+  id: string;
+  merchantId: string;
+  branchId: string | null;
+  locationCode: string;
+  name: string;
+  locationType: InventoryLocationType;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InventoryItemDto {
+  id: string;
+  merchantId: string;
+  itemCode: string;
+  name: string;
+  nameKm: string | null;
+  itemType: InventoryItemType;
+  baseUnit: RecipeUnit;
+  reorderPoint: number;
+  parLevel: number;
+  defaultUnitCostMicroCents: number;
+  weightedAvgCostMicroCents: number;
+  costStatus: InventoryCostStatus;
+  isLotTracked: boolean;
+  isActive: boolean;
+  updatedAt: string;
+}
+
+export interface InventoryLotDto {
+  id: string;
+  merchantId: string;
+  locationId: string;
+  branchId: string | null;
+  itemId: string;
+  itemCode: string;
+  itemName?: string;
+  unit?: RecipeUnit;
+  lotNumber: string;
+  sourceType: string;
+  sourceReferenceId: string | null;
+  receivedAt: string;
+  manufacturedAt: string | null;
+  expiresAt: string | null;
+  status: InventoryLotStatus;
+  effectiveStatus: InventoryLotStatus;
+  initialQuantity: number;
+  quantityOnHand: number;
+  quantityReserved: number;
+  availableQuantity: number;
+  unitCostMicroCents: number;
+  costStatus: InventoryCostStatus;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InventoryMovementDto {
+  id: string;
+  merchantId: string;
+  locationId: string;
+  branchId: string | null;
+  itemId: string;
+  itemCode: string;
+  lotId: string | null;
+  lotNumber?: string | null;
+  orderId: string | null;
+  movementType: InventoryMovementType;
+  quantityDelta: number;
+  reservedDelta: number;
+  resultingOnHand: number;
+  resultingReserved: number;
+  unitCostMicroCents: number;
+  totalCostCents: number;
+  valuationMethod: InventoryValuationMethod;
+  referenceType: string;
+  referenceId: string;
+  idempotencyKey: string;
+  reason: string | null;
+  metadata: Record<string, unknown>;
+  actorUserId: string | null;
+  createdAt: string;
+}
+
+export interface OrderInventoryAllocationDto {
+  id: string;
+  orderId: string;
+  branchId: string;
+  itemCode: string;
+  lotId: string | null;
+  sourceKind: 'ingredient' | 'packaging';
+  reservedQuantity: number;
+  consumedQuantity: number;
+  wastedQuantity: number;
+  unitCostMicroCentsSnapshot: number;
+  valuationMethodSnapshot: InventoryValuationMethod;
+  reconciledFromPrototype: boolean;
+  updatedAt: string;
+}
+
+export interface BranchInventoryLedgerResponseDto {
+  branch: { id: string; name: string };
+  location: InventoryLocationDto | null;
+  policy: InventoryPolicyDto;
+  stocks: BranchIngredientStockDto[];
+  items: InventoryItemDto[];
+  lots: InventoryLotDto[];
+  movements: InventoryMovementDto[];
+  ledgerEntries: Array<{
+    id: string;
+    action: string;
+    orderId: string | null;
+    metadata: Record<string, unknown>;
+    createdAt: string;
+  }>;
+  reconciliation: InventoryReconciliationReportDto;
+  productServings?: StaffProductServingAvailabilityDto[];
+}
+
+export interface SupplierDto {
+  id: string;
+  merchantId: string;
+  code: string;
+  name: string;
+  contactName: string | null;
+  email: string | null;
+  phone: string | null;
+  address: string | null;
+  leadTimeDays: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SupplierPriceHistoryDto {
+  id: string;
+  merchantId: string;
+  supplierId: string;
+  supplierName?: string;
+  itemId: string;
+  itemCode: string;
+  itemName?: string;
+  unit: RecipeUnit;
+  unitCostMicroCents: number;
+  currency: SupportedCurrency;
+  minOrderQty: number;
+  effectiveFrom: string;
+  sourcePoId: string | null;
+  createdAt: string;
+}
+
+export interface ReplenishmentSuggestionDto {
+  locationId: string;
+  branchId: string | null;
+  locationName: string;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  itemType: InventoryItemType;
+  unit: RecipeUnit;
+  onHandQuantity: number;
+  reservedQuantity: number;
+  availableQuantity: number;
+  inTransitQuantity: number;
+  reorderPoint: number;
+  parLevel: number;
+  suggestedOrderQuantity: number;
+  preferredSupplierId: string | null;
+  preferredSupplierName: string | null;
+  lastUnitCostMicroCents: number | null;
+}
+
+export interface PurchaseOrderLineDto {
+  id: string;
+  purchaseOrderId: string;
+  itemId: string;
+  itemCode: string;
+  itemNameSnapshot: string;
+  unit: RecipeUnit;
+  orderedQuantity: number;
+  receivedQuantity: number;
+  rejectedQuantity: number;
+  remainingQuantity: number;
+  unitCostMicroCents: number;
+  lineTotalCents: number;
+}
+
+export interface PurchaseReceiptLineDto {
+  id: string;
+  receiptId: string;
+  poLineId: string;
+  itemCode: string;
+  receivedQuantity: number;
+  rejectedQuantity: number;
+  qualityStatus: PurchaseReceiptQualityStatus;
+  discrepancyReason: string | null;
+  lotNumber: string;
+  lotId: string | null;
+  expiresAt: string | null;
+  unitCostMicroCents: number;
+}
+
+export interface PurchaseReceiptDto {
+  id: string;
+  purchaseOrderId: string;
+  receiptNumber: string;
+  idempotencyKey: string;
+  supplierInvoiceRef: string | null;
+  notes: string | null;
+  receivedByUserId: string | null;
+  receivedAt: string;
+  lines: PurchaseReceiptLineDto[];
+}
+
+export interface PurchaseOrderDto {
+  id: string;
+  merchantId: string;
+  poNumber: string;
+  supplierId: string;
+  supplierName: string;
+  destinationLocationId: string;
+  destinationLocationName: string;
+  branchId: string | null;
+  status: PurchaseOrderStatus;
+  currency: SupportedCurrency;
+  subtotalCents: number;
+  notes: string | null;
+  requestedByUserId: string | null;
+  approvedByUserId: string | null;
+  approvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lines: PurchaseOrderLineDto[];
+  receipts: PurchaseReceiptDto[];
+}
+
+export interface StockTransferLineDto {
+  id: string;
+  transferId: string;
+  itemId: string;
+  itemCode: string;
+  itemNameSnapshot: string;
+  unit: RecipeUnit;
+  sourceLotId: string;
+  lotNumberSnapshot: string;
+  expiresAtSnapshot: string | null;
+  unitCostMicroCentsSnapshot: number;
+  requestedQuantity: number;
+  approvedQuantity: number;
+  dispatchedQuantity: number;
+  inTransitQuantity: number;
+  receivedQuantity: number;
+  discrepancyQuantity: number;
+  discrepancyReason: string | null;
+  destinationLotId: string | null;
+}
+
+export interface StockTransferDto {
+  id: string;
+  merchantId: string;
+  transferNumber: string;
+  sourceLocationId: string;
+  sourceLocationName: string;
+  sourceBranchId: string | null;
+  destinationLocationId: string;
+  destinationLocationName: string;
+  destinationBranchId: string | null;
+  status: StockTransferStatus;
+  notes: string | null;
+  requestedByUserId: string | null;
+  approvedByUserId: string | null;
+  dispatchedByUserId: string | null;
+  receivedByUserId: string | null;
+  approvedAt: string | null;
+  dispatchedAt: string | null;
+  receivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lines: StockTransferLineDto[];
+}
+
+export interface PreparedBatchInputDto {
+  id: string;
+  batchId: string;
+  itemId: string;
+  itemCode: string;
+  itemNameSnapshot: string;
+  lotId: string;
+  lotNumberSnapshot: string;
+  unit: RecipeUnit;
+  quantityUsed: number;
+  unitCostMicroCentsSnapshot: number;
+  totalCostCents: number;
+}
+
+export interface PreparedBatchDto {
+  id: string;
+  merchantId: string;
+  batchNumber: string;
+  locationId: string;
+  branchId: string | null;
+  outputItemId: string;
+  outputItemCode: string;
+  outputItemName: string;
+  outputUnit: RecipeUnit;
+  outputLotId: string | null;
+  outputLotNumber: string;
+  expectedOutputQuantity: number;
+  actualOutputQuantity: number;
+  yieldPct: number;
+  totalInputCostCents: number;
+  outputUnitCostMicroCents: number;
+  valuationMethod: InventoryValuationMethod;
+  expiresAt: string | null;
+  notes: string | null;
+  producedByUserId: string | null;
+  producedAt: string;
+  inputs: PreparedBatchInputDto[];
+}
+
+export interface InventoryWasteRecordDto {
+  id: string;
+  merchantId: string;
+  locationId: string;
+  branchId: string | null;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  lotId: string | null;
+  orderId: string | null;
+  batchId: string | null;
+  reason: InventoryWasteReason;
+  quantity: number;
+  unit: RecipeUnit;
+  unitCostMicroCents: number;
+  totalCostCents: number;
+  alreadyDeductedFromStock: boolean;
+  notes: string | null;
+  actorUserId: string | null;
+  createdAt: string;
+}
+
+export interface InventoryCountLineDto {
+  id: string;
+  countId: string;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  lotId: string | null;
+  lotNumber: string | null;
+  unit: RecipeUnit;
+  expectedQuantity: number;
+  countedQuantity: number;
+  varianceQuantity: number;
+  unitCostMicroCents: number;
+  varianceCostCents: number;
+  note: string | null;
+}
+
+export interface InventoryCountSessionDto {
+  id: string;
+  merchantId: string;
+  countNumber: string;
+  locationId: string;
+  locationName: string;
+  branchId: string | null;
+  status: InventoryCountStatus;
+  notes: string | null;
+  countedByUserId: string | null;
+  approvedByUserId: string | null;
+  approvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lines: InventoryCountLineDto[];
+}
+
+export interface InventoryCostAdjustmentDto {
+  id: string;
+  merchantId: string;
+  locationId: string | null;
+  itemId: string;
+  itemCode: string;
+  lotId: string | null;
+  previousUnitCostMicroCents: number;
+  newUnitCostMicroCents: number;
+  reason: string;
+  actorUserId: string | null;
+  createdAt: string;
+}
+
+export interface ProductDirectCostBreakdownDto {
+  productId: string;
+  productName: string;
+  basePriceCents: number;
+  valuationMethod: InventoryValuationMethod;
+  valuationPolicyStatus: string;
+  totalDirectCostCents: number;
+  grossMarginCents: number;
+  grossMarginPct: number | null;
+  hasUnresolvedCosts: boolean;
+  unresolvedItems: string[];
+  costingRelationshipNote?: string;
+  lines: Array<{
+    sourceKind: 'base_recipe' | 'modifier_recipe' | 'packaging';
+    itemCode: string;
+    itemName: string;
+    unit: RecipeUnit;
+    quantity: number;
+    unitCostMicroCents: number;
+    lineCostCents: number;
+    costStatus: InventoryCostStatus;
+  }>;
+}
+
+export interface UsageAndYieldReportDto {
+  branchId: string | null;
+  valuationMethod: InventoryValuationMethod;
+  expectedIngredientUsage: Array<{
+    itemCode: string;
+    unit: RecipeUnit;
+    expectedQuantity: number;
+    consumedQuantity: number;
+    wastedQuantity: number;
+    varianceQuantity: number;
+  }>;
+  batchYields: Array<{
+    batchNumber: string;
+    outputItemCode: string;
+    expectedOutputQuantity: number;
+    actualOutputQuantity: number;
+    yieldPct: number;
+    totalInputCostCents: number;
+  }>;
+  wasteSummaryByReason: Array<{
+    reason: InventoryWasteReason;
+    recordCount: number;
+    totalQuantity: number;
+    totalCostCents: number;
+  }>;
+}
+
+export interface InventoryReconciliationReportDto {
+  locationId: string | null;
+  branchId: string | null;
+  totalLotsChecked: number;
+  totalItemsChecked: number;
+  discrepanciesCount: number;
+  valuationMethod?: InventoryValuationMethod;
+  valuationPolicyStatus?: string;
+  unresolvedOpeningLotsCount?: number;
+  ambiguousOpeningLayersCount?: number;
+  totalReceiptCostCents?: number;
+  totalConsumedCostCents?: number;
+  endingValuationCostCents?: number;
+  discrepancies: Array<{
+    locationId: string;
+    itemCode: string;
+    lotId: string | null;
+    expectedOnHand: number;
+    actualOnHand: number;
+    expectedReserved: number;
+    actualReserved: number;
+    detail: string;
+  }>;
+}
+
+export interface EquipmentTelemetryEventDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  equipmentCode: string;
+  eventId: string;
+  source: EquipmentReadinessSource;
+  operationalStatus: EquipmentOperationalStatus;
+  sequenceNum: number;
+  observedAt: string;
+  receivedAt: string;
+  processingOutcome: string;
+  metrics: Record<string, unknown>;
+}
+
+export interface EquipmentBranchOverviewDto {
+  branchId: string;
+  branchName: string;
+  hardwareVerificationStatus: 'simulated_software_verified_awaiting_live_hardware';
+  telemetryPolicy: {
+    defaultStaleSeconds: number;
+    failClosedOnStaleTelemetry: boolean;
+    manualOverridePrecedence: string;
+  };
+  equipment: BranchEquipmentStatusDto[];
+  recentEvents: EquipmentTelemetryEventDto[];
+}
+
+export interface ServingIngredientStockInput {
+  ingredientCode: string;
+  ingredientName: string;
+  unit: RecipeUnit | string;
+  onHandQuantity: number;
+  reservedQuantity: number;
+  availableQuantity?: number;
+  isTrackingEnabled: boolean;
+}
+
+export interface ServingRecipeItemInput {
+  id?: string;
+  productId?: string;
+  optionValueId?: string | null;
+  ingredientCode: string;
+  ingredientName: string;
+  unit: RecipeUnit | string;
+  quantityPerUnit: number;
+  sortOrder?: number;
+}
+
+export interface ProductIngredientServingBreakdownDto {
+  ingredientCode: string;
+  ingredientName: string;
+  unit: RecipeUnit | string;
+  requiredPerServing: number;
+  isTracked: boolean;
+  availableQuantity: number | null;
+  possibleServings: number | null;
+}
+
+export interface StaffProductServingAvailabilityDto {
+  productId: string;
+  productSlug?: string;
+  productName: string;
+  categoryName?: string;
+  servingStatus: ProductServingAvailabilityStatus;
+  servingsRemaining: number | null;
+  maxOrderableQuantity: number;
+  limitingIngredientCode: string | null;
+  limitingIngredientName: string | null;
+  untrackedIngredientCodes: string[];
+  untrackedIngredientNames: string[];
+  statusSummary: string;
+  isEstimateUntilReserved: true;
+  ingredientBreakdowns: ProductIngredientServingBreakdownDto[];
+}
+
+export interface LoyaltyProgramConfigDto {
+  merchantId: string;
+  policyApprovalStatus: 'configured_staging_pending_approval' | 'approved_live';
+  isEnabled: boolean;
+  pointsPerDollar: number;
+  stampsPerEligibleDrink: number;
+  stampsForReward: number;
+  pointValueCents: number;
+  minRedeemPoints: number;
+  maxRedeemPctBps: number;
+  pointsExpiryDays: number | null;
+  earnMilestone: LoyaltyEarnMilestone;
+  passFinalizeMilestone: PassFinalizeMilestone;
+  noShowPolicy: PassNoShowPolicy;
+  allowPassCarryover: boolean;
+  maxCarryoverDrinks: number;
+  alreadyRedeemedPassRefundPolicy: AlreadyRedeemedPassRefundPolicy;
+  eligibleCategorySlugs: string[];
+  eligibleBranchIds: string[];
+  stampRewardType: StampRewardType;
+  stampRewardLabel: string;
+  stampRewardLabelKm: string | null;
+  stampRewardCapCents: number;
+  stampRewardValidityDays: number;
+  stampRewardBonusPoints: number;
+  updatedByUserId: string | null;
+  updatedAt: string;
+}
+
+export interface LoyaltyTierDto {
+  id: string;
+  merchantId: string;
+  code: string;
+  name: string;
+  nameKm: string | null;
+  minLifetimePoints: number;
+  earnMultiplierBps: number;
+  perksSummary: string | null;
+  perksSummaryKm: string | null;
+  sortOrder: number;
+  isActive: boolean;
+}
+
+export interface LoyaltyLedgerEntryDto {
+  id: string;
+  merchantId: string;
+  customerId: string;
+  orderId: string | null;
+  paymentId: string | null;
+  refundId: string | null;
+  branchId: string | null;
+  actorUserId: string | null;
+  entryType: LoyaltyLedgerEntryType;
+  pointsDelta: number;
+  stampsDelta: number;
+  balanceAfterPoints: number;
+  balanceAfterStamps: number;
+  reason: string;
+  createdAt: string;
+}
+
+export interface PassPlanDto {
+  id: string;
+  merchantId: string;
+  code: string;
+  name: string;
+  nameKm: string | null;
+  description: string | null;
+  descriptionKm: string | null;
+  planType: PassPlanType;
+  priceCents: number;
+  currency: string;
+  totalDrinks: number;
+  maxDrinksPerDay: number | null;
+  maxDrinksPerOrder: number | null;
+  validityDays: number;
+  coveredUnitCapCents: number;
+  eligibleCategorySlugs: string[];
+  eligibleProductIds: string[];
+  eligibleBranchIds: string[];
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PassTermsSnapshotDto {
+  planId: string;
+  code: string;
+  name: string;
+  nameKm: string | null;
+  planType: PassPlanType;
+  totalDrinks: number;
+  maxDrinksPerDay: number | null;
+  maxDrinksPerOrder: number | null;
+  validityDays: number;
+  coveredUnitCapCents: number;
+  eligibleCategorySlugs: string[];
+  eligibleProductIds: string[];
+  eligibleBranchIds: string[];
+  carryoverAppliedDrinks: number;
+}
+
+export interface PassPurchaseTermsSnapshotDto {
+  planId: string;
+  code: string;
+  name: string;
+  nameKm: string | null;
+  planType: PassPlanType;
+  priceCents: number;
+  currency: string;
+  totalDrinks: number;
+  maxDrinksPerDay: number | null;
+  maxDrinksPerOrder: number | null;
+  validityDays: number;
+  coveredUnitCapCents: number;
+  eligibleCategorySlugs: string[];
+  eligibleProductIds: string[];
+  eligibleBranchIds: string[];
+  capturedAt: string;
+}
+
+export type SettlementReviewStatus = 'ok' | 'ambiguous_legacy_review_required';
+export type CanonicalSettlementProvider = 'cash' | 'external_khqr' | 'cutluy' | 'bank_transfer';
+
+export interface CustomerPassPurchaseDto {
+  id: string;
+  merchantId: string;
+  customerId: string;
+  customerName?: string | null;
+  planId: string;
+  planName: string;
+  branchId: string | null;
+  branchName?: string | null;
+  renewedFromPassId: string | null;
+  paymentMethod: 'cash' | 'external_khqr' | 'cutluy_khqr';
+  paymentClassification: 'real_external';
+  verificationStatus: 'unverified' | 'staff_verified' | 'rejected' | 'refunded';
+  providerEvidenceStatus: 'none' | 'webhook_scanned' | 'webhook_completed';
+  amountCents: number;
+  currency: string;
+  externalReference: string | null;
+  settlementKey?: string | null;
+  settlementReviewStatus?: SettlementReviewStatus;
+  settlementReviewReason?: string | null;
+  termsSnapshot?: PassPurchaseTermsSnapshotDto | null;
+  verifiedByUserId: string | null;
+  verifiedAt: string | null;
+  refundedByUserId: string | null;
+  refundedAt: string | null;
+  refundReason: string | null;
+  refundMethod?: 'cash' | 'external_khqr' | 'cutluy_khqr' | null;
+  refundExternalReference?: string | null;
+  refundSettlementKey?: string | null;
+  refundReviewStatus?: SettlementReviewStatus;
+  refundReviewReason?: string | null;
+  cashMovementId?: string | null;
+  refundCashMovementId?: string | null;
+  grantedPassId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerPassDto {
+  id: string;
+  merchantId: string;
+  customerId: string;
+  planId: string | null;
+  purchaseId: string | null;
+  sourceType?: PassSourceType;
+  settlementKey?: string | null;
+  planName: string;
+  status: CustomerPassStatus;
+  totalDrinks: number;
+  reservedDrinks: number;
+  redeemedDrinks: number;
+  availableDrinks: number;
+  carryoverDrinks: number;
+  termsSnapshot: PassTermsSnapshotDto;
+  issuedAt: string;
+  expiresAt: string;
+  updatedAt: string;
+}
+
+export interface PassRedemptionDto {
+  id: string;
+  merchantId: string;
+  passId: string;
+  orderId: string;
+  orderNumber?: string | null;
+  customerId: string;
+  branchId: string | null;
+  drinksCount: number;
+  coveredAmountCents: number;
+  upgradeChargeCents: number;
+  status: PassRedemptionStatus;
+  reservedAt: string;
+  finalizedAt: string | null;
+  releasedAt: string | null;
+  forfeitedAt: string | null;
+  reversedAt?: string | null;
+  notes: string | null;
+}
+
+export interface StampRewardOfferDto {
+  isAvailable: boolean;
+  stampsRequired: number;
+  rewardType: StampRewardType;
+  label: string;
+  labelKm: string | null;
+  capCents: number;
+  validityDays: number;
+  bonusPoints: number;
+  isStagingFixture: boolean;
+}
+
+export interface CustomerLoyaltySummaryDto {
+  customerId: string;
+  merchantId: string;
+  config: LoyaltyProgramConfigDto;
+  liveGateBlocked?: boolean;
+  stampRewardOffer?: StampRewardOfferDto | null;
+  pointsBalance: number;
+  reservedPoints: number;
+  availablePoints: number;
+  lifetimePointsEarned: number;
+  stampsBalance: number;
+  lifetimeStampsEarned: number;
+  stampsUntilReward: number;
+  currentTier: LoyaltyTierDto | null;
+  nextTier: LoyaltyTierDto | null;
+  pointsToNextTier: number;
+  pointsExpiresAt: string | null;
+  tiers: LoyaltyTierDto[];
+  passes: CustomerPassDto[];
+  pendingPurchases: CustomerPassPurchaseDto[];
+  ledgerEntries: LoyaltyLedgerEntryDto[];
+  redemptions: PassRedemptionDto[];
+}
+
+export interface LoyaltyRedemptionPreviewDto {
+  passId: string | null;
+  passName: string | null;
+  passDrinksRequested: number;
+  passDrinksCovered: number;
+  eligibleItemCount: number;
+  passCoveredCents: number;
+  modifierAndSizeUpgradeCents: number;
+  redeemedPoints: number;
+  loyaltyDiscountCents: number;
+  originalTotalCents: number;
+  netTotalCents: number;
+  requiresRealPaymentVerification: boolean;
+  passOnlyZeroSale: boolean;
+  warnings: string[];
+  lineBreakdowns: Array<{
+    productId: string;
+    productName: string;
+    quantity: number;
+    drinksCovered: number;
+    coveredCents: number;
+    upgradeChargeCents: number;
+    ineligibleReason: string | null;
+  }>;
 }

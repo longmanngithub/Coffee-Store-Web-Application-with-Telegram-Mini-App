@@ -1,7 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { formatUsdCents } from '@coffee/shared';
+import { Link } from 'react-router';
+import {
+  calculateProductServingAvailability,
+  formatUsdCents,
+  type ProductSummaryDto,
+  type StaffProductServingAvailabilityDto
+} from '@coffee/shared';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { StaffAvailabilitySkeleton } from '../../design-system/PageSkeletons.js';
@@ -10,6 +16,28 @@ import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import {
+  broadcastInventoryAndAvailabilityChange,
+  invalidateInventoryAndAvailabilityQueries,
+  useInventoryLiveSync
+} from '../../lib/inventorySync.js';
+
+function getServingBadgeStyle(status: StaffProductServingAvailabilityDto['servingStatus']): {
+  bg: string;
+  color: string;
+} {
+  switch (status) {
+    case 'confirmed':
+      return { bg: 'var(--accent-tint)', color: 'var(--accent-primary)' };
+    case 'out_of_stock':
+      return { bg: 'var(--signal-danger-bg)', color: 'var(--signal-danger)' };
+    case 'untracked_ingredients':
+    case 'missing_recipe':
+      return { bg: 'var(--signal-preparing-bg)', color: 'var(--signal-preparing)' };
+    default:
+      return { bg: 'var(--bg-subtle)', color: 'var(--text-secondary)' };
+  }
+}
 
 export function StaffAvailabilityPage() {
   const qc = useQueryClient();
@@ -19,9 +47,20 @@ export function StaffAvailabilityPage() {
   const [filterMode, setFilterMode] = useState<'all' | 'sold_out'>('all');
   const [searchTerm, setSearchTerm] = useState('');
 
+  const activeBranchParam = selectedBranchId === 'all' ? undefined : selectedBranchId;
+  useInventoryLiveSync(true, activeBranchParam);
+
   const staffMenuQuery = useQuery({
-    queryKey: ['staff-menu'],
-    queryFn: () => api.staffMenu.list()
+    queryKey: ['staff-menu', activeBranchParam ?? 'all'],
+    queryFn: () => api.staffMenu.list(activeBranchParam),
+    refetchInterval: 10_000
+  });
+
+  const pilotBranchOverviewQuery = useQuery({
+    queryKey: ['staff-availability-pilot', activeBranchParam ?? 'none'],
+    queryFn: () => api.staffAvailability.pilotOverview(activeBranchParam),
+    enabled: Boolean(activeBranchParam),
+    refetchInterval: 10_000
   });
 
   const toggleProductMutation = useMutation({
@@ -31,10 +70,8 @@ export function StaffAvailabilityPage() {
       showToast(
         `${res.product.name} marked ${res.product.isAvailable ? 'In Stock' : 'Sold Out'}`
       );
-      void qc.invalidateQueries({ queryKey: ['staff-menu'] });
-      void qc.invalidateQueries({ queryKey: ['menu'] });
-      void qc.invalidateQueries({ queryKey: ['product'] });
-      void qc.invalidateQueries({ queryKey: ['cart'] });
+      invalidateInventoryAndAvailabilityQueries(qc);
+      broadcastInventoryAndAvailabilityChange('staff_toggle_product');
     },
     onError: (err) => {
       showToast(err instanceof ApiClientError ? err.message : 'Update failed.', 'error');
@@ -48,7 +85,8 @@ export function StaffAvailabilityPage() {
       showToast(
         `${res.optionValue.label} marked ${res.optionValue.isAvailable ? 'In Stock' : 'Sold Out'}`
       );
-      void qc.invalidateQueries({ queryKey: ['staff-menu'] });
+      invalidateInventoryAndAvailabilityQueries(qc);
+      broadcastInventoryAndAvailabilityChange('staff_toggle_option');
     },
     onError: (err) => {
       showToast(err instanceof ApiClientError ? err.message : 'Update failed.', 'error');
@@ -88,10 +126,8 @@ export function StaffAvailabilityPage() {
       showToast(
         `${res.productName} ${hidden ? 'hidden' : 'offered'} at ${selectedBranch?.name ?? 'branch'}`
       );
-      void qc.invalidateQueries({ queryKey: ['staff-menu'] });
-      void qc.invalidateQueries({ queryKey: ['menu'] });
-      void qc.invalidateQueries({ queryKey: ['product'] });
-      void qc.invalidateQueries({ queryKey: ['cart'] });
+      invalidateInventoryAndAvailabilityQueries(qc);
+      broadcastInventoryAndAvailabilityChange('staff_branch_override');
     },
     onError: (err) => {
       showToast(err instanceof ApiClientError ? err.message : 'Update failed.', 'error');
@@ -114,18 +150,48 @@ export function StaffAvailabilityPage() {
     return map;
   }, [staffMenuQuery.data?.branchOverrides, selectedBranch]);
 
+  const servingsByProductId = useMemo(() => {
+    const map = new Map<string, StaffProductServingAvailabilityDto>();
+    for (const s of pilotBranchOverviewQuery.data?.overview.productServings ?? []) {
+      map.set(s.productId, s);
+    }
+    const ingredients = pilotBranchOverviewQuery.data?.overview.ingredients ?? [];
+    for (const product of activeProducts as Array<ProductSummaryDto & { recipeItems?: Array<{ id: string; productId: string; optionValueId: string | null; ingredientCode: string; ingredientName: string; unit: string; quantityPerUnit: number; sortOrder: number }> }>) {
+      if (product.servingAvailability) {
+        map.set(product.id, product.servingAvailability);
+        continue;
+      }
+      if (map.has(product.id) || !selectedBranch) {
+        continue;
+      }
+      const computed = calculateProductServingAvailability({
+        productId: product.id,
+        productSlug: product.slug,
+        productName: product.name,
+        categoryName: product.categoryName,
+        recipeItems: product.recipeItems ?? [],
+        ingredientStocks: ingredients,
+        hasBranchContext: true
+      });
+      map.set(product.id, computed);
+    }
+    return map;
+  }, [activeProducts, pilotBranchOverviewQuery.data?.overview, selectedBranch]);
+
   const productItems = useMemo(() => {
     return activeProducts.map((product) => {
       const branchOverride = selectedBranch ? (overrideMap.get(product.id) ?? null) : null;
       const isHiddenAtBranch = selectedBranch !== null && branchOverride === false;
       const isEffectiveAvailable = product.isAvailable && !isHiddenAtBranch;
+      const servingInfo = servingsByProductId.get(product.id) ?? product.servingAvailability ?? null;
       return {
         product,
         isHiddenAtBranch,
-        isEffectiveAvailable
+        isEffectiveAvailable,
+        servingInfo
       };
     });
-  }, [activeProducts, selectedBranch, overrideMap]);
+  }, [activeProducts, selectedBranch, overrideMap, servingsByProductId]);
 
   const modifierGroups = useMemo(
     () =>
@@ -328,6 +394,20 @@ export function StaffAvailabilityPage() {
         />
       ) : null}
 
+      {/* Serving Count Authority Notice */}
+      <div
+        className="rounded-2xl border px-4 py-2.5 text-[0.8125rem] flex flex-wrap items-center justify-between gap-2"
+        style={{
+          backgroundColor: 'var(--bg-subtle)',
+          borderColor: 'var(--border-subtle)',
+          color: 'var(--text-secondary)'
+        }}
+      >
+        <span>
+          Servings remaining and limiting ingredients are computed from eligible unreserved branch lots. On-screen counts are estimates until checkout reserves stock.
+        </span>
+      </div>
+
       {/* Coffee Drinks Section */}
       {filteredProducts.length > 0 ? (
         <section className="animate-section-reveal space-y-3" aria-label="Coffee drinks availability">
@@ -335,7 +415,8 @@ export function StaffAvailabilityPage() {
             Coffee Drinks ({filteredProducts.length})
           </h2>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {productsScroll.visibleItems.map(({ product, isHiddenAtBranch, isEffectiveAvailable }) => {
+            {productsScroll.visibleItems.map(({ product, isHiddenAtBranch, isEffectiveAvailable, servingInfo }) => {
+              const badgeStyle = servingInfo ? getServingBadgeStyle(servingInfo.servingStatus) : null;
               const isBusyGlobal =
                 toggleProductMutation.isPending &&
                 toggleProductMutation.variables?.id === product.id;
@@ -389,6 +470,19 @@ export function StaffAvailabilityPage() {
                           {formatUsdCents(product.basePriceCents)}
                         </span>
                       </div>
+                      {servingInfo && badgeStyle ? (
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <span
+                            className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold tabular-nums"
+                            style={{
+                              backgroundColor: badgeStyle.bg,
+                              color: badgeStyle.color
+                            }}
+                          >
+                            {servingInfo.statusSummary}
+                          </span>
+                        </div>
+                      ) : null}
                     </div>
                   </div>
 
@@ -536,8 +630,8 @@ function PilotAvailabilityPanel({ branchId }: { branchId: string }) {
       showToast(
         `${res.equipment.equipmentName} marked ${res.equipment.isOperational ? 'Operational' : 'Offline'}`
       );
-      void qc.invalidateQueries({ queryKey: ['staff-availability-pilot', branchId] });
-      void qc.invalidateQueries({ queryKey: ['menu'] });
+      invalidateInventoryAndAvailabilityQueries(qc);
+      broadcastInventoryAndAvailabilityChange('pilot_equipment');
     },
     onError: (err) => {
       showToast(err instanceof ApiClientError ? err.message : 'Update failed.', 'error');
@@ -553,8 +647,8 @@ function PilotAvailabilityPanel({ branchId }: { branchId: string }) {
     }) => api.staffAvailability.setIngredientStock({ branchId, ...payload }),
     onSuccess: (res) => {
       showToast(`${res.ingredient.ingredientName} stock updated`);
-      void qc.invalidateQueries({ queryKey: ['staff-availability-pilot', branchId] });
-      void qc.invalidateQueries({ queryKey: ['menu'] });
+      invalidateInventoryAndAvailabilityQueries(qc);
+      broadcastInventoryAndAvailabilityChange('pilot_ingredient');
     },
     onError: (err) => {
       showToast(err instanceof ApiClientError ? err.message : 'Update failed.', 'error');
@@ -578,25 +672,38 @@ function PilotAvailabilityPanel({ branchId }: { branchId: string }) {
             {overview.openDependencies[0]}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            const existing = overview.equipment.find((e) => e.equipmentCode === 'espresso_machine');
-            eqMutation.mutate({
-              equipmentCode: 'espresso_machine',
-              equipmentName: 'Primary Espresso Machine',
-              isOperational: existing ? !existing.isOperational : false
-            });
-          }}
-          className="min-h-[38px] rounded-full border px-3.5 text-[0.75rem] font-semibold cursor-pointer"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-subtle)',
-            color: 'var(--text-primary)'
-          }}
-        >
-          Toggle Espresso Machine Pilot
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/staff/inventory"
+            className="inline-flex min-h-[38px] items-center rounded-full border px-3.5 text-[0.75rem] font-semibold no-underline"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)'
+            }}
+          >
+            Open Inventory & Equipment Console
+          </Link>
+          <button
+            type="button"
+            onClick={() => {
+              const existing = overview.equipment.find((e) => e.equipmentCode === 'espresso_machine');
+              eqMutation.mutate({
+                equipmentCode: 'espresso_machine',
+                equipmentName: 'Primary Espresso Machine',
+                isOperational: existing ? !existing.isOperational : false
+              });
+            }}
+            className="min-h-[38px] rounded-full border px-3.5 text-[0.75rem] font-semibold cursor-pointer"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)'
+            }}
+          >
+            Toggle Espresso Machine Pilot
+          </button>
+        </div>
       </div>
 
       {overview.equipment.length > 0 || overview.ingredients.length > 0 ? (
@@ -610,7 +717,13 @@ function PilotAvailabilityPanel({ branchId }: { branchId: string }) {
               <div>
                 <div className="font-semibold">{eq.equipmentName}</div>
                 <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                  {eq.isOperational ? 'Operational' : 'Offline — blocks dependent drinks'}
+                  {eq.isStale
+                    ? 'Telemetry Stale (fail-closed)'
+                    : eq.isOperational
+                      ? 'Operational'
+                      : 'Offline — blocks dependent drinks'}
+                  {eq.readinessSource ? ` · Source: ${eq.readinessSource}` : ''}
+                  {eq.manualOverrideActive ? ' (Manual Override)' : ''}
                 </div>
               </div>
               <AvailabilitySwitch

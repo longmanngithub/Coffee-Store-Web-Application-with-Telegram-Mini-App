@@ -30,7 +30,11 @@ import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
 import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
+import { recordAuditLog } from '../audit/logger.js';
+import { kdsOrderItemTickets } from '../../db/domain3Schema.js';
 import { loadOrderDtoById } from '../orders/queries.js';
+import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
+import { releaseOrderLoyaltyAndPass } from '../loyalty/service.js';
 import type { OrderRealtimeEvent, OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
@@ -207,7 +211,8 @@ export function registerPaymentRoutes(
           orderId,
           actorUserId: scoped.staff.staffUserId,
           externalReference: body.externalReference,
-          note: body.note
+          note: body.note,
+          allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
         });
       } catch (err) {
         if (err instanceof PaymentVerificationError) {
@@ -280,7 +285,8 @@ export function registerPaymentRoutes(
           method: body.method,
           amountCents: body.amountCents,
           externalReference: body.externalReference,
-          note: body.note
+          note: body.note,
+          allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
         });
       } catch (err) {
         if (err instanceof PaymentVerificationError) {
@@ -686,12 +692,14 @@ export function registerPaymentRoutes(
       }
 
       await db.transaction(async (tx) => {
+        const now = new Date();
         const [updated] = await tx
           .update(orders)
           .set({
             status: 'canceled',
+            preparationStatus: 'canceled',
             cancelReason: 'Canceled by customer prior to payment',
-            updatedAt: new Date()
+            updatedAt: now
           })
           .where(and(eq(orders.id, order.id), eq(orders.status, 'pending_payment')))
           .returning({ id: orders.id });
@@ -703,9 +711,28 @@ export function registerPaymentRoutes(
         if (latestPayment && latestPayment.status !== 'succeeded') {
           await tx
             .update(payments)
-            .set({ status: 'canceled', updatedAt: new Date() })
+            .set({ status: 'canceled', updatedAt: now })
             .where(eq(payments.id, latestPayment.id));
         }
+
+        await tx
+          .update(kdsOrderItemTickets)
+          .set({ status: 'canceled', updatedAt: now })
+          .where(eq(kdsOrderItemTickets.orderId, order.id));
+
+        await syncOrderBranchStockLifecycle(tx, {
+          merchantId: order.merchantId,
+          orderId: order.id,
+          phase: 'release_all',
+          actorUserId: null
+        });
+
+        await releaseOrderLoyaltyAndPass(tx, {
+          merchantId: order.merchantId,
+          orderId: order.id,
+          reason: 'Canceled by customer prior to payment',
+          now
+        });
 
         await tx.insert(orderStatusEvents).values({
           merchantId: order.merchantId,
@@ -728,6 +755,13 @@ export function registerPaymentRoutes(
         status: 'canceled',
         updatedAt: new Date().toISOString()
       });
+      if (order.pickupLocationId) {
+        realtimeHub?.publishBranchAvailability({
+          merchantId: order.merchantId,
+          branchId: order.pickupLocationId,
+          reason: 'order.unpaid_canceled'
+        });
+      }
 
       return { ok: true };
     }
@@ -821,6 +855,13 @@ export function registerPaymentRoutes(
           }
 
           const now = new Date();
+          const [lockedOrder] = await tx
+            .select()
+            .from(orders)
+            .where(eq(orders.id, paymentRow.orderId))
+            .for('update')
+            .limit(1);
+
           await tx
             .update(payments)
             .set({
@@ -835,19 +876,38 @@ export function registerPaymentRoutes(
             })
             .where(eq(payments.id, paymentRow.id));
 
-          const [updatedOrder] = await tx
-            .update(orders)
-            .set({
-              status: 'paid',
-              paidAt: now,
-              paymentClassification: 'simulated_sandbox',
-              verificationStatus: 'simulated_not_real',
-              providerEvidenceStatus: 'sandbox_succeeded',
-              providerEvidenceAt: now,
-              updatedAt: now
-            })
-            .where(and(eq(orders.id, paymentRow.orderId), eq(orders.status, 'pending_payment')))
-            .returning();
+          if (lockedOrder && lockedOrder.status !== 'pending_payment') {
+            await recordAuditLog(tx as unknown as AppDb, {
+              merchantId: lockedOrder.merchantId,
+              branchId: lockedOrder.pickupLocationId,
+              actorType: 'system',
+              action: 'payment.received_after_expiry_cancel',
+              targetType: 'order',
+              targetId: lockedOrder.id,
+              metadata: {
+                provider: 'stripe',
+                eventId: event.id,
+                orderStatus: lockedOrder.status
+              }
+            });
+          }
+
+          const [updatedOrder] =
+            lockedOrder && lockedOrder.status === 'pending_payment'
+              ? await tx
+                  .update(orders)
+                  .set({
+                    status: 'paid',
+                    paidAt: now,
+                    paymentClassification: 'simulated_sandbox',
+                    verificationStatus: 'simulated_not_real',
+                    providerEvidenceStatus: 'sandbox_succeeded',
+                    providerEvidenceAt: now,
+                    updatedAt: now
+                  })
+                  .where(and(eq(orders.id, paymentRow.orderId), eq(orders.status, 'pending_payment')))
+                  .returning()
+              : [];
 
           if (updatedOrder) {
             await tx.insert(orderStatusEvents).values({
@@ -1038,6 +1098,7 @@ export function registerPaymentRoutes(
           .select()
           .from(orders)
           .where(eq(orders.id, paymentRow.orderId))
+          .for('update')
           .limit(1);
 
         if (!orderRow) {
@@ -1165,19 +1226,38 @@ export function registerPaymentRoutes(
               ? 'staff_verified'
               : 'provider_evidence_received';
 
-          const [updatedOrder] = await tx
-            .update(orders)
-            .set({
-              status: orderRow.status === 'pending_payment' ? 'paid' : orderRow.status,
-              paidAt: orderRow.paidAt ?? now,
-              paymentClassification: 'real_external',
-              providerEvidenceStatus: 'webhook_completed',
-              providerEvidenceAt: now,
-              verificationStatus: preservedOrderVerify,
-              updatedAt: now
-            })
-            .where(eq(orders.id, paymentRow.orderId))
-            .returning();
+          if (orderRow.status !== 'pending_payment') {
+            await recordAuditLog(tx as unknown as AppDb, {
+              merchantId: orderRow.merchantId,
+              branchId: orderRow.pickupLocationId,
+              actorType: 'system',
+              action: 'payment.received_after_expiry_cancel',
+              targetType: 'order',
+              targetId: orderRow.id,
+              metadata: {
+                provider: 'cutluy',
+                cutluyPaymentId: event.payment.id,
+                orderStatus: orderRow.status
+              }
+            });
+          }
+
+          const [updatedOrder] =
+            orderRow.status === 'pending_payment'
+              ? await tx
+                  .update(orders)
+                  .set({
+                    status: 'paid',
+                    paidAt: orderRow.paidAt ?? now,
+                    paymentClassification: 'real_external',
+                    providerEvidenceStatus: 'webhook_completed',
+                    providerEvidenceAt: now,
+                    verificationStatus: preservedOrderVerify,
+                    updatedAt: now
+                  })
+                  .where(and(eq(orders.id, paymentRow.orderId), eq(orders.status, 'pending_payment')))
+                  .returning()
+              : [];
 
           if (updatedOrder && orderRow.status === 'pending_payment') {
             await tx.insert(orderStatusEvents).values({

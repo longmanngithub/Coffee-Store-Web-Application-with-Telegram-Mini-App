@@ -574,6 +574,7 @@ export async function buildCartDto(
       equipmentStatuses: availCtx.equipmentStatuses,
       ingredientStocks: availCtx.ingredientStocks,
       recipeItems: recipeMap.get(product.id) ?? [],
+      optionValueIds: selectedIds,
       optionQuantities,
       quantity: cartItem.quantity,
       now
@@ -743,6 +744,8 @@ export async function buildCartDto(
       isValid,
       unavailableReason,
       availabilityReasonCode,
+      servingsRemaining: avail.servings.servingsRemaining,
+      maxOrderableQuantity: avail.isAvailable ? avail.servings.maxOrderableQuantity : 0,
       ...(cartItem.bundleId ? { bundleId: cartItem.bundleId } : {}),
       ...(cartItem.bundleInstanceKey ? { bundleInstanceKey: cartItem.bundleInstanceKey } : {}),
       ...(cartItem.bundleNameSnapshot ? { bundleNameSnapshot: cartItem.bundleNameSnapshot } : {}),
@@ -865,6 +868,7 @@ export function registerCartRoutes(
         equipmentStatuses: loaded.equipmentStatuses,
         ingredientStocks: loaded.ingredientStocks,
         recipeItems: loaded.recipeItems,
+        optionValueIds: body.optionValueIds,
         optionQuantities: body.optionQuantities,
         quantity: body.quantity
       });
@@ -1076,6 +1080,11 @@ export function registerCartRoutes(
         );
       }
 
+      const resolvedOptionValueIds =
+        sel.optionValueIds.length > 0
+          ? sel.optionValueIds
+          : resolveDefaultBundleOptionIds(loaded.priceable, loaded.groups);
+
       const componentAvail = evaluateUnifiedProductAvailability({
         product: {
           id: loaded.detail.id,
@@ -1096,6 +1105,7 @@ export function registerCartRoutes(
         equipmentStatuses: loaded.equipmentStatuses,
         ingredientStocks: loaded.ingredientStocks,
         recipeItems: loaded.recipeItems,
+        optionValueIds: resolvedOptionValueIds,
         optionQuantities: sel.optionQuantities,
         quantity: body.quantity
       });
@@ -1112,11 +1122,6 @@ export function registerCartRoutes(
           `Modifiers are disabled for ${loaded.detail.name} in ${bundle.name}.`
         );
       }
-
-      const resolvedOptionValueIds =
-        sel.optionValueIds.length > 0
-          ? sel.optionValueIds
-          : resolveDefaultBundleOptionIds(loaded.priceable, loaded.groups);
 
       const pricing = validateAndPriceDrinkSelection({
         product: loaded.priceable,
@@ -1525,6 +1530,7 @@ export function registerCartRoutes(
         equipmentStatuses: loaded.equipmentStatuses,
         ingredientStocks: loaded.ingredientStocks,
         recipeItems: loaded.recipeItems,
+        optionValueIds,
         optionQuantities: effectiveOptionQuantities,
         quantity: nextQty
       });

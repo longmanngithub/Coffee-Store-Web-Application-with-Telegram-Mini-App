@@ -40,6 +40,11 @@ import { useToast } from '../../design-system/ToastContext.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { useI18n } from '../../lib/i18n.js';
+import {
+  broadcastInventoryAndAvailabilityChange,
+  invalidateInventoryAndAvailabilityQueries,
+  useInventoryLiveSync
+} from '../../lib/inventorySync.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
 import { PickupLocationPickerModal } from '../map/PickupLocationPickerModal.js';
@@ -81,6 +86,7 @@ export function MenuPage() {
   const branchId = selectedLocation?.id;
   const qc = useQueryClient();
   const { showToast } = useToast();
+  useInventoryLiveSync(true, branchId);
   const [menuKind, setMenuKind] = useState<'all' | 'drinks' | 'food'>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
@@ -130,7 +136,8 @@ export function MenuPage() {
       setComboError(null);
       setActiveBundle(null);
       qc.setQueryData(['cart', getActiveMerchantSlug(), branchId ?? null], res.cart);
-      void qc.invalidateQueries({ queryKey: ['cart'] });
+      invalidateInventoryAndAvailabilityQueries(qc);
+      broadcastInventoryAndAvailabilityChange('cart_add_bundle');
       showToast('Combo added to your bag');
     },
     onError: (err) => {

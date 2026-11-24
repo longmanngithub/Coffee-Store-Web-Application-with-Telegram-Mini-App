@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
-import type { FastifyInstance } from 'fastify';
 import {
   approvePricingAdjustmentSchema,
+  calculateProductServingAvailability,
   createScheduledPriceSchema,
   updatePricingPolicySchema,
   upsertAvailabilityRestrictionSchema,
@@ -13,6 +13,7 @@ import {
   type RecipeUnit,
   type TaxTreatment
 } from '@coffee/shared';
+import type { FastifyInstance } from 'fastify';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
 import { branchProductOverrides } from '../../db/domain1Schema.js';
@@ -40,6 +41,15 @@ import { resolveProductImagePath } from '../../lib/storage.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
+import {
+  ensureBranchStockroomLocation,
+  ensureInventoryItem,
+  inferItemTypeFromCode,
+  recordLotMovement,
+  roundQty,
+  syncBranchIngredientStockProjection
+} from '../inventory/ledger.js';
+import { inventoryLots } from '../../db/domain4Schema.js';
 import { requireActiveMerchant, resolveRequestLocale } from '../tenancy/resolver.js';
 import {
   loadMerchantPricingContext,
@@ -836,7 +846,7 @@ export function registerPricingBundlesAndAvailabilityRoutes(
         throw notFound('LOCATION_NOT_FOUND', 'Pickup branch not found.');
       }
 
-      const [restrictions, equipment, ingredients, prodRows] = await Promise.all([
+      const [restrictions, equipment, ingredients, prodRows, availCtx] = await Promise.all([
         db
           .select()
           .from(productAvailabilityRestrictions)
@@ -863,13 +873,32 @@ export function registerPricingBundlesAndAvailabilityRoutes(
           )
           .orderBy(asc(branchIngredientStocks.ingredientName)),
         db
-          .select({ id: products.id, name: products.name })
+          .select({ id: products.id, slug: products.slug, name: products.name })
           .from(products)
-          .where(eq(products.merchantId, merchantId))
+          .where(and(eq(products.merchantId, merchantId), eq(products.isArchived, false)))
+          .orderBy(asc(products.sortOrder), asc(products.name)),
+        loadBranchAvailabilityContext(db, merchantId, [], branch.id)
       ]);
 
+      const recipeMap = await loadRecipeItemsForProducts(
+        db,
+        prodRows.map((p) => p.id)
+      );
       const prodNameById = new Map(prodRows.map((p) => [p.id, p.name]));
       const branchNameById = new Map(locations.map((l) => [l.id, l.name]));
+      const liveByCode = new Map(
+        availCtx.ingredientStocks.map((s) => [s.ingredientCode, s])
+      );
+      const productServings = prodRows.map((p) =>
+        calculateProductServingAvailability({
+          productId: p.id,
+          productSlug: p.slug,
+          productName: p.name,
+          recipeItems: recipeMap.get(p.id) ?? [],
+          ingredientStocks: availCtx.ingredientStocks,
+          hasBranchContext: true
+        })
+      );
 
       return {
         overview: {
@@ -895,24 +924,32 @@ export function registerPricingBundlesAndAvailabilityRoutes(
             equipmentName: e.equipmentName,
             isOperational: e.isOperational,
             note: e.note,
+            readinessSource: e.readinessSource,
+            manualOverrideActive: e.manualOverrideActive,
             updatedAt: e.updatedAt.toISOString()
           })),
-          ingredients: ingredients.map((s) => ({
-            id: s.id,
-            merchantId: s.merchantId,
-            branchId: s.branchId,
-            ingredientCode: s.ingredientCode,
-            ingredientName: s.ingredientName,
-            unit: s.unit as RecipeUnit,
-            onHandQuantity: s.onHandQuantity,
-            reservedQuantity: s.reservedQuantity,
-            availableQuantity: Math.max(0, s.onHandQuantity - s.reservedQuantity),
-            isTrackingEnabled: s.isTrackingEnabled,
-            updatedAt: s.updatedAt.toISOString()
-          })),
+          ingredients: ingredients.map((s) => {
+            const live = liveByCode.get(s.ingredientCode);
+            const onHand = live ? live.onHandQuantity : s.onHandQuantity;
+            const reserved = live ? live.reservedQuantity : s.reservedQuantity;
+            return {
+              id: s.id,
+              merchantId: s.merchantId,
+              branchId: s.branchId,
+              ingredientCode: s.ingredientCode,
+              ingredientName: s.ingredientName,
+              unit: s.unit as RecipeUnit,
+              onHandQuantity: onHand,
+              reservedQuantity: reserved,
+              availableQuantity: Math.max(0, Math.round((onHand - reserved) * 10000) / 10000),
+              isTrackingEnabled: s.isTrackingEnabled,
+              updatedAt: s.updatedAt.toISOString()
+            };
+          }),
+          productServings,
           openDependencies: [
-            'Live ERP / Inventory Domain ledger sync is open for a future operational domain; pilot staging controls read/write branch_ingredient_stocks.',
-            'Live kitchen IoT telemetry for espresso machines & blenders is open for downstream operational domains; pilot toggle operates branch_equipment_status.'
+            'Domain 4 authoritative lot & movement ledger active (branch_ingredient_stocks stays synchronized with inventory_lots).',
+            'Equipment health telemetry & local simulator active; physical IoT hardware remains unverified until live bar hardware is connected.'
           ]
         }
       };
@@ -1052,31 +1089,136 @@ export function registerPricingBundlesAndAvailabilityRoutes(
       throw notFound('LOCATION_NOT_FOUND', 'Branch not found.');
     }
 
-    const [saved] = await db
-      .insert(branchIngredientStocks)
-      .values({
+    const now = new Date();
+    const saved = await db.transaction(async (tx) => {
+      const loc = await ensureBranchStockroomLocation(tx, merchantId, body.branchId);
+      const item = await ensureInventoryItem(tx, merchantId, {
+        itemCode: body.ingredientCode,
+        itemName: body.ingredientName,
+        itemType: inferItemTypeFromCode(body.ingredientCode),
+        unit: body.unit
+      });
+
+      const existingLots = await tx
+        .select()
+        .from(inventoryLots)
+        .where(
+          and(
+            eq(inventoryLots.merchantId, merchantId),
+            eq(inventoryLots.locationId, loc.id),
+            eq(inventoryLots.itemCode, body.ingredientCode)
+          )
+        )
+        .for('update');
+
+      const otherOnHand = existingLots
+        .filter((l) => l.lotNumber !== 'MANUAL-PILOT' && l.status === 'available' && (!l.expiresAt || l.expiresAt > now))
+        .reduce((s, l) => s + l.quantityOnHand, 0);
+      const targetPilotOnHand = roundQty(Math.max(0, body.onHandQuantity - otherOnHand));
+      const pilotLot = existingLots.find((l) => l.lotNumber === 'MANUAL-PILOT');
+
+      if (pilotLot) {
+        const deltaOnHand = roundQty(targetPilotOnHand - pilotLot.quantityOnHand);
+        const deltaReserved = roundQty(body.reservedQuantity - pilotLot.quantityReserved);
+        await tx
+          .update(inventoryLots)
+          .set({
+            quantityOnHand: targetPilotOnHand,
+            quantityReserved: body.reservedQuantity,
+            status: targetPilotOnHand <= 1e-6 ? 'depleted' : 'available',
+            updatedAt: now
+          })
+          .where(eq(inventoryLots.id, pilotLot.id));
+
+        if (Math.abs(deltaOnHand) > 1e-6 || Math.abs(deltaReserved) > 1e-6) {
+          await recordLotMovement(tx, {
+            merchantId,
+            locationId: loc.id,
+            branchId: body.branchId,
+            itemId: item.id,
+            itemCode: body.ingredientCode,
+            lotId: pilotLot.id,
+            movementType: 'manual_adjustment',
+            quantityDelta: deltaOnHand,
+            reservedDelta: deltaReserved,
+            resultingOnHand: targetPilotOnHand,
+            resultingReserved: body.reservedQuantity,
+            unitCostMicroCents: pilotLot.unitCostMicroCents,
+            valuationMethod: 'fifo',
+            referenceType: 'pilot_availability_set',
+            referenceId: pilotLot.id,
+            idempotencyKey: `pilot-set:${pilotLot.id}:${now.getTime()}:${Math.random().toString(36).slice(2, 7)}`,
+            reason: 'Pilot ingredient stock update',
+            actorUserId: scoped.staff.staffUserId
+          });
+        }
+      } else {
+        const [createdLot] = await tx
+          .insert(inventoryLots)
+          .values({
+            merchantId,
+            locationId: loc.id,
+            branchId: body.branchId,
+            itemId: item.id,
+            itemCode: body.ingredientCode,
+            lotNumber: 'MANUAL-PILOT',
+            sourceType: 'manual_adjustment',
+            status: targetPilotOnHand <= 1e-6 ? 'depleted' : 'available',
+            initialQuantity: targetPilotOnHand,
+            quantityOnHand: targetPilotOnHand,
+            quantityReserved: body.reservedQuantity,
+            unitCostMicroCents: item.defaultUnitCostMicroCents,
+            costStatus: item.costStatus,
+            createdByUserId: scoped.staff.staffUserId
+          })
+          .returning();
+
+        if (createdLot && (targetPilotOnHand > 0 || body.reservedQuantity > 0)) {
+          await recordLotMovement(tx, {
+            merchantId,
+            locationId: loc.id,
+            branchId: body.branchId,
+            itemId: item.id,
+            itemCode: body.ingredientCode,
+            lotId: createdLot.id,
+            movementType: 'manual_adjustment',
+            quantityDelta: targetPilotOnHand,
+            reservedDelta: body.reservedQuantity,
+            resultingOnHand: targetPilotOnHand,
+            resultingReserved: body.reservedQuantity,
+            unitCostMicroCents: createdLot.unitCostMicroCents,
+            valuationMethod: 'fifo',
+            referenceType: 'pilot_availability_set',
+            referenceId: createdLot.id,
+            idempotencyKey: `pilot-init:${createdLot.id}:${now.getTime()}`,
+            reason: 'Pilot ingredient stock initialized',
+            actorUserId: scoped.staff.staffUserId
+          });
+        }
+      }
+
+      await syncBranchIngredientStockProjection(tx, {
         merchantId,
         branchId: body.branchId,
-        ingredientCode: body.ingredientCode,
-        ingredientName: body.ingredientName,
+        itemCode: body.ingredientCode,
+        itemName: body.ingredientName,
         unit: body.unit,
-        onHandQuantity: body.onHandQuantity,
-        reservedQuantity: body.reservedQuantity,
-        isTrackingEnabled: body.isTrackingEnabled,
-        updatedAt: new Date()
-      })
-      .onConflictDoUpdate({
-        target: [branchIngredientStocks.branchId, branchIngredientStocks.ingredientCode],
-        set: {
-          ingredientName: body.ingredientName,
-          unit: body.unit,
-          onHandQuantity: body.onHandQuantity,
-          reservedQuantity: body.reservedQuantity,
-          isTrackingEnabled: body.isTrackingEnabled,
-          updatedAt: new Date()
-        }
-      })
-      .returning();
+        forceTrackingEnabled: body.isTrackingEnabled,
+        now
+      });
+
+      const [row] = await tx
+        .select()
+        .from(branchIngredientStocks)
+        .where(
+          and(
+            eq(branchIngredientStocks.branchId, body.branchId),
+            eq(branchIngredientStocks.ingredientCode, body.ingredientCode)
+          )
+        )
+        .limit(1);
+      return row!;
+    });
 
     return {
       ingredient: {

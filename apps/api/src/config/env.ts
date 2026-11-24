@@ -83,7 +83,16 @@ const envSchema = z.object({
   SUPABASE_STORAGE_BUCKET: z.string().trim().min(1).default('drink-images'),
   OPA_URL: z.string().trim().url().optional(),
   OPA_POLICY_PATH: z.string().trim().min(1).default('/v1/data/coffee/rbac'),
+  EQUIPMENT_TELEMETRY_SECRET: z.string().trim().min(1).optional(),
+  CRON_SECRET: z.string().trim().min(1).optional(),
   ALLOW_SYNTHETIC_TAX_RULES: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((v) => (v === undefined ? undefined : v === 'true'))
+  ),
+  ALLOW_STAGING_LOYALTY_RULES: z.preprocess(
     (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
     z
       .enum(['true', 'false'])
@@ -107,6 +116,7 @@ export type AppEnv = Omit<
   BETTER_AUTH_SECRET: string;
   COOKIE_SECURE: boolean;
   ALLOW_SYNTHETIC_TAX_RULES: boolean;
+  ALLOW_STAGING_LOYALTY_RULES: boolean;
 };
 
 export function parseEnv(source: Record<string, string | undefined>): AppEnv {
@@ -140,6 +150,8 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
   const resolvedCookieSecure = parsed.COOKIE_SECURE ?? parsed.NODE_ENV === 'production';
   const allowSyntheticTaxRules =
     parsed.ALLOW_SYNTHETIC_TAX_RULES ?? parsed.NODE_ENV !== 'production';
+  const allowStagingLoyaltyRules =
+    parsed.ALLOW_STAGING_LOYALTY_RULES ?? parsed.NODE_ENV !== 'production';
 
   const originSet = new Set(
     parsed.FRONTEND_ORIGIN.split(',')
@@ -197,6 +209,9 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
     SUPABASE_STORAGE_BUCKET: parsed.SUPABASE_STORAGE_BUCKET,
     OPA_URL: parsed.OPA_URL,
     OPA_POLICY_PATH: parsed.OPA_POLICY_PATH,
-    ALLOW_SYNTHETIC_TAX_RULES: allowSyntheticTaxRules
+    EQUIPMENT_TELEMETRY_SECRET: parsed.EQUIPMENT_TELEMETRY_SECRET,
+    CRON_SECRET: parsed.CRON_SECRET,
+    ALLOW_SYNTHETIC_TAX_RULES: allowSyntheticTaxRules,
+    ALLOW_STAGING_LOYALTY_RULES: allowStagingLoyaltyRules
   };
 }

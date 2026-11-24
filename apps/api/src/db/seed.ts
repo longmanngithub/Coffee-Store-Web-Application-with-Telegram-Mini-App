@@ -7,8 +7,15 @@ import { createBetterAuth, hashBetterAuthPassword } from '../lib/auth.js';
 import { noopEmailSender } from '../lib/email.js';
 import { resolveBannerImagePath, resolveProductImagePath } from '../lib/storage.js';
 import { ensureKampotMerchant, runDomain1Backfill } from './backfillDomain1.js';
+import { KAMPOT_MERCHANT_ID } from './merchantsSchema.js';
 import { createDb, type AppDb } from './client.js';
 import { BANNER_SEEDS, CATEGORY_SEEDS, DRINK_SEEDS } from './drinksCatalog.js';
+import {
+  getRequiredEquipmentForDrink,
+  seedCatalogRecipesAndInventoryItems,
+  seedRealisticBranchInventoryLedger
+} from './seedInventory.js';
+import { seedDomain5LoyaltyDefaults } from '../modules/loyalty/service.js';
 import {
   DEFAULT_BANNERS_SEED_ASSETS_DIR,
   DEFAULT_DRINKS_SEED_ASSETS_DIR,
@@ -28,7 +35,11 @@ import {
   storeSettings
 } from './schema.js';
 
-export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
+export async function seedDatabase(
+  db: AppDb,
+  env: AppEnv,
+  options: { seedRealisticInventory?: boolean; maxInventoryBranches?: number } = {}
+): Promise<void> {
   await ensureKampotMerchant(db);
 
   // 1. Store settings singleton
@@ -1082,6 +1093,7 @@ export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
         basePriceCents: drink.basePriceCents,
         currency: 'USD',
         temperatureMode: drink.temperatureMode,
+        requiredEquipmentCodesJson: getRequiredEquipmentForDrink(drink),
         isAvailable: true,
         isArchived: false,
         sortOrder: drink.sortOrder
@@ -1232,6 +1244,17 @@ export async function seedDatabase(db: AppDb, env: AppEnv): Promise<void> {
   }
 
   await runDomain1Backfill(db);
+  await seedDomain5LoyaltyDefaults(db, KAMPOT_MERCHANT_ID);
+  await seedCatalogRecipesAndInventoryItems(db, valueIdByKey, productIdBySlug);
+  const shouldSeedLedger =
+    options.seedRealisticInventory !== undefined
+      ? options.seedRealisticInventory
+      : env.NODE_ENV !== 'test';
+  if (shouldSeedLedger) {
+    await seedRealisticBranchInventoryLedger(db, {
+      maxBranches: options.maxInventoryBranches
+    });
+  }
 }
 
 const isDirectEntry =

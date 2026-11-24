@@ -20,6 +20,11 @@ import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import {
+  broadcastInventoryAndAvailabilityChange,
+  invalidateInventoryAndAvailabilityQueries,
+  useInventoryLiveSync
+} from '../../lib/inventorySync.js';
 
 export function StaffPosPage() {
   const qc = useQueryClient();
@@ -55,6 +60,7 @@ export function StaffPosPage() {
 
   const branches = locationsQuery.data?.locations ?? [];
   const activeBranchId = selectedBranchId || branches.find((b) => b.isDefault)?.id || branches[0]?.id || '';
+  useInventoryLiveSync(true, activeBranchId || null);
 
   const menuQuery = useQuery({
     queryKey: ['menu', activeBranchId],
@@ -100,6 +106,8 @@ export function StaffPosPage() {
       void qc.invalidateQueries({ queryKey: ['staff-kds'] });
       void qc.invalidateQueries({ queryKey: ['staff-registers'] });
       void qc.invalidateQueries({ queryKey: ['staff-reconciliation'] });
+      invalidateInventoryAndAvailabilityQueries(qc);
+      broadcastInventoryAndAvailabilityChange('staff_pos_order');
     },
     onError: (err) => {
       const msg = err instanceof ApiClientError ? err.message : 'Unable to place POS order.';
@@ -502,46 +510,77 @@ export function StaffPosPage() {
         <div className="space-y-6">
           {/* Reconciliation Summary */}
           {recon ? (
-            <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="surface-card rounded-2xl border p-4" style={{ borderColor: 'var(--border-subtle)' }}>
-                <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  Verified Cash
+            <div className="space-y-3">
+              {recon.ambiguousLegacyPassSettlementsCount && recon.ambiguousLegacyPassSettlementsCount > 0 ? (
+                <div
+                  className="rounded-xl border px-3.5 py-2.5 text-[0.8125rem] font-medium"
+                  style={{
+                    backgroundColor: 'var(--signal-preparing-bg)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--signal-preparing)'
+                  }}
+                >
+                  {recon.ambiguousLegacyPassSettlementsCount} legacy verified pass settlement(s) require manual finance review.
                 </div>
-                <div className="mt-1 tabular-nums text-[1.25rem] font-extrabold">
-                  {formatUsdCents(recon.verifiedCashCents)}
+              ) : null}
+              <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="surface-card rounded-2xl border p-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    Verified Cash (Drinks + Passes)
+                  </div>
+                  <div className="mt-1 tabular-nums text-[1.25rem] font-extrabold">
+                    {formatUsdCents(recon.verifiedCashCents)}
+                  </div>
+                  <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                    Drinks {formatUsdCents(recon.drinkSalesCashCents ?? recon.verifiedCashCents)} · Passes{' '}
+                    {formatUsdCents(recon.prepaidPassCashCents ?? 0)}
+                  </div>
                 </div>
-              </div>
-              <div className="surface-card rounded-2xl border p-4" style={{ borderColor: 'var(--border-subtle)' }}>
-                <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  Verified KHQR (External + CutLuy)
+                <div className="surface-card rounded-2xl border p-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    Verified KHQR (External + CutLuy)
+                  </div>
+                  <div className="mt-1 tabular-nums text-[1.25rem] font-extrabold">
+                    {formatUsdCents(recon.verifiedExternalKhqrCents + recon.verifiedCutluyKhqrCents)}
+                  </div>
+                  <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                    Drinks{' '}
+                    {formatUsdCents(
+                      (recon.drinkSalesExternalKhqrCents ?? recon.verifiedExternalKhqrCents) +
+                        (recon.drinkSalesCutluyKhqrCents ?? recon.verifiedCutluyKhqrCents)
+                    )}{' '}
+                    · Passes{' '}
+                    {formatUsdCents(
+                      (recon.prepaidPassExternalKhqrCents ?? 0) + (recon.prepaidPassCutluyKhqrCents ?? 0)
+                    )}
+                  </div>
                 </div>
-                <div className="mt-1 tabular-nums text-[1.25rem] font-extrabold">
-                  {formatUsdCents(recon.verifiedExternalKhqrCents + recon.verifiedCutluyKhqrCents)}
+                <div className="surface-card rounded-2xl border p-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    Prepaid Pass Collections &amp; Refunds
+                  </div>
+                  <div className="mt-1 tabular-nums text-[1.25rem] font-extrabold">
+                    {formatUsdCents(recon.netPrepaidPassCents ?? 0)}
+                  </div>
+                  <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                    Gross {formatUsdCents(recon.prepaidPassVerifiedCents ?? 0)} · Refunded{' '}
+                    {formatUsdCents(recon.prepaidPassRefundedCents ?? 0)}
+                  </div>
                 </div>
-              </div>
-              <div className="surface-card rounded-2xl border p-4" style={{ borderColor: 'var(--border-subtle)' }}>
-                <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  Net Real Revenue (After Refunds)
+                <div className="surface-card rounded-2xl border p-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    Net Real Revenue (After Refunds)
+                  </div>
+                  <div className="mt-1 tabular-nums text-[1.25rem] font-extrabold" style={{ color: 'var(--accent-primary)' }}>
+                    {formatUsdCents(recon.netVerifiedRealRevenueCents)}
+                  </div>
+                  <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                    Refunded: {formatUsdCents(recon.refundedRealCents)} · Sandbox excluded:{' '}
+                    {formatUsdCents(recon.excludedSandboxCents)} · {recon.excludedSandboxCount} test order(s) isolated
+                  </div>
                 </div>
-                <div className="mt-1 tabular-nums text-[1.25rem] font-extrabold" style={{ color: 'var(--accent-primary)' }}>
-                  {formatUsdCents(recon.netVerifiedRealRevenueCents)}
-                </div>
-                <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                  Refunded: {formatUsdCents(recon.refundedRealCents)}
-                </div>
-              </div>
-              <div className="surface-card rounded-2xl border p-4" style={{ borderColor: 'var(--border-subtle)' }}>
-                <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  Sandbox Test (Excluded)
-                </div>
-                <div className="mt-1 tabular-nums text-[1.25rem] font-extrabold">
-                  {formatUsdCents(recon.excludedSandboxCents)}
-                </div>
-                <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                  {recon.excludedSandboxCount} test order(s) isolated
-                </div>
-              </div>
-            </section>
+              </section>
+            </div>
           ) : null}
 
           {/* Open New Register Session */}

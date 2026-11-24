@@ -504,3 +504,172 @@ export const BRANCH_THROTTLE_STATUSES = [
   'closed'
 ] as const;
 export type BranchThrottleStatus = (typeof BRANCH_THROTTLE_STATUSES)[number];
+
+// ---------------------------------------------------------------------------
+// Domain 4 — Inventory, Procurement & Equipment Enums
+// ---------------------------------------------------------------------------
+
+export const INVENTORY_ITEM_TYPES = ['ingredient', 'packaging', 'prepared_item'] as const;
+export type InventoryItemType = (typeof INVENTORY_ITEM_TYPES)[number];
+
+export const INVENTORY_LOCATION_TYPES = ['branch_stockroom', 'central_warehouse'] as const;
+export type InventoryLocationType = (typeof INVENTORY_LOCATION_TYPES)[number];
+
+export const INVENTORY_LOT_STATUSES = ['available', 'quarantined', 'expired', 'depleted'] as const;
+export type InventoryLotStatus = (typeof INVENTORY_LOT_STATUSES)[number];
+
+export const INVENTORY_VALUATION_METHODS = ['fifo', 'weighted_average'] as const;
+export type InventoryValuationMethod = (typeof INVENTORY_VALUATION_METHODS)[number];
+
+export const INVENTORY_COST_STATUSES = ['resolved', 'unresolved_opening_cost'] as const;
+export type InventoryCostStatus = (typeof INVENTORY_COST_STATUSES)[number];
+
+export const INVENTORY_MOVEMENT_TYPES = [
+  'opening_balance_reconciliation',
+  'purchase_receipt',
+  'order_reserve',
+  'order_release',
+  'order_consume',
+  'order_packaging_substitute',
+  'batch_consume',
+  'batch_produce',
+  'transfer_dispatch',
+  'transfer_receive',
+  'transfer_discrepancy',
+  'waste_deduction',
+  'waste_already_consumed_log',
+  'count_adjustment',
+  'manual_adjustment',
+  'cost_correction'
+] as const;
+export type InventoryMovementType = (typeof INVENTORY_MOVEMENT_TYPES)[number];
+
+export const PURCHASE_ORDER_STATUSES = [
+  'draft',
+  'submitted',
+  'approved',
+  'partially_received',
+  'received',
+  'canceled'
+] as const;
+export type PurchaseOrderStatus = (typeof PURCHASE_ORDER_STATUSES)[number];
+
+export const PURCHASE_RECEIPT_QUALITY_STATUSES = [
+  'accepted',
+  'quarantined',
+  'rejected'
+] as const;
+export type PurchaseReceiptQualityStatus = (typeof PURCHASE_RECEIPT_QUALITY_STATUSES)[number];
+
+export const STOCK_TRANSFER_STATUSES = [
+  'requested',
+  'approved',
+  'in_transit',
+  'partially_received',
+  'received',
+  'canceled'
+] as const;
+export type StockTransferStatus = (typeof STOCK_TRANSFER_STATUSES)[number];
+
+export const INVENTORY_WASTE_REASONS = [
+  'expired',
+  'damaged',
+  'preparation_waste',
+  'spoilage',
+  'count_variance',
+  'transit_discrepancy'
+] as const;
+export type InventoryWasteReason = (typeof INVENTORY_WASTE_REASONS)[number];
+
+export const INVENTORY_COUNT_STATUSES = ['draft', 'submitted', 'approved', 'rejected'] as const;
+export type InventoryCountStatus = (typeof INVENTORY_COUNT_STATUSES)[number];
+
+export const EQUIPMENT_OPERATIONAL_STATUSES = [
+  'operational',
+  'degraded',
+  'offline',
+  'maintenance_override'
+] as const;
+export type EquipmentOperationalStatus = (typeof EQUIPMENT_OPERATIONAL_STATUSES)[number];
+
+export const EQUIPMENT_READINESS_SOURCES = [
+  'manual_override',
+  'telemetry',
+  'simulator'
+] as const;
+export type EquipmentReadinessSource = (typeof EQUIPMENT_READINESS_SOURCES)[number];
+
+export const EQUIPMENT_SIMULATION_SCENARIOS = [
+  'outage',
+  'degraded',
+  'stale',
+  'duplicate',
+  'out_of_order',
+  'recovery'
+] as const;
+export type EquipmentSimulationScenario = (typeof EQUIPMENT_SIMULATION_SCENARIOS)[number];
+
+export const PRODUCT_SERVING_AVAILABILITY_STATUSES = [
+  'confirmed',
+  'missing_recipe',
+  'untracked_ingredients',
+  'out_of_stock',
+  'branch_not_selected'
+] as const;
+export type ProductServingAvailabilityStatus = (typeof PRODUCT_SERVING_AVAILABILITY_STATUSES)[number];
+
+export const LOYALTY_EARN_MILESTONES = ['verified_pickup', 'paid'] as const;
+export type LoyaltyEarnMilestone = (typeof LOYALTY_EARN_MILESTONES)[number];
+
+export const PASS_FINALIZE_MILESTONES = ['preparing', 'verified_pickup'] as const;
+export type PassFinalizeMilestone = (typeof PASS_FINALIZE_MILESTONES)[number];
+
+export const PASS_NOSHOW_POLICIES = ['forfeit', 'release'] as const;
+export type PassNoShowPolicy = (typeof PASS_NOSHOW_POLICIES)[number];
+
+export const ALREADY_REDEEMED_PASS_REFUND_POLICIES = [
+  'block_pending_approval',
+  'pro_rata_credit',
+  'full_refund_revoke'
+] as const;
+export type AlreadyRedeemedPassRefundPolicy =
+  (typeof ALREADY_REDEEMED_PASS_REFUND_POLICIES)[number];
+
+export const LOYALTY_LEDGER_ENTRY_TYPES = [
+  'earn_order',
+  'redeem_reserve',
+  'redeem_finalize',
+  'redeem_release',
+  'stamp_reward_claim',
+  'refund_clawback',
+  'expire',
+  'staff_adjustment'
+] as const;
+export type LoyaltyLedgerEntryType = (typeof LOYALTY_LEDGER_ENTRY_TYPES)[number];
+
+export const PASS_PLAN_TYPES = ['drink_pass', 'membership'] as const;
+export type PassPlanType = (typeof PASS_PLAN_TYPES)[number];
+
+export const STAMP_REWARD_TYPES = ['single_drink_pass', 'bonus_points'] as const;
+export type StampRewardType = (typeof STAMP_REWARD_TYPES)[number];
+
+export const PASS_SOURCE_TYPES = ['pass_purchase', 'stamp_reward'] as const;
+export type PassSourceType = (typeof PASS_SOURCE_TYPES)[number];
+
+export const CUSTOMER_PASS_STATUSES = [
+  'active',
+  'exhausted',
+  'expired',
+  'revoked_refunded',
+  'carried_over'
+] as const;
+export type CustomerPassStatus = (typeof CUSTOMER_PASS_STATUSES)[number];
+
+export const PASS_REDEMPTION_STATUSES = [
+  'reserved',
+  'finalized',
+  'released',
+  'forfeited',
+  'reversed'
+] as const;
+export type PassRedemptionStatus = (typeof PASS_REDEMPTION_STATUSES)[number];

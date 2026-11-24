@@ -41,6 +41,7 @@ import {
   storeSettings
 } from '../../db/schema.js';
 import {
+  computeOptionGroupServingLimits,
   evaluateUnifiedProductAvailability,
   loadBranchAvailabilityContext,
   type UnifiedAvailabilityResult,
@@ -396,6 +397,7 @@ export async function loadProductSummaries(
     branchId?: string;
     hideBranchUnavailable?: boolean;
     enforceAvailabilityWindow?: boolean;
+    includeStaffServingDetails?: boolean;
     now?: Date;
     search?: string;
   } = {}
@@ -528,6 +530,10 @@ export async function loadProductSummaries(
       endsAt: r.product.endsAt ? r.product.endsAt.toISOString() : null,
       outsideAvailabilityWindow: avail.outsideWindow,
       availabilityWindowLabel: avail.windowLabel,
+      servingsRemaining: avail.servings.servingsRemaining,
+      maxOrderableQuantity: avail.isAvailable ? avail.servings.maxOrderableQuantity : 0,
+      servingStatus: avail.servings.servingStatus,
+      ...(options.includeStaffServingDetails ? { servingAvailability: avail.servings } : {}),
       translationsJson: r.product.translationsJson ?? null
     };
   });
@@ -648,6 +654,8 @@ export async function loadProductDetailBySlugOrId(
     includeArchived?: boolean;
     locale?: SupportedLocale;
     branchId?: string;
+    optionValueIds?: string[];
+    optionQuantities?: Record<string, number>;
     enforceAvailabilityWindow?: boolean;
     now?: Date;
   }
@@ -722,7 +730,14 @@ export async function loadProductDetailBySlugOrId(
     now
   });
 
-  const groups = groupMap.get(row.product.id) ?? [];
+  const groups = computeOptionGroupServingLimits({
+    optionGroups: groupMap.get(row.product.id) ?? [],
+    recipeItems: recipeMap.get(row.product.id) ?? [],
+    ingredientStocks: availCtx.ingredientStocks,
+    branchId: branch?.id,
+    selectedOptionValueIds: lookup.optionValueIds,
+    optionQuantities: lookup.optionQuantities
+  });
   const recipeItems = recipeMap.get(row.product.id) ?? [];
   const restrictions = availCtx.restrictionsByProductId.get(row.product.id) ?? [];
 
@@ -745,6 +760,8 @@ export async function loadProductDetailBySlugOrId(
     equipmentStatuses: availCtx.equipmentStatuses,
     ingredientStocks: availCtx.ingredientStocks,
     recipeItems,
+    optionValueIds: lookup.optionValueIds,
+    optionQuantities: lookup.optionQuantities,
     enforceWindow,
     now
   });
@@ -792,6 +809,9 @@ export async function loadProductDetailBySlugOrId(
     endsAt: row.product.endsAt ? row.product.endsAt.toISOString() : null,
     outsideAvailabilityWindow: availability.outsideWindow,
     availabilityWindowLabel: availability.windowLabel,
+    servingsRemaining: availability.servings.servingsRemaining,
+    maxOrderableQuantity: availability.isAvailable ? availability.servings.maxOrderableQuantity : 0,
+    servingStatus: availability.servings.servingStatus,
     translationsJson: row.product.translationsJson ?? null,
     optionGroups: groups,
     recipeItems

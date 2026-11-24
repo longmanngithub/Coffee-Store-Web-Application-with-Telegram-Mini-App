@@ -26,7 +26,7 @@ import {
   type PointerEvent as ReactPointerEvent
 } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
-import { formatUsdCents, type OrderStatus } from '@coffee/shared';
+import { computeOrderReceiptSummary, formatMoney, formatUsdCents, type OrderStatus } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
@@ -434,24 +434,8 @@ export function OrderDetailPage() {
     order.cancelReason
   );
   const placedDateLabel = formatOrderDate(order.paidAt ?? order.createdAt);
-
-  const paymentProviderLabel =
-    order.latestPayment?.provider === 'cutluy'
-      ? 'CutLuy KHQR'
-      : order.latestPayment?.provider === 'cash'
-        ? 'Counter Cash'
-        : order.latestPayment?.provider === 'external_khqr'
-          ? 'External KHQR'
-          : 'Stripe Sandbox';
-
-  const paymentStripLabel =
-    order.status === 'pending_payment'
-      ? `Payment pending · ${paymentProviderLabel}`
-      : order.status === 'canceled'
-        ? order.paidAt || order.latestPayment?.status === 'succeeded'
-          ? `Paid with ${paymentProviderLabel} · Canceled`
-          : 'Unpaid · Order canceled'
-        : `Paid with ${paymentProviderLabel}`;
+  const receiptSummary = computeOrderReceiptSummary(order);
+  const paymentStripLabel = receiptSummary.orderDetailPaymentStripLabel;
 
   const baseTranslatePx = sheetCollapsed ? collapseTravelPx : 0;
   const currentTranslatePx = Math.max(-28, baseTranslatePx + dragOffsetPx);
@@ -831,7 +815,10 @@ export function OrderDetailPage() {
             <div className="flex items-baseline justify-between gap-4 pt-1">
               <dt style={{ color: 'var(--text-secondary)' }}>Total (incl. tax)</dt>
               <dd className="tabular-nums text-[0.9375rem] font-extrabold">
-                {formatUsdCents(order.totalCents)}
+                {formatUsdCents(receiptSummary.netTotalCents)}
+                {receiptSummary.checkoutCurrency === 'KHR' && receiptSummary.khrTotalRiel !== null
+                  ? ` (${formatMoney(receiptSummary.khrTotalRiel, 'KHR')})`
+                  : ''}
               </dd>
             </div>
           </dl>
@@ -930,13 +917,97 @@ export function OrderDetailPage() {
                   <div className="flex items-center justify-between">
                     <span style={{ color: 'var(--text-secondary)' }}>Subtotal</span>
                     <span className="tabular-nums font-medium">
-                      {formatUsdCents(order.subtotalCents)}
+                      {formatUsdCents(receiptSummary.subtotalCents)}
                     </span>
                   </div>
+                  {receiptSummary.discountCents > 0 ? (
+                    <div className="flex items-center justify-between">
+                      <span style={{ color: 'var(--accent-primary)' }}>Discount</span>
+                      <span className="tabular-nums font-medium" style={{ color: 'var(--accent-primary)' }}>
+                        -{formatUsdCents(receiptSummary.discountCents)}
+                      </span>
+                    </div>
+                  ) : null}
+                  {receiptSummary.serviceChargeCents > 0 ? (
+                    <div className="flex items-center justify-between">
+                      <span style={{ color: 'var(--text-secondary)' }}>Service charge</span>
+                      <span className="tabular-nums font-medium">
+                        +{formatUsdCents(receiptSummary.serviceChargeCents)}
+                      </span>
+                    </div>
+                  ) : null}
+                  {receiptSummary.exclusiveTaxCents > 0 ? (
+                    <div className="flex items-center justify-between">
+                      <span style={{ color: 'var(--text-secondary)' }}>Tax (exclusive)</span>
+                      <span className="tabular-nums font-medium">
+                        +{formatUsdCents(receiptSummary.exclusiveTaxCents)}
+                      </span>
+                    </div>
+                  ) : null}
+                  {receiptSummary.inclusiveTaxCents > 0 ? (
+                    <div className="flex items-center justify-between">
+                      <span style={{ color: 'var(--text-secondary)' }}>Incl. tax included</span>
+                      <span className="tabular-nums font-medium">
+                        {formatUsdCents(receiptSummary.inclusiveTaxCents)}
+                      </span>
+                    </div>
+                  ) : null}
+                  {receiptSummary.tipCents > 0 ? (
+                    <div className="flex items-center justify-between">
+                      <span style={{ color: 'var(--text-secondary)' }}>Barista tip</span>
+                      <span className="tabular-nums font-medium">
+                        +{formatUsdCents(receiptSummary.tipCents)}
+                      </span>
+                    </div>
+                  ) : null}
+                  {receiptSummary.passCoveredCents > 0 ? (
+                    <div className="flex items-center justify-between">
+                      <span style={{ color: 'var(--accent-primary)' }}>
+                        Pass coverage
+                        {receiptSummary.passDrinksCovered
+                          ? ` (${receiptSummary.passDrinksCovered} drink)`
+                          : ''}
+                      </span>
+                      <span className="tabular-nums font-medium" style={{ color: 'var(--accent-primary)' }}>
+                        -{formatUsdCents(receiptSummary.passCoveredCents)}
+                      </span>
+                    </div>
+                  ) : null}
+                  {receiptSummary.loyaltyDiscountCents > 0 ? (
+                    <div className="flex items-center justify-between">
+                      <span style={{ color: 'var(--accent-primary)' }}>
+                        Loyalty points discount
+                        {receiptSummary.redeemedPoints ? ` (${receiptSummary.redeemedPoints} pts)` : ''}
+                      </span>
+                      <span className="tabular-nums font-medium" style={{ color: 'var(--accent-primary)' }}>
+                        -{formatUsdCents(receiptSummary.loyaltyDiscountCents)}
+                      </span>
+                    </div>
+                  ) : null}
+                  {receiptSummary.unattributedLegacyBenefitCents > 0 ? (
+                    <div className="flex items-center justify-between">
+                      <span style={{ color: 'var(--accent-primary)' }}>Pass / reward credit</span>
+                      <span className="tabular-nums font-medium" style={{ color: 'var(--accent-primary)' }}>
+                        -{formatUsdCents(receiptSummary.unattributedLegacyBenefitCents)}
+                      </span>
+                    </div>
+                  ) : null}
                   <div className="flex items-center justify-between">
                     <span style={{ color: 'var(--text-secondary)' }}>Pickup fee</span>
                     <span className="font-semibold" style={{ color: 'var(--accent-primary)' }}>
                       Free
+                    </span>
+                  </div>
+                  <div
+                    className="flex items-center justify-between border-t pt-2 font-bold"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <span>Total</span>
+                    <span className="tabular-nums">
+                      {formatUsdCents(receiptSummary.netTotalCents)}
+                      {receiptSummary.checkoutCurrency === 'KHR' && receiptSummary.khrTotalRiel !== null
+                        ? ` (${formatMoney(receiptSummary.khrTotalRiel, 'KHR')})`
+                        : ''}
                     </span>
                   </div>
                 </div>
@@ -955,7 +1026,10 @@ export function OrderDetailPage() {
                     <span>{paymentStripLabel}</span>
                   </div>
                   <span className="tabular-nums font-bold">
-                    {formatUsdCents(order.totalCents)}
+                    {formatUsdCents(receiptSummary.netTotalCents)}
+                    {receiptSummary.checkoutCurrency === 'KHR' && receiptSummary.khrTotalRiel !== null
+                      ? ` (${formatMoney(receiptSummary.khrTotalRiel, 'KHR')})`
+                      : ''}
                   </span>
                 </div>
               </div>

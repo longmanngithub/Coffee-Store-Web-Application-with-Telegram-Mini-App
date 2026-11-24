@@ -17,6 +17,11 @@ import { CartPageSkeleton } from '../../design-system/PageSkeletons.js';
 import { QuantityStepper } from '../../design-system/QuantityStepper.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import {
+  broadcastInventoryAndAvailabilityChange,
+  invalidateInventoryAndAvailabilityQueries,
+  useInventoryLiveSync
+} from '../../lib/inventorySync.js';
 import { buildMerchantPath } from '../../lib/tenantPath.js';
 import { usePlatform } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
@@ -34,6 +39,7 @@ export function CartPage() {
   const branchId = selectedLocation?.id;
   const activeSlug = merchantSlug ?? 'kampot-coffee';
   const { showToast } = useToast();
+  useInventoryLiveSync(true, branchId);
   const [guestStarting, setGuestStarting] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<CartItemDto | null>(null);
   const [removeBundleTarget, setRemoveBundleTarget] = useState<{
@@ -484,6 +490,7 @@ export function CartPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <QuantityStepper
                         value={entry.quantity}
+                        max={Math.max(1, Math.min(...entry.items.map((it) => it.maxOrderableQuantity ?? 20)))}
                         disabled={updateQtyMutation.isPending}
                         onChange={(next) =>
                           updateQtyMutation.mutate({ itemId: leadItem.id, quantity: next })
@@ -619,6 +626,7 @@ export function CartPage() {
                       <div className="flex items-center justify-between gap-2 pt-1">
                         <QuantityStepper
                           value={item.quantity}
+                          max={Math.max(1, item.maxOrderableQuantity ?? 20)}
                           disabled={updateQtyMutation.isPending}
                           onChange={(next) =>
                             updateQtyMutation.mutate({ itemId: item.id, quantity: next })

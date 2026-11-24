@@ -1,4 +1,6 @@
 import {
+  Award,
+  Boxes,
   Calculator,
   ClipboardList,
   Flame,
@@ -106,6 +108,8 @@ export function StaffShell() {
     { to: toStaff('/kds'), label: 'Barista KDS', icon: Flame },
     { to: toStaff('/pos'), label: 'Counter POS', icon: Calculator },
     { to: toStaff('/availability'), label: 'Availability', icon: SlidersHorizontal },
+    { to: toStaff('/inventory'), label: 'Inventory & Ops', icon: Boxes },
+    { to: toStaff('/loyalty'), label: 'Loyalty & Passes', icon: Award },
     ...(canViewMenu ? [{ to: toStaff('/menu'), label: 'Menu & Pricing', icon: UtensilsCrossed }] : []),
     ...(canViewUsers ? [{ to: toStaff('/users'), label: 'Users', icon: Users }] : []),
     ...(canViewRoles ? [{ to: toStaff('/roles'), label: 'Roles & Permissions', icon: Shield }] : []),

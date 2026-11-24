@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
+  convertUsdCentsToKhrRiel,
   createOrderSchema,
   formatUsdCents,
   reorderSchema,
@@ -61,6 +62,15 @@ import {
 } from './operations.js';
 import { loadOrderDtoById, loadOrdersDtos } from './queries.js';
 import { syncOrderBranchStockLifecycle } from './stockLedger.js';
+import {
+  expireAbandonedUnpaidOrders,
+  getOrCreateInventoryPolicy,
+  snapshotOrderInventoryRequirements
+} from '../inventory/ledger.js';
+import {
+  evaluateLoyaltyAndPassPreview,
+  reserveOrderLoyaltyAndPass
+} from '../loyalty/service.js';
 
 export function registerOrderRoutes(
   fastify: FastifyInstance,
@@ -86,6 +96,22 @@ export function registerOrderRoutes(
         'UNSUPPORTED_CHECKOUT_CURRENCY',
         `${checkoutCurrency} is not enabled for ${merchant.name}.`
       );
+    }
+
+    // Independent bounded expiry cleanup before checkout capacity/stock checks so a full branch does not block releasing abandoned unpaid stock
+    const preCheckoutSweep = await db.transaction(async (sweepTx) =>
+      expireAbandonedUnpaidOrders(sweepTx, {
+        merchantId: merchant.merchantId,
+        branchId: body.pickupLocationId ?? undefined,
+        limit: 25
+      })
+    );
+    for (const sweptBranchId of preCheckoutSweep.expiredBranchIds) {
+      realtimeHub?.publishBranchAvailability({
+        merchantId: merchant.merchantId,
+        branchId: sweptBranchId,
+        reason: 'order.unpaid_expired'
+      });
     }
 
     const createdOrder = await db.transaction(async (tx) => {
@@ -198,6 +224,12 @@ export function registerOrderRoutes(
       }
 
       const now = new Date();
+      const inventoryPolicy = await getOrCreateInventoryPolicy(tx, merchant.merchantId);
+      const unpaidExpiresAt =
+        inventoryPolicy.unpaidOrderExpiryMinutes && inventoryPolicy.unpaidOrderExpiryMinutes > 0
+          ? new Date(now.getTime() + inventoryPolicy.unpaidOrderExpiryMinutes * 60_000)
+          : null;
+
       const itemIds = itemRows.map((i) => i.id);
       const [optRows] = await Promise.all([
         tx.select().from(cartItemOptions).where(inArray(cartItemOptions.cartItemId, itemIds))
@@ -249,6 +281,7 @@ export function registerOrderRoutes(
           equipmentStatuses: loaded.equipmentStatuses,
           ingredientStocks: loaded.ingredientStocks,
           recipeItems: loaded.recipeItems,
+          optionValueIds: itemOpts.map((o) => o.optionValueId),
           optionQuantities,
           quantity: item.quantity,
           now
@@ -373,6 +406,7 @@ export function registerOrderRoutes(
         pricedLines.push({
           productId: loaded.priceable.id,
           productName: loaded.priceable.name,
+          categorySlug: loaded.detail.categorySlug,
           basePriceCents: unitBaseCents,
           quantity: item.quantity,
           specialInstructions: item.specialInstructions,
@@ -403,6 +437,41 @@ export function registerOrderRoutes(
         throwOnBlockedSyntheticTax: true
       });
 
+      const loyaltyPreview =
+        body.passId || (body.redeemPoints && body.redeemPoints > 0)
+          ? await evaluateLoyaltyAndPassPreview(tx, {
+              merchantId: merchant.merchantId,
+              customerId: auth.customerId,
+              branchId: selectedLocation?.id ?? null,
+              passId: body.passId,
+              passDrinksToRedeem: body.passDrinksToRedeem,
+              redeemPoints: body.redeemPoints,
+              lines: pricedLines.map((l) => ({
+                productId: l.productId,
+                productName: l.productName,
+                categorySlug: l.categorySlug,
+                quantity: l.quantity,
+                baseUnitPriceCents: l.basePriceCents,
+                unitTotalPriceCents: l.pricing.unitTotalCents,
+                lineTotalCents: l.pricing.lineTotalCents
+              })),
+              originalTotalCents: breakdown.totalCents,
+              strictForCheckout: true,
+              allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
+              now
+            })
+          : null;
+
+      const finalTotalCents = loyaltyPreview ? loyaltyPreview.netTotalCents : breakdown.totalCents;
+      const finalCheckoutTotalMinor =
+        checkoutCurrency === 'KHR'
+          ? convertUsdCentsToKhrRiel(
+              finalTotalCents,
+              pricingCtx.exchangeRate.rate,
+              pricingCtx.exchangeRate.roundingStep
+            )
+          : finalTotalCents;
+
       const staleBreakdown = anyBundlePriceChanged
         ? calculateCheckoutBreakdown({
             currency: 'USD',
@@ -423,7 +492,7 @@ export function registerOrderRoutes(
         : null;
 
       if (
-        (body.expectedTotalCents !== undefined && body.expectedTotalCents !== breakdown.totalCents) ||
+        (body.expectedTotalCents !== undefined && body.expectedTotalCents !== finalTotalCents) ||
         (anyBundlePriceChanged &&
           body.expectedTotalCents === undefined &&
           staleBreakdown &&
@@ -438,6 +507,20 @@ export function registerOrderRoutes(
           }
         );
       }
+
+      const isPassOnlyZeroSale = Boolean(loyaltyPreview?.passOnlyZeroSale);
+      const savedPricingBreakdown = {
+        ...breakdown,
+        grossTotalCents: breakdown.totalCents,
+        passCoveredCents: loyaltyPreview?.passCoveredCents ?? 0,
+        passDrinksCovered: loyaltyPreview?.passDrinksCovered ?? 0,
+        passName: loyaltyPreview?.passName ?? null,
+        upgradeChargeCents: loyaltyPreview?.modifierAndSizeUpgradeCents ?? 0,
+        loyaltyDiscountCents: loyaltyPreview?.loyaltyDiscountCents ?? 0,
+        redeemedPoints: loyaltyPreview?.redeemedPoints ?? 0,
+        totalCents: finalTotalCents,
+        checkoutTotalMinor: finalCheckoutTotalMinor
+      };
 
       const seqRes = await tx.execute<{ seq: string | number }>(
         sql`SELECT nextval('order_number_seq') AS seq`
@@ -460,28 +543,33 @@ export function registerOrderRoutes(
           pickupLocationId: selectedLocation?.id ?? null,
           pickupLocationNameSnapshot: selectedLocation?.name ?? store.storeName,
           pickupLocationAddressSnapshot: selectedLocation?.address ?? store.pickupAddress,
-          status: 'pending_payment',
+          status: isPassOnlyZeroSale ? 'paid' : 'pending_payment',
           subtotalCents: breakdown.itemsSubtotalCents,
-          totalCents: breakdown.totalCents,
+          totalCents: finalTotalCents,
           currency: 'USD',
+          paidAt: isPassOnlyZeroSale ? now : null,
           paymentClassification: 'real_external',
-          verificationStatus: 'unverified',
+          verificationStatus: isPassOnlyZeroSale ? 'staff_verified' : 'unverified',
           providerEvidenceStatus: 'none',
+          verifiedAt: isPassOnlyZeroSale ? now : null,
           checkoutCurrency,
-          checkoutTotalMinor: breakdown.checkoutTotalMinor,
+          checkoutTotalMinor: finalCheckoutTotalMinor,
           exchangeRateKhrPerUsd: checkoutCurrency === 'KHR' ? pricingCtx.exchangeRate.rate : null,
           discountCents: breakdown.manualDiscountCents,
           serviceChargeCents: breakdown.serviceChargeCents,
           exclusiveTaxCents: breakdown.exclusiveTaxCents,
           inclusiveTaxCents: breakdown.inclusiveTaxCents,
           tipCents: breakdown.tipCents,
-          pricingBreakdownJson: breakdown,
+          passCoveredCents: loyaltyPreview?.passCoveredCents ?? 0,
+          loyaltyDiscountCents: loyaltyPreview?.loyaltyDiscountCents ?? 0,
+          pricingBreakdownJson: savedPricingBreakdown,
           isGuestOrder: Boolean(custRow?.isGuest),
           acceptanceStatus: 'pending_acceptance',
           preparationStatus: 'queued',
           handoffStatus: 'not_ready',
           exceptionStatus: 'none',
           priorityLevel: 'standard',
+          unpaidExpiresAt: isPassOnlyZeroSale ? null : unpaidExpiresAt,
           version: 1
         })
         .returning();
@@ -549,6 +637,8 @@ export function registerOrderRoutes(
           await tx.insert(orderItemOptions).values(
             line.pricing.selectedOptions.map((opt) => ({
               orderItemId: insertedItem.id,
+              optionValueId: opt.optionValueId,
+              optionCodeSnapshot: opt.optionCode,
               groupNameSnapshot: opt.groupName,
               optionLabelSnapshot: opt.optionLabel,
               priceDeltaCentsSnapshot: opt.priceDeltaCents,
@@ -562,13 +652,41 @@ export function registerOrderRoutes(
         merchantId: merchant.merchantId,
         orderId: insertedOrder.id,
         fromStatus: null,
-        toStatus: 'pending_payment',
+        toStatus: isPassOnlyZeroSale ? 'paid' : 'pending_payment',
         actorType: 'customer',
         actorId: auth.customerId,
-        note: 'Order created awaiting payment'
+        note: isPassOnlyZeroSale
+          ? 'Order covered by verified prepaid pass / loyalty points ($0.00 balance due)'
+          : 'Order created awaiting payment'
       });
 
+      if (loyaltyPreview) {
+        await reserveOrderLoyaltyAndPass(tx, {
+          merchantId: merchant.merchantId,
+          customerId: auth.customerId,
+          orderId: insertedOrder.id,
+          orderNumber,
+          branchId: selectedLocation?.id ?? null,
+          preview: loyaltyPreview,
+          now
+        });
+      }
+
+      if (isPassOnlyZeroSale) {
+        await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
+        await ensureOrderReceiptSnapshot(tx, {
+          merchantId: merchant.merchantId,
+          orderId: insertedOrder.id,
+          documentType: 'receipt'
+        });
+      }
+
       await ensureOrderOperationalArtifacts(tx, {
+        merchantId: merchant.merchantId,
+        orderId: insertedOrder.id
+      });
+
+      await snapshotOrderInventoryRequirements(tx, {
         merchantId: merchant.merchantId,
         orderId: insertedOrder.id
       });
@@ -594,6 +712,14 @@ export function registerOrderRoutes(
         status: createdOrder.status,
         updatedAt: createdOrder.updatedAt
       });
+      if (createdOrder.pickupLocationId) {
+        realtimeHub?.publishBranchAvailability({
+          merchantId: merchant.merchantId,
+          branchId: createdOrder.pickupLocationId,
+          reason: 'order.reserved',
+          updatedAt: createdOrder.updatedAt
+        });
+      }
     }
 
     return reply.status(201).send({ order: createdOrder });
