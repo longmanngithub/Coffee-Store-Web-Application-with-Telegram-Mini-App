@@ -19,6 +19,7 @@ import { buildCsvFilename, buildReportCsv, type ReportCsvPayload } from './csv.j
 import { REPORTING_METRIC_DEFINITIONS } from './definitions.js';
 import {
   getBranchOperationsReport,
+  getDeliveryReport,
   getDemandForecastReport,
   getInventoryMarginReport,
   getOverviewReport,
@@ -41,7 +42,8 @@ const DRILLDOWN_PERMISSION_MAP: Record<ReportingDrilldownKind, readonly Domain1P
   waste_records: ['reports.revenue.read', 'catalog.read'],
   unresolved_cost_layers: ['reports.revenue.read', 'catalog.read'],
   loyalty_ledger: ['reports.revenue.read', 'catalog.read'],
-  pass_redemptions: ['reports.revenue.read', 'catalog.read']
+  pass_redemptions: ['reports.revenue.read', 'catalog.read'],
+  delivery_orders: ['reports.revenue.read', 'orders.read', 'delivery.dispatch.read']
 };
 
 const CSV_PERMISSION_MAP: Record<ReportingCsvType, readonly Domain1Permission[]> = {
@@ -49,7 +51,8 @@ const CSV_PERMISSION_MAP: Record<ReportingCsvType, readonly Domain1Permission[]>
   sales: ['reports.revenue.read'],
   operations: ['reports.revenue.read', 'orders.read', 'ops.checklists.manage', 'ops.maintenance.manage'],
   inventory_margin: ['reports.revenue.read', 'catalog.read'],
-  forecast: ['reports.revenue.read', 'orders.read', 'ops.schedules.manage']
+  forecast: ['reports.revenue.read', 'orders.read', 'ops.schedules.manage'],
+  delivery: ['reports.revenue.read', 'orders.read', 'delivery.dispatch.read']
 };
 
 export function registerReportingRoutes(
@@ -167,6 +170,24 @@ export function registerReportingRoutes(
     return { forecast };
   });
 
+  fastify.get('/api/staff/reports/delivery', async (request, reply) => {
+    const query = parseBody(reportingFilterQuerySchema, request.query ?? {});
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['reports.revenue.read', 'orders.read', 'delivery.dispatch.read'],
+      branchId: query.branchId
+    });
+    if (!scoped) return;
+
+    const report = await getDeliveryReport(db, {
+      merchantId: scoped.merchant.merchantId,
+      access: scoped.access,
+      fromDate: query.fromDate,
+      toDate: query.toDate,
+      branchId: query.branchId
+    });
+    return { report };
+  });
+
   fastify.get('/api/staff/reports/drilldown', async (request, reply) => {
     const query = parseBody(reportingDrilldownQuerySchema, request.query ?? {});
     const allowedPerms = DRILLDOWN_PERMISSION_MAP[query.kind];
@@ -253,6 +274,17 @@ export function registerReportingRoutes(
         branchId: query.branchId
       });
       payload = { type: 'inventory_margin', data };
+      periodFrom = data.period.fromDate;
+      periodTo = data.period.toDate;
+    } else if (query.reportType === 'delivery') {
+      const data = await getDeliveryReport(db, {
+        merchantId: scoped.merchant.merchantId,
+        access: scoped.access,
+        fromDate: query.fromDate,
+        toDate: query.toDate,
+        branchId: query.branchId
+      });
+      payload = { type: 'delivery', data };
       periodFrom = data.period.fromDate;
       periodTo = data.period.toDate;
     } else {

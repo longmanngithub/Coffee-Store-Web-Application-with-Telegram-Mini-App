@@ -252,7 +252,9 @@ export const MERCHANT_ROLE_KEYS = [
   'branch_manager',
   'cashier',
   'barista',
-  'accountant'
+  'accountant',
+  'dispatcher',
+  'driver'
 ] as const;
 export type MerchantRoleKey = (typeof MERCHANT_ROLE_KEYS)[number];
 
@@ -365,7 +367,16 @@ export const DOMAIN1_PERMISSIONS = [
   'ops.payroll.manage',
   'ops.training.manage',
   'ops.checklists.manage',
-  'ops.maintenance.manage'
+  'ops.maintenance.manage',
+  'delivery.config.read',
+  'delivery.config.manage',
+  'delivery.dispatch.read',
+  'delivery.dispatch.manage',
+  'delivery.driver.access',
+  'delivery.fleet.read',
+  'delivery.fleet.manage',
+  'delivery.expenses.submit',
+  'delivery.expenses.approve'
 ] as const;
 export type Domain1Permission = (typeof DOMAIN1_PERMISSIONS)[number];
 
@@ -895,3 +906,70 @@ export type RepairTicketStatus = (typeof REPAIR_TICKET_STATUSES)[number];
 
 export const INSPECTION_OUTCOMES = ['pass', 'conditional_pass', 'fail_out_of_service'] as const;
 export type InspectionOutcome = (typeof INSPECTION_OUTCOMES)[number];
+
+// ---------------------------------------------------------------------------
+// Delivery & Logistics (Modules 27-29) Enums
+// ---------------------------------------------------------------------------
+
+export const FULFILLMENT_MODES = ['pickup', 'delivery'] as const;
+export type FulfillmentMode = (typeof FULFILLMENT_MODES)[number];
+
+export const DELIVERY_FEE_TYPES = ['flat', 'distance_tiered'] as const;
+export type DeliveryFeeType = (typeof DELIVERY_FEE_TYPES)[number];
+
+export const DELIVERY_ZONE_TYPES = ['radius_km', 'polygon'] as const;
+export type DeliveryZoneType = (typeof DELIVERY_ZONE_TYPES)[number];
+
+export const DELIVERY_ASSIGNMENT_STATUSES = [
+  'pending_dispatch',
+  'assigned',
+  'collected',
+  'en_route',
+  'arrived',
+  'delivered',
+  'failed_attempt',
+  'redelivery_scheduled',
+  'returning_to_branch',
+  'returned_to_branch',
+  'canceled'
+] as const;
+export type DeliveryAssignmentStatus = (typeof DELIVERY_ASSIGNMENT_STATUSES)[number];
+
+export const DRIVER_AVAILABILITY_STATUSES = [
+  'offline',
+  'available',
+  'busy',
+  'on_break'
+] as const;
+export type DriverAvailabilityStatus = (typeof DRIVER_AVAILABILITY_STATUSES)[number];
+
+export const VEHICLE_TYPES = ['motorbike', 'ebike', 'bicycle', 'car', 'van'] as const;
+export type VehicleType = (typeof VEHICLE_TYPES)[number];
+
+export const VEHICLE_STATUSES = ['active', 'maintenance', 'inactive'] as const;
+export type VehicleStatus = (typeof VEHICLE_STATUSES)[number];
+
+export const DRIVER_DOCUMENT_TYPES = [
+  'drivers_license',
+  'national_id',
+  'vehicle_registration',
+  'insurance',
+  'other'
+] as const;
+export type DriverDocumentType = (typeof DRIVER_DOCUMENT_TYPES)[number];
+
+export const DRIVER_EXPENSE_CATEGORIES = [
+  'fuel',
+  'parking',
+  'toll',
+  'maintenance_minor',
+  'phone_data',
+  'other'
+] as const;
+export type DriverExpenseCategory = (typeof DRIVER_EXPENSE_CATEGORIES)[number];
+
+export const DRIVER_EXPENSE_STATUSES = ['pending', 'approved', 'rejected'] as const;
+export type DriverExpenseStatus = (typeof DRIVER_EXPENSE_STATUSES)[number];
+
+export const TRACKING_FRESHNESS_STATES = ['live', 'stale', 'offline'] as const;
+export type TrackingFreshnessState = (typeof TRACKING_FRESHNESS_STATES)[number];

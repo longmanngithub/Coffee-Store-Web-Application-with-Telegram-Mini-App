@@ -1,6 +1,6 @@
 # System Architecture — Kampot Coffee
 
-> Status: **Single-Business Kampot Coffee Release (Domains 1–7 Built & Hardened; Migrations `0000`–`0022` [shared/live DB `0018`–`0022` & live deploy pending separate approval]; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding, Shared Marketplace, Live Statutory Tax & Unapproved Live Loyalty Accrual Deferred)**
+> Status: **Single-Business Kampot Coffee Release (Domains 1–7 + Delivery & Logistics Modules 27–29 Built & Hardened; Migrations `0000`–`0026` [shared/live DB `0018`–`0026` & live deploy/delivery activation pending separate approval]; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding, Shared Marketplace, Live Statutory Tax & Unapproved Live Loyalty Accrual Deferred)**
 > Scale target: Kampot Coffee (multi-branch Phnom Penh pickup network across 55 locations) across a unified **Telegram Mini App**, **Standalone Web Storefront** (`/`, `/m/kampot-coffee/*`), **Telegram Bot**, and **Staff & Roles Portal** (`/staff/*`, `/m/kampot-coffee/staff/*`).
 > Deployment lock: `ACTIVE_MERCHANT_SLUG=kampot-coffee` resolves all storefront and staff requests strictly to Kampot Coffee (`00000000-0000-4000-8000-000000000001`), blocks foreign merchant selectors across paths/headers/queries/hosts (`404`), bypasses SaaS plan/renewal gating, and deactivates `/api/platform/*` and `/api/discovery/*` (`404 ENDPOINT_DISABLED`).
 
@@ -44,7 +44,7 @@ flowchart TD
     end
 
     subgraph Data["Supabase / PostgreSQL 16"]
-        DB[("PostgreSQL 16\n(RLS-Enabled Schema +\nDrizzle Migrations 0000–0022 + pg_trgm)")]
+        DB[("PostgreSQL 16\n(RLS-Enabled Schema +\nDrizzle Migrations 0000–0026 + pg_trgm)")]
         STORAGE["Supabase Storage + sharp WebP\n(drink-images: drinks/, foods/, banners/ +\nPrivate Evidence Storage)"]
     end
 
@@ -128,7 +128,8 @@ telegram-bot/
 │   │       │   ├── domain4Schema.ts     # Inventory items/locations/lots/movements, persisted FIFO cost layers, POs/receipts, transfers, batch prep, counts/waste, equipment telemetry
 │   │       │   ├── domain5Schema.ts     # Loyalty program configs/wallets/txns/stamps/vouchers/reservations, drink pass plans/purchases/redemptions, payment_settlements & pass_refund_claims
 │   │       │   ├── domain6Schema.ts     # Schedules, leave, swaps, kiosks/credentials, immutable punches/corrections, timesheets/exports, tip pools, training/reviews, SOP checklists, maintenance lockouts
-│   │       │   ├── migrations/          # SQL migrations 0000 through 0022
+│   │       │   ├── domain8DeliverySchema.ts # Delivery defaults, 55-branch configs/zones, addresses, assignments/events, PIN handoff credentials, fleet, OwnTracks devices/latest GPS, expenses
+│   │       │   ├── migrations/          # SQL migrations 0000 through 0026
 │   │       │   ├── backfillDomain1.ts   # Idempotent Kampot Coffee backfill + reconciliation checks
 │   │       │   ├── grantPlatformOperator.ts # Explicit CLI grant tool for Platform Operators
 │   │       │   ├── drinksCatalog.ts     # 13 categories, 3 promo banners, 160 drink & food items
@@ -152,6 +153,7 @@ telegram-bot/
 │   │       │   ├── auth/                # routes.ts, domain1Auth.ts (OTP/MFA/sessions/guest), linking.ts, security.ts
 │   │       │   ├── cart/                # Merchant-scoped cart CRUD, combo unit integrity (PUT/DELETE /bundles), guest merge & validation
 │   │       │   ├── catalog/             # queries.ts (pg_trgm search), routes.ts, domain2Routes.ts (CSV, reorder, banners), pricingBundlesRoutes.ts
+│   │       │   ├── delivery/            # Modules 27-29 (geo.ts, quoteEngine.ts, dispatchService.ts, owntracksIngest.ts, driverOpsService.ts, routes.ts)
 │   │       │   ├── entitlements/        # Active-deployment single-business bypass & legacy SaaS plan helpers
 │   │       │   ├── favorites/           # Saved custom drink favorites & 1-tap add-to-cart validation
 │   │       │   ├── inventory/           # Domain 4 ledger (FEFO/reserves/servings), FIFO costingAndBatch, suppliers/POs/transfers procurement, telemetry equipment, routes
@@ -171,7 +173,8 @@ telegram-bot/
 │   │       │   ├── telegram/            # initData/widget HMAC verify, bot webhook, editable receipt notifier, setupBot.ts
 │   │       │   └── tenancy/             # resolver.ts (single-business ACTIVE_MERCHANT_SLUG=kampot-coffee enforcement)
 │   │       ├── scripts/
-│   │       │   └── expireUnpaidOrders.ts # CLI scheduled cleanup for abandoned unpaid checkout reservations
+│   │       │   ├── expireUnpaidOrders.ts    # CLI scheduled cleanup for abandoned unpaid checkout reservations
+│   │       │   └── rehearseDeliveryLoad.ts  # Scoped 55-branch, 110-driver OwnTracks load rehearsal CLI (disposable _test DB only)
 │   │       ├── app.ts                   # Fastify composition root (Helmet CSP, CORS, gzip, rate limit, URL rewrite)
 │   │       ├── vercel.ts                # Serverless Fastify handler wrapper
 │   │       └── server.ts                # Standalone Node.js server + graceful shutdown
@@ -203,7 +206,7 @@ Only `apps/web/src/platform/telegram.ts` may access `window.Telegram.WebApp`. Al
 
 ---
 
-## 3. PostgreSQL Schema Specification (Migrations `0000`–`0022`, RLS Enabled)
+## 3. PostgreSQL Schema Specification (Migrations `0000`–`0026`, RLS Enabled)
 
 All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD` cents + converted `KHR` riel snapshots). All domain tables enable PostgreSQL Row-Level Security (`.enableRLS()`) to block unauthorized PostgREST/anon access on Supabase.
 
@@ -231,6 +234,8 @@ All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD
    - `staff_ops_policies`, `staff_shifts`, `staff_leave_requests`, `staff_shift_swap_requests`, `staff_kiosk_terminals`, `staff_kiosk_credentials`, `staff_time_entries`, `staff_time_punches`, `staff_time_entry_corrections`, `staff_timesheets`, `staff_timesheet_exports`, `staff_timesheet_export_items`, `tip_pools`, `tip_pool_allocations`, `tip_adjustments`, `tip_pool_source_orders`, `training_modules`, `staff_training_assignments`, `staff_skills`, `staff_goals`, `staff_performance_reviews`, `checklist_templates`, `checklist_template_versions`, `checklist_runs`, `checklist_run_items`, `checklist_run_reviews`, `staff_operational_alerts`, `staff_private_media_files`, `equipment_maintenance_schedules`, `equipment_repair_tickets`, and `equipment_inspection_logs` (31 Domain 6 RLS tables + additive maintenance lockout columns on `branch_equipment_status`).
 9. **Domain 7 Reporting Indexes (`0022`):**
    - `0022_domain7_reporting_indexes.sql` adds non-destructive reporting composite indexes over orders, payment verifications, canonical settlements/pass purchases, inventory movements/FIFO consumptions, loyalty/pass redemptions, register sessions, checklist runs, and repair tickets (additive only; execution on shared/live DB pending approval).
+10. **Delivery & Logistics Schema (`0023`–`0026`):**
+   - `0023_delivery_and_logistics.sql`, `0024_delivery_audit_hardening.sql`, `0025_delivery_location_cleanup.sql`, and `0026_delivery_primary_tracking_window.sql` add 14 RLS-enabled tables (`merchant_delivery_defaults`, `branch_delivery_configs`, `branch_delivery_zones`, `customer_delivery_addresses`, `delivery_vehicles`, `driver_profiles`, `delivery_assignments`, `delivery_assignment_events`, `delivery_handoff_credentials`, `driver_tracking_devices`, `driver_latest_locations`, `driver_documents`, `driver_safety_checks`, `driver_expenses`) plus additive delivery snapshot columns on `orders`, retaining `last_accepted_fix_at` on tracking devices, indexing `driver_latest_locations(expires_at)`, and adding `primary_tracking_started_at` on `delivery_assignments`.
 
 ---
 
@@ -327,11 +332,22 @@ stateDiagram-v2
 - **FIFO Cost-Coverage Margin, Forecasts & Permission-Matched UI (`StaffDashboardPage`, `StaffReportsPage`, `reportingUiHelpers.ts`):**
   - Computes gross margin strictly from verified consumption allocations against `inventory_fifo_cost_layers`: returns `unavailable` when zero orders are fully costed, `costed_subset_only` computed over the exact costed order subset when partially covered (preserving resolved `$0.00` layers while warning on missing allocations and `unresolved_opening_cost`), and `complete` when 100% covered.
   - Generates explainable comparable-weekday demand forecasts (`forecast.ts`) from trailing 8-week ICT history (explicitly entering `insufficient_history` when `< 3` active comparable days exist), serves DB-paginated PII-redacted drilldowns (`ORDER BY created_at DESC, source_id DESC`, filter reset to Page 1), and applies formula-neutralized audit-logged CSV exports (`reports.csv.exported`).
-  - Matches OPA effective permissions end-to-end across API responses and UI (`requireScopedStaff` requiring `reports.revenue.read` for monetary fields and `orders.export` + tab permission for CSV; `reportingUiHelpers.ts` evaluating `hasPermission` without legacy `'admin'` label bypasses). See [docs/REPORTING_METRICS.md](REPORTING_METRICS.md).
+  - Matches OPA effective permissions end-to-end across API responses and UI (`requireScopedStaff` requiring `reports.revenue.read` for monetary fields and `orders.export` + tab permission for CSV; `reportingUiHelpers.ts` evaluating `hasPermission` without legacy `'admin'` label bypasses). Also supports delivery metrics (`/api/staff/reports/delivery` & `export.csv?reportType=delivery`). See [docs/REPORTING_METRICS.md](REPORTING_METRICS.md).
 
 ---
 
-## 10. Security Controls & Production Operations
+## 10. Delivery & Logistics, OwnTracks & MapLibre/OpenFreeMap (Modules 27–29)
+
+- **Multi-Branch Delivery Quote & Deterministic Selection (`modules/delivery/quoteEngine.ts`, `geo.ts`):**
+  - Supports Web & Telegram Mini App `pickup | delivery` mode with MapLibre + OpenFreeMap pin placement and saved addresses across all 55 Phnom Penh branches, using straight-line Haversine distance (`distanceBasis: 'straight_line_haversine'`), polygon/radius zone matching, ICT delivery hours, capacity checks, and deterministic tie-breaking (`fee -> distance -> combinedLoadPct -> sort_order ASC, branch_id ASC`), snapshotting branch, zone, address/pin, fee, and dual USD/KHR totals onto `orders`.
+  - Real cash & external KHQR orders require `verificationStatus = 'staff_verified'` prior to driver dispatch or PIN handoff (`409 PAYMENT_VERIFICATION_REQUIRED`); Stripe Sandbox remains isolated from verified totals.
+- **Dispatch Queue, Single-Use PIN Handoff & OwnTracks Privacy (`dispatchService.ts`, `owntracksIngest.ts`, `driverOpsService.ts`):**
+  - Integrates KDS readiness with branch-scoped dispatch, fleet compliance (shifts, vehicles, verified docs, safety checks), driver mobile jobs (`/staff/driver`), expiring single-use 6-digit customer PIN handoff with atomic lockout & audited dispatcher reissue, failed/return-to-branch Domain 4 prep waste, and private-media driver expense receipts.
+  - OwnTracks HTTP ingest (`POST /api/delivery/tracking/owntracks`) uses revocable per-device Basic credentials (SHA-256 hashed at rest), atomic canonical locking (`ORDER BY id ASC`) matching `dispatchService.ts`, primary-stop tracking windows (`primary_tracking_started_at` captured post-lock with conservative whole-second `tst` filtering), immediate scoped `driver_latest_locations` deletion on completion/reassignment/return/cancellation/revocation, monotonic replay tracking via `last_accepted_fix_at`, and bounded `CRON_SECRET`-protected cleanup (`GET/POST /api/internal/cron/cleanup-delivery-locations`). See [DRIVER_SETUP_GUIDE.md](DRIVER_SETUP_GUIDE.md).
+
+---
+
+## 11. Security Controls & Production Operations
 
 - **Security Hardening:** Helmet CSP (`frame-ancestors` `'self'`, `https://web.telegram.org`, `https://*.telegram.org`), CORS + CSRF Origin checks, `pino` redaction, auth rate limiting & lockout, `sharp` EXIF stripping & WebP sanitization (`storage.ts`), `DOMPurify` banner sanitization, and PostgreSQL RLS on all application tables.
 - **Performance:** Gzip response compression (Node server), route-level code splitting (`React.lazy`), `Cache-Control: no-store` on `/api/auth/*`, and `pg_trgm` GIN indexes for fast EN/KM menu & branch filtering.

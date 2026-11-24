@@ -409,6 +409,7 @@ export function calculateCheckoutBreakdown(params: {
   allowTips?: boolean;
   tipCents?: number;
   manualDiscountCents?: number;
+  deliveryFeeCents?: number;
   adjustmentCode?: string | null;
   exchangeRateKhrPerUsd?: number;
   khrRoundingStep?: number;
@@ -506,7 +507,9 @@ export function calculateCheckoutBreakdown(params: {
 
   const tipCents =
     params.allowTips === false ? 0 : Math.max(0, Math.round(params.tipCents ?? 0));
-  const totalCents = netItemsCents + serviceChargeCents + exclusiveTaxCents + tipCents;
+  const deliveryFeeCents = Math.max(0, Math.round(params.deliveryFeeCents ?? 0));
+  const totalCents =
+    netItemsCents + serviceChargeCents + exclusiveTaxCents + tipCents + deliveryFeeCents;
   const exchangeRateKhrPerUsd = params.exchangeRateKhrPerUsd ?? 4100;
   const khrRoundingStep = params.khrRoundingStep ?? 100;
   const checkoutTotalMinor =
@@ -529,6 +532,7 @@ export function calculateCheckoutBreakdown(params: {
     inclusiveTaxCents,
     taxLines,
     tipCents,
+    deliveryFeeCents,
     totalCents,
     exchangeRateKhrPerUsd,
     khrRoundingStep,

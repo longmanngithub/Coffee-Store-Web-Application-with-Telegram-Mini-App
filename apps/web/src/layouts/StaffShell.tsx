@@ -8,9 +8,11 @@ import {
   Flame,
   LayoutDashboard,
   LogOut,
+  Navigation,
   Settings,
   Shield,
   SlidersHorizontal,
+  Truck,
   Users,
   UtensilsCrossed
 } from 'lucide-react';
@@ -43,6 +45,10 @@ function formatRoleBadgeLabel(staff: {
       return 'Barista';
     case 'accountant':
       return 'Accountant';
+    case 'dispatcher':
+      return 'Dispatcher';
+    case 'driver':
+      return 'Driver';
     default:
       break;
   }
@@ -113,6 +119,14 @@ export function StaffShell() {
     hasPermission(staff.permissions, 'ops.checklists.manage', staff.roleKey) ||
     hasPermission(staff.permissions, 'ops.maintenance.manage', staff.roleKey);
   const canViewReports = canStaffAccessReports(staff);
+  const canViewDeliveryDispatch =
+    isOwnerOrAdmin ||
+    hasPermission(staff.permissions, 'delivery.dispatch.read', staff.roleKey) ||
+    hasPermission(staff.permissions, 'delivery.config.manage', staff.roleKey) ||
+    hasPermission(staff.permissions, 'delivery.fleet.read', staff.roleKey);
+  const canViewDriverWorkspace =
+    isOwnerOrAdmin ||
+    hasPermission(staff.permissions, 'delivery.driver.access', staff.roleKey);
 
   const navItems = [
     { to: toStaff('/dashboard'), label: 'Dashboard', icon: LayoutDashboard },
@@ -122,6 +136,12 @@ export function StaffShell() {
     { to: toStaff('/orders'), label: 'Live Orders', icon: ClipboardList },
     { to: toStaff('/kds'), label: 'Barista KDS', icon: Flame },
     { to: toStaff('/pos'), label: 'Counter POS', icon: Calculator },
+    ...(canViewDeliveryDispatch
+      ? [{ to: toStaff('/delivery'), label: t('delivery.nav_dispatch'), icon: Truck }]
+      : []),
+    ...(canViewDriverWorkspace
+      ? [{ to: toStaff('/driver'), label: t('delivery.nav_driver'), icon: Navigation }]
+      : []),
     { to: toStaff('/availability'), label: 'Availability', icon: SlidersHorizontal },
     { to: toStaff('/inventory'), label: 'Inventory & Ops', icon: Boxes },
     { to: toStaff('/loyalty'), label: 'Loyalty & Passes', icon: Award },

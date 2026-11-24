@@ -9,6 +9,9 @@ import type {
   AuditLogEntryDto,
   AuthProvidersDto,
   BranchCapacityStatusDto,
+  BranchDeliveryConfigDto,
+  BranchDeliveryReadinessRowDto,
+  BranchDeliveryZoneDto,
   BranchDisruptionMode,
   BranchEquipmentStatusDto,
   BranchIngredientStockDto,
@@ -23,6 +26,8 @@ import type {
   ChecklistTemplateDto,
   ChecklistTemplateItemDef,
   ChecklistType,
+  CustomerDeliveryAddressDto,
+  CustomerDeliveryTrackingDto,
   CustomerDto,
   CustomerFavoriteDto,
   CustomerLoyaltySummaryDto,
@@ -30,10 +35,32 @@ import type {
   CustomerPassPurchaseDto,
   CutluyPaymentResponseDto,
   CutluyUsageDto,
+  DeliveryAssignmentDto,
+  DeliveryAssignmentEventDto,
+  DeliveryFeeType,
+  DeliveryHoursWindowDto,
+  DeliveryQuoteDto,
+  DeliveryReportDto,
+  DeliveryVehicleDto,
+  DeliveryZoneType,
   DemandForecastReportDto,
   DietaryTag,
   DiscoveryMerchantDto,
   DiscoveryProductDto,
+  DistanceFeeTierDto,
+  DriverAvailabilityStatus,
+  DriverAvailabilitySummaryDto,
+  DriverDocumentDto,
+  DriverDocumentType,
+  DriverExpenseCategory,
+  DriverExpenseDto,
+  DriverSafetyCheckDto,
+  DriverTrackingDeviceDto,
+  FulfillmentMode,
+  MerchantDeliveryDefaultsDto,
+  TrackingFreshnessState,
+  VehicleStatus,
+  VehicleType,
   EquipmentBranchOverviewDto,
   EquipmentInspectionLogDto,
   EquipmentMaintenanceScheduleDto,
@@ -623,6 +650,25 @@ export const api = {
       pickupName: string;
       contactPhone: string;
       pickupLocationId?: string;
+      fulfillmentMode?: FulfillmentMode;
+      savedAddressId?: string;
+      deliveryAddress?: {
+        label?: string;
+        recipientName?: string | null;
+        contactPhone?: string | null;
+        addressLine: string;
+        landmark?: string | null;
+        deliveryInstructions?: string | null;
+        latitude: number;
+        longitude: number;
+        saveToProfile?: boolean;
+      };
+      expectedQuote?: {
+        branchId: string;
+        deliveryFeeCents: number;
+        totalCents: number;
+        quoteHash: string;
+      };
       checkoutCurrency?: SupportedCurrency;
       tipCents?: number;
       adjustmentCode?: string;
@@ -3275,6 +3321,16 @@ export const api = {
         `/api/staff/reports/forecast${q ? `?${q}` : ''}`
       );
     },
+    delivery: (params?: { fromDate?: string; toDate?: string; branchId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.fromDate) qs.set('fromDate', params.fromDate);
+      if (params?.toDate) qs.set('toDate', params.toDate);
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      const q = qs.toString();
+      return request<{ report: DeliveryReportDto }>(
+        `/api/staff/reports/delivery${q ? `?${q}` : ''}`
+      );
+    },
     drilldown: (params: {
       kind: ReportingDrilldownKind;
       fromDate?: string;
@@ -3329,5 +3385,508 @@ export const api = {
       const blob = await res.blob();
       return { blobUrl: URL.createObjectURL(blob), filename };
     }
+  },
+
+  addresses: {
+    list: () => request<{ addresses: CustomerDeliveryAddressDto[] }>('/api/customer/addresses'),
+    create: (payload: {
+      label: string;
+      recipientName?: string | null;
+      contactPhone?: string | null;
+      addressLine: string;
+      landmark?: string | null;
+      deliveryInstructions?: string | null;
+      latitude?: number | null;
+      longitude?: number | null;
+      isDefault?: boolean;
+    }) =>
+      request<{ address: CustomerDeliveryAddressDto }>('/api/customer/addresses', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    update: (
+      addressId: string,
+      payload: Partial<{
+        label: string;
+        recipientName: string | null;
+        contactPhone: string | null;
+        addressLine: string;
+        landmark: string | null;
+        deliveryInstructions: string | null;
+        latitude: number | null;
+        longitude: number | null;
+        isDefault: boolean;
+      }>
+    ) =>
+      request<{ address: CustomerDeliveryAddressDto }>(`/api/customer/addresses/${addressId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    remove: (addressId: string) =>
+      request<{ deleted: boolean }>(`/api/customer/addresses/${addressId}`, {
+        method: 'DELETE'
+      })
+  },
+
+  delivery: {
+    quote: (payload: {
+      addressId?: string;
+      latitude?: number | null;
+      longitude?: number | null;
+      addressLine?: string;
+      preferredBranchId?: string;
+      checkoutCurrency?: SupportedCurrency;
+      tipCents?: number;
+      adjustmentCode?: string;
+      passId?: string;
+      passDrinksToRedeem?: number;
+      redeemPoints?: number;
+    }) =>
+      request<DeliveryQuoteDto>('/api/delivery/quote', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    orderTracking: (orderId: string) =>
+      request<CustomerDeliveryTrackingDto>(`/api/orders/${orderId}/delivery-tracking`)
+  },
+
+  staffDelivery: {
+    getConfig: () =>
+      request<{
+        defaults: MerchantDeliveryDefaultsDto;
+        branches: BranchDeliveryConfigDto[];
+      }>('/api/staff/delivery/config'),
+    updateDefaults: (payload: {
+      deliveryEnabledDefault?: boolean;
+      feeType?: DeliveryFeeType;
+      flatFeeCents?: number;
+      distanceTiers?: DistanceFeeTierDto[];
+      minOrderCents?: number;
+      freeDeliveryThresholdCents?: number | null;
+      maxActiveDeliveriesPerBranch?: number;
+      defaultHours?: DeliveryHoursWindowDto;
+      defaultRadiusKm?: number;
+      requireVehicle?: boolean;
+      requireValidDocuments?: boolean;
+      requirePreshiftSafetyCheck?: boolean;
+      pinExpiryMinutes?: number;
+      locationTtlMinutes?: number;
+      staleThresholdSeconds?: number;
+    }) =>
+      request<{ defaults: MerchantDeliveryDefaultsDto }>('/api/staff/delivery/defaults', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }),
+    updateBranch: (
+      branchId: string,
+      payload: {
+        deliveryEnabled?: boolean;
+        feeTypeOverride?: DeliveryFeeType | null;
+        flatFeeCentsOverride?: number | null;
+        distanceTiersOverride?: DistanceFeeTierDto[] | null;
+        minOrderCentsOverride?: number | null;
+        freeDeliveryThresholdCentsOverride?: number | null;
+        maxActiveDeliveriesOverride?: number | null;
+        hoursOverride?: DeliveryHoursWindowDto | null;
+        markHandoffChecked?: boolean;
+      }
+    ) =>
+      request<{ branch: BranchDeliveryConfigDto | null }>(
+        `/api/staff/delivery/branches/${branchId}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload)
+        }
+      ),
+    bulkSetup: (payload: {
+      branchIds: string[];
+      deliveryEnabled?: boolean;
+      feeTypeOverride?: DeliveryFeeType | null;
+      flatFeeCentsOverride?: number | null;
+      distanceTiersOverride?: DistanceFeeTierDto[] | null;
+      minOrderCentsOverride?: number | null;
+      freeDeliveryThresholdCentsOverride?: number | null;
+      maxActiveDeliveriesOverride?: number | null;
+      hoursOverride?: DeliveryHoursWindowDto | null;
+      createDefaultRadiusZoneKm?: number;
+    }) =>
+      request<{ updatedCount: number; branches: BranchDeliveryConfigDto[] }>(
+        '/api/staff/delivery/branches/bulk-setup',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        }
+      ),
+    createZone: (
+      branchId: string,
+      payload: {
+        name: string;
+        zoneType: DeliveryZoneType;
+        radiusKm?: number | null;
+        polygon?: Array<[number, number]> | null;
+        priority?: number;
+        feeOverrideType?: DeliveryFeeType | null;
+        flatFeeCentsOverride?: number | null;
+        distanceTiersOverride?: DistanceFeeTierDto[] | null;
+        minOrderCentsOverride?: number | null;
+        freeDeliveryThresholdCentsOverride?: number | null;
+        isActive?: boolean;
+      }
+    ) =>
+      request<{ zone: BranchDeliveryZoneDto }>(`/api/staff/delivery/branches/${branchId}/zones`, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updateZone: (
+      zoneId: string,
+      payload: Partial<{
+        name: string;
+        zoneType: DeliveryZoneType;
+        radiusKm: number | null;
+        polygon: Array<[number, number]> | null;
+        priority: number;
+        feeOverrideType: DeliveryFeeType | null;
+        flatFeeCentsOverride: number | null;
+        distanceTiersOverride: DistanceFeeTierDto[] | null;
+        minOrderCentsOverride: number | null;
+        freeDeliveryThresholdCentsOverride: number | null;
+        isActive: boolean;
+      }>
+    ) =>
+      request<{ zone: BranchDeliveryZoneDto }>(`/api/staff/delivery/zones/${zoneId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    deleteZone: (zoneId: string) =>
+      request<{ deleted: boolean }>(`/api/staff/delivery/zones/${zoneId}`, {
+        method: 'DELETE'
+      }),
+    readiness: () =>
+      request<{ branches: BranchDeliveryReadinessRowDto[] }>('/api/staff/delivery/readiness'),
+    dispatchQueue: (branchId?: string) => {
+      const qs = new URLSearchParams();
+      if (branchId) qs.set('branchId', branchId);
+      const q = qs.toString();
+      return request<{
+        orders: OrderDto[];
+        activeFleet: Array<{
+          assignmentId: string;
+          orderId: string;
+          orderNumber: string;
+          orderStatus: string;
+          branchId: string;
+          branchName: string;
+          branchLatitude: number;
+          branchLongitude: number;
+          assignmentStatus: string;
+          assignedMembershipId: string | null;
+          driverName: string | null;
+          destination: {
+            addressLine: string;
+            latitude: number | null;
+            longitude: number | null;
+          } | null;
+          freshnessState: TrackingFreshnessState;
+          lastUpdatedAt: string | null;
+          driverLocation: {
+            latitude: number;
+            longitude: number;
+            velocityKmh: number | null;
+            batteryPct: number | null;
+          } | null;
+        }>;
+      }>(`/api/staff/delivery/dispatch${q ? `?${q}` : ''}`);
+    },
+    branchDrivers: (branchId: string) =>
+      request<{ drivers: DriverAvailabilitySummaryDto[] }>(
+        `/api/staff/delivery/branches/${branchId}/drivers`
+      ),
+    assignDriver: (
+      orderId: string,
+      payload: {
+        membershipId: string;
+        vehicleId?: string | null;
+        note?: string;
+        expectedVersion?: number;
+      }
+    ) =>
+      request<{ assignment: DeliveryAssignmentDto }>(`/api/staff/delivery/orders/${orderId}/assign`, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    failedAttempt: (
+      assignmentId: string,
+      payload: { reason: string; scheduleRedelivery?: boolean; note?: string }
+    ) =>
+      request<{ assignment: DeliveryAssignmentDto }>(
+        `/api/staff/delivery/assignments/${assignmentId}/failed-attempt`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    returnToBranch: (
+      assignmentId: string,
+      payload: {
+        action: 'returning_to_branch' | 'returned_to_branch';
+        reason: string;
+        createRefundRequest?: boolean;
+      }
+    ) =>
+      request<{ assignment: DeliveryAssignmentDto }>(
+        `/api/staff/delivery/assignments/${assignmentId}/return`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    assignmentEvents: (assignmentId: string) =>
+      request<{ events: DeliveryAssignmentEventDto[] }>(
+        `/api/staff/delivery/assignments/${assignmentId}/events`
+      ),
+    reissuePin: (orderId: string, payload?: { reason?: string; ttlMinutes?: number }) =>
+      request<{
+        orderId: string;
+        orderNumber: string;
+        credentialId: string;
+        status: string;
+        expiresAt: string;
+      }>(`/api/staff/delivery/orders/${orderId}/reissue-pin`, {
+        method: 'POST',
+        body: JSON.stringify(payload ?? {})
+      }),
+    upsertDriverProfile: (payload: {
+      membershipId: string;
+      availabilityStatus?: DriverAvailabilityStatus;
+      maxActiveJobs?: number;
+      defaultVehicleId?: string | null;
+      isDeliveryEligible?: boolean;
+      notes?: string | null;
+    }) =>
+      request<{ profile: unknown }>('/api/staff/delivery/driver-profiles', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }),
+    listDevices: (membershipId?: string) => {
+      const qs = new URLSearchParams();
+      if (membershipId) qs.set('membershipId', membershipId);
+      const q = qs.toString();
+      return request<{ devices: DriverTrackingDeviceDto[] }>(
+        `/api/staff/delivery/devices${q ? `?${q}` : ''}`
+      );
+    },
+    pairDevice: (payload: {
+      membershipId: string;
+      deviceLabel: string;
+      platform: 'ios' | 'android' | 'other';
+    }) =>
+      request<{
+        device: DriverTrackingDeviceDto;
+        deviceSecret: string;
+        owntracksConfig: {
+          mode: 'http';
+          username: string;
+          deviceId: string;
+          endpointPath: string;
+        };
+      }>('/api/staff/delivery/devices/pair', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    revokeDevice: (deviceId: string, reason?: string) =>
+      request<{ device: DriverTrackingDeviceDto }>(
+        `/api/staff/delivery/devices/${deviceId}/revoke`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason })
+        }
+      ),
+    listVehicles: (branchId?: string) => {
+      const qs = new URLSearchParams();
+      if (branchId) qs.set('branchId', branchId);
+      const q = qs.toString();
+      return request<{ vehicles: DeliveryVehicleDto[] }>(
+        `/api/staff/delivery/vehicles${q ? `?${q}` : ''}`
+      );
+    },
+    createVehicle: (payload: {
+      branchId: string;
+      plateNumber: string;
+      vehicleType: VehicleType;
+      makeModel: string;
+      status?: VehicleStatus;
+      assignedMembershipId?: string | null;
+      registrationExpiresAt?: string | null;
+      insuranceExpiresAt?: string | null;
+      notes?: string | null;
+    }) =>
+      request<{ vehicle: DeliveryVehicleDto }>('/api/staff/delivery/vehicles', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    updateVehicle: (
+      vehicleId: string,
+      payload: Partial<{
+        branchId: string;
+        plateNumber: string;
+        vehicleType: VehicleType;
+        makeModel: string;
+        status: VehicleStatus;
+        assignedMembershipId: string | null;
+        registrationExpiresAt: string | null;
+        insuranceExpiresAt: string | null;
+        notes: string | null;
+      }>
+    ) =>
+      request<{ vehicle: DeliveryVehicleDto }>(`/api/staff/delivery/vehicles/${vehicleId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    listDocuments: (membershipId?: string) => {
+      const qs = new URLSearchParams();
+      if (membershipId) qs.set('membershipId', membershipId);
+      const q = qs.toString();
+      return request<{ documents: DriverDocumentDto[] }>(
+        `/api/staff/delivery/documents${q ? `?${q}` : ''}`
+      );
+    },
+    createDocument: (payload: {
+      membershipId: string;
+      branchId: string;
+      documentType: DriverDocumentType;
+      documentNumberMasked: string;
+      expiresAt?: string | null;
+      imageDataUrl: string;
+      verifyImmediately?: boolean;
+    }) =>
+      request<{ document: DriverDocumentDto }>('/api/staff/delivery/documents', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    listExpenses: (params?: { status?: string; branchId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.status) qs.set('status', params.status);
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      const q = qs.toString();
+      return request<{ expenses: DriverExpenseDto[] }>(
+        `/api/staff/delivery/expenses${q ? `?${q}` : ''}`
+      );
+    },
+    createExpense: (payload: {
+      branchId: string;
+      vehicleId?: string | null;
+      category: DriverExpenseCategory;
+      amountCents: number;
+      currency?: SupportedCurrency;
+      expenseDate: string;
+      description: string;
+      receiptImageDataUrl?: string | null;
+    }) =>
+      request<{ expense: DriverExpenseDto }>('/api/staff/delivery/expenses', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    reviewExpense: (
+      expenseId: string,
+      payload: {
+        decision: 'approved' | 'rejected';
+        reviewNote?: string;
+        externalPayoutReference?: string;
+      }
+    ) =>
+      request<{ expense: DriverExpenseDto }>(`/api/staff/delivery/expenses/${expenseId}/review`, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    privateMediaUrl: (privateMediaId: string) =>
+      `${API_BASE}/api/staff/delivery/private-media/${privateMediaId}`
+  },
+
+  staffDriver: {
+    me: () =>
+      request<{
+        membershipId: string;
+        displayName: string;
+        availabilityStatus: DriverAvailabilityStatus;
+        maxActiveJobs: number;
+        pairedDeviceCount: number;
+        latestSafetyCheck: {
+          id: string;
+          passed: boolean;
+          localShiftDate: string;
+          checkedAt: string;
+        } | null;
+        vehicles: DeliveryVehicleDto[];
+        documents: Array<{
+          id: string;
+          documentType: DriverDocumentType;
+          documentNumberMasked: string;
+          expiresAt: string | null;
+        }>;
+        jobs: Array<{
+          assignment: DeliveryAssignmentDto | null;
+          order: OrderDto | null;
+        }>;
+      }>('/api/staff/driver/me'),
+    setAvailability: (availabilityStatus: DriverAvailabilityStatus) =>
+      request<{ availabilityStatus: DriverAvailabilityStatus }>('/api/staff/driver/availability', {
+        method: 'PATCH',
+        body: JSON.stringify({ availabilityStatus })
+      }),
+    updateJobStatus: (assignmentId: string, status: 'collected' | 'en_route' | 'arrived', note?: string) =>
+      request<{ assignment: DeliveryAssignmentDto }>(
+        `/api/staff/driver/jobs/${assignmentId}/status`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ status, ...(note ? { note } : {}) })
+        }
+      ),
+    verifyPin: (assignmentId: string, pinCode: string, note?: string) =>
+      request<{ assignment: DeliveryAssignmentDto }>(
+        `/api/staff/driver/jobs/${assignmentId}/verify-pin`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ pinCode, ...(note ? { note } : {}) })
+        }
+      ),
+    failedAttempt: (
+      assignmentId: string,
+      payload: { reason: string; scheduleRedelivery?: boolean; note?: string }
+    ) =>
+      request<{ assignment: DeliveryAssignmentDto }>(
+        `/api/staff/driver/jobs/${assignmentId}/failed-attempt`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    returnToBranch: (
+      assignmentId: string,
+      payload: {
+        action: 'returning_to_branch' | 'returned_to_branch';
+        reason: string;
+        createRefundRequest?: boolean;
+      }
+    ) =>
+      request<{ assignment: DeliveryAssignmentDto }>(
+        `/api/staff/driver/jobs/${assignmentId}/return`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    submitSafetyCheck: (payload: {
+      branchId: string;
+      vehicleId?: string | null;
+      passed: boolean;
+      checklist: Record<string, boolean>;
+      notes?: string | null;
+    }) =>
+      request<{ safetyCheck: DriverSafetyCheckDto }>('/api/staff/driver/safety-checks', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    submitExpense: (payload: {
+      branchId: string;
+      vehicleId?: string | null;
+      category: DriverExpenseCategory;
+      amountCents: number;
+      currency?: SupportedCurrency;
+      expenseDate: string;
+      description: string;
+      receiptImageDataUrl?: string | null;
+    }) =>
+      request<{ expense: DriverExpenseDto }>('/api/staff/driver/expenses', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      })
   }
 };

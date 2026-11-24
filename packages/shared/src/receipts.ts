@@ -7,6 +7,7 @@ export type OrderReceiptSummaryInput = Pick<
   | 'status'
   | 'subtotalCents'
   | 'discountCents'
+  | 'deliveryFeeCents'
   | 'serviceChargeCents'
   | 'exclusiveTaxCents'
   | 'inclusiveTaxCents'
@@ -27,6 +28,7 @@ export type OrderReceiptSummaryInput = Pick<
 export interface OrderReceiptSummary {
   subtotalCents: number;
   discountCents: number;
+  deliveryFeeCents: number;
   serviceChargeCents: number;
   exclusiveTaxCents: number;
   inclusiveTaxCents: number;
@@ -77,6 +79,11 @@ export function computeOrderReceiptSummary(order: OrderReceiptSummaryInput): Ord
 
   const subtotalCents = order.subtotalCents ?? 0;
   const discountCents = order.discountCents ?? breakdown?.manualDiscountCents ?? 0;
+  const deliveryFeeCents =
+    order.deliveryFeeCents ??
+    breakdown?.deliveryFeeCents ??
+    readSnapshotNumber(snapshot, 'deliveryFeeCents') ??
+    0;
   const serviceChargeCents = order.serviceChargeCents ?? breakdown?.serviceChargeCents ?? 0;
   const exclusiveTaxCents = order.exclusiveTaxCents ?? breakdown?.exclusiveTaxCents ?? 0;
   const inclusiveTaxCents = order.inclusiveTaxCents ?? breakdown?.inclusiveTaxCents ?? 0;
@@ -84,7 +91,7 @@ export function computeOrderReceiptSummary(order: OrderReceiptSummaryInput): Ord
 
   const computedGrossTotalCents = Math.max(
     0,
-    subtotalCents - discountCents + serviceChargeCents + exclusiveTaxCents + tipCents
+    subtotalCents - discountCents + deliveryFeeCents + serviceChargeCents + exclusiveTaxCents + tipCents
   );
   const grossTotalCents =
     breakdown?.grossTotalCents ??
@@ -228,6 +235,7 @@ export function computeOrderReceiptSummary(order: OrderReceiptSummaryInput): Ord
   return {
     subtotalCents,
     discountCents,
+    deliveryFeeCents,
     serviceChargeCents,
     exclusiveTaxCents,
     inclusiveTaxCents,

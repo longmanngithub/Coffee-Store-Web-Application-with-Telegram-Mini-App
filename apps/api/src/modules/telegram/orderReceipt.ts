@@ -73,7 +73,7 @@ export async function notifyAndPersistOrderReceipt(params: {
   const [tgRecipient, emailRecipient, fullOrder, store, branch] = await Promise.all([
     loadTelegramRecipient(db, orderMeta.customerId),
     emailSender ? loadCustomerEmailRecipient(db, orderMeta.customerId) : Promise.resolve(null),
-    loadOrderDtoById(db, orderId, false, orderMeta.merchantId),
+    loadOrderDtoById(db, orderId, false, orderMeta.merchantId, true, true),
     loadStoreSettings(db, orderMeta.merchantId),
     orderMeta.pickupLocationId
       ? loadPickupLocationById(db, orderMeta.pickupLocationId, orderMeta.merchantId)

@@ -33,6 +33,7 @@ export type PermissionCategoryKey =
   | 'store'
   | 'team'
   | 'operations'
+  | 'delivery'
   | 'security';
 
 export interface PermissionDefinition {
@@ -54,6 +55,7 @@ export const PERMISSION_CATEGORIES: ReadonlyArray<{
   { key: 'store', label: 'Branch & Store Configuration' },
   { key: 'team', label: 'Team, Roles & Customers' },
   { key: 'operations', label: 'Staff & Daily Operations' },
+  { key: 'delivery', label: 'Delivery & Fleet Logistics' },
   { key: 'security', label: 'Security, Audit & Platform' }
 ];
 
@@ -364,6 +366,80 @@ export const PERMISSION_CATALOG: ReadonlyArray<PermissionDefinition> = [
     scope: 'merchant'
   },
 
+  // Delivery & Fleet Logistics (9)
+  {
+    key: 'delivery.config.read',
+    categoryKey: 'delivery',
+    categoryLabel: 'Delivery & Fleet Logistics',
+    title: 'View Delivery Zones & Fee Settings',
+    description: 'Inspects merchant delivery defaults, branch zones, hours, fees, and readiness.',
+    scope: 'merchant'
+  },
+  {
+    key: 'delivery.config.manage',
+    categoryKey: 'delivery',
+    categoryLabel: 'Delivery & Fleet Logistics',
+    title: 'Configure Delivery Zones, Fees & Activation',
+    description: 'Edits delivery zones, distance fee tiers, hours, bulk setup, and per-branch delivery switches.',
+    scope: 'merchant'
+  },
+  {
+    key: 'delivery.dispatch.read',
+    categoryKey: 'delivery',
+    categoryLabel: 'Delivery & Fleet Logistics',
+    title: 'View Dispatch Queue & Live Fleet',
+    description: 'Views branch delivery dispatch queues and active delivery driver positions.',
+    scope: 'merchant'
+  },
+  {
+    key: 'delivery.dispatch.manage',
+    categoryKey: 'delivery',
+    categoryLabel: 'Delivery & Fleet Logistics',
+    title: 'Dispatch, Reassign & Manage Delivery Exceptions',
+    description: 'Assigns or reassigns eligible drivers, schedules redeliveries, and handles failed attempts or returns.',
+    scope: 'merchant'
+  },
+  {
+    key: 'delivery.driver.access',
+    categoryKey: 'delivery',
+    categoryLabel: 'Delivery & Fleet Logistics',
+    title: 'Driver Mobile Workspace & Handoff',
+    description: 'Accesses assigned delivery jobs, updates en-route/arrival status, completes PIN handoffs, and runs pre-shift safety checks.',
+    scope: 'merchant'
+  },
+  {
+    key: 'delivery.fleet.read',
+    categoryKey: 'delivery',
+    categoryLabel: 'Delivery & Fleet Logistics',
+    title: 'View Drivers, Vehicles & Compliance Docs',
+    description: 'Reads driver profiles, paired OwnTracks devices, vehicles, safety checks, and document expiry status.',
+    scope: 'merchant'
+  },
+  {
+    key: 'delivery.fleet.manage',
+    categoryKey: 'delivery',
+    categoryLabel: 'Delivery & Fleet Logistics',
+    title: 'Manage Drivers, Vehicles, Devices & Docs',
+    description: 'Pairs or revokes OwnTracks device credentials, assigns vehicles, and verifies private driver documents.',
+    scope: 'merchant'
+  },
+  {
+    key: 'delivery.expenses.submit',
+    categoryKey: 'delivery',
+    categoryLabel: 'Delivery & Fleet Logistics',
+    title: 'Submit Delivery Reimbursements',
+    description: 'Submits driver fuel, parking, and minor maintenance reimbursement requests with receipts.',
+    scope: 'merchant'
+  },
+  {
+    key: 'delivery.expenses.approve',
+    categoryKey: 'delivery',
+    categoryLabel: 'Delivery & Fleet Logistics',
+    title: 'Approve Driver Reimbursements',
+    description: 'Approves or rejects driver reimbursement requests and records external payout references.',
+    scope: 'merchant'
+  },
+
   // Security, Audit & Platform (6)
   {
     key: 'audit.read',
@@ -483,6 +559,17 @@ const ORDERED_PERMISSION_SPECS: ReadonlyArray<{
   { key: 'ops.checklists.manage', depth: 0 },
   { key: 'ops.maintenance.manage', depth: 0 },
 
+  // Delivery & Fleet Logistics (9)
+  { key: 'delivery.config.manage', depth: 0 },
+  { key: 'delivery.config.read', depth: 1, parentKey: 'delivery.config.manage' },
+  { key: 'delivery.dispatch.manage', depth: 0 },
+  { key: 'delivery.dispatch.read', depth: 1, parentKey: 'delivery.dispatch.manage' },
+  { key: 'delivery.fleet.manage', depth: 0 },
+  { key: 'delivery.fleet.read', depth: 1, parentKey: 'delivery.fleet.manage' },
+  { key: 'delivery.driver.access', depth: 0 },
+  { key: 'delivery.expenses.submit', depth: 0 },
+  { key: 'delivery.expenses.approve', depth: 0 },
+
   // Security & Audit (2 merchant)
   { key: 'audit.read', depth: 0 },
   { key: 'notifications.read', depth: 0 }
@@ -540,7 +627,12 @@ export const PERMISSION_IMPLICATIONS: Readonly<
     'ops.self.access',
     'catalog.availability.toggle',
     'merchant.branches.read'
-  ]
+  ],
+  'delivery.config.manage': ['delivery.config.read', 'merchant.branches.read'],
+  'delivery.dispatch.manage': ['delivery.dispatch.read', 'orders.read'],
+  'delivery.fleet.manage': ['delivery.fleet.read'],
+  'delivery.expenses.approve': ['delivery.fleet.read'],
+  'delivery.driver.access': ['ops.self.access']
 };
 
 /**
@@ -607,7 +699,11 @@ export const ADMIN_TIER_PERMISSIONS: readonly Domain1Permission[] = [
   'ops.payroll.manage',
   'ops.training.manage',
   'ops.checklists.manage',
-  'ops.maintenance.manage'
+  'ops.maintenance.manage',
+  'delivery.config.manage',
+  'delivery.dispatch.manage',
+  'delivery.fleet.manage',
+  'delivery.expenses.approve'
 ];
 
 export function inferLegacyStaffRole(

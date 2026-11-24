@@ -17,6 +17,7 @@ import {
 } from './seedInventory.js';
 import { seedDomain5LoyaltyDefaults } from '../modules/loyalty/service.js';
 import { seedDomain6Defaults } from '../modules/staffOps/helpers.js';
+import { merchantDeliveryDefaults } from './domain8DeliverySchema.js';
 import {
   DEFAULT_BANNERS_SEED_ASSETS_DIR,
   DEFAULT_DRINKS_SEED_ASSETS_DIR,
@@ -1247,6 +1248,13 @@ export async function seedDatabase(
   await runDomain1Backfill(db);
   await seedDomain5LoyaltyDefaults(db, KAMPOT_MERCHANT_ID);
   await seedDomain6Defaults(db, KAMPOT_MERCHANT_ID);
+  await db
+    .insert(merchantDeliveryDefaults)
+    .values({
+      merchantId: KAMPOT_MERCHANT_ID,
+      deliveryEnabledDefault: false
+    })
+    .onConflictDoNothing({ target: merchantDeliveryDefaults.merchantId });
   await seedCatalogRecipesAndInventoryItems(db, valueIdByKey, productIdBySlug);
   const shouldSeedLedger =
     options.seedRealisticInventory !== undefined

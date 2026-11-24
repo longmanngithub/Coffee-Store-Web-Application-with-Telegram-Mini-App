@@ -26,6 +26,7 @@ import { registerDomain4InventoryRoutes } from './modules/inventory/routes.js';
 import { registerDomain5LoyaltyRoutes } from './modules/loyalty/routes.js';
 import { registerReportingRoutes } from './modules/reporting/routes.js';
 import { registerDomain6StaffOpsRoutes } from './modules/staffOps/routes.js';
+import { registerDeliveryRoutes } from './modules/delivery/routes.js';
 import { RealCutluyGateway, type CutluyGateway } from './modules/payments/cutluyGateway.js';
 import { RealStripeGateway, type StripeGateway } from './modules/payments/gateway.js';
 import { registerPosAndRegisterRoutes } from './modules/payments/posAndRegisters.js';
@@ -87,7 +88,14 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
                 '*.password',
                 '*.newPassword',
                 '*.token',
-                '*.initData'
+                '*.initData',
+                '*.deviceSecret',
+                '*.deliveryPin',
+                '*.pinCode',
+                '*.lat',
+                '*.lon',
+                '*.latitude',
+                '*.longitude'
               ],
               censor: '[REDACTED]'
             }
@@ -333,6 +341,17 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     realtimeHub,
     emailSender,
     telegramNotifier,
+    options.evidenceStorageFetch
+  );
+  registerDeliveryRoutes(
+    fastify,
+    db,
+    env,
+    betterAuth,
+    realtimeHub,
+    telegramNotifier,
+    emailSender,
+    telegramAppBaseUrl,
     options.evidenceStorageFetch
   );
   registerReportingRoutes(fastify, db, env, betterAuth);

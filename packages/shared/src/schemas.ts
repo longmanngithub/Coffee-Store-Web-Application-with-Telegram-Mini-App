@@ -7,10 +7,16 @@ import {
   BRANCH_SCOPE_MODES,
   CHECKLIST_RECURRENCE_RULES,
   CHECKLIST_TYPES,
+  DELIVERY_FEE_TYPES,
+  DELIVERY_ZONE_TYPES,
   DIETARY_TAGS,
   DOMAIN1_PERMISSIONS,
+  DRIVER_AVAILABILITY_STATUSES,
+  DRIVER_DOCUMENT_TYPES,
+  DRIVER_EXPENSE_CATEGORIES,
   EQUIPMENT_OPERATIONAL_STATUSES,
   EQUIPMENT_SIMULATION_SCENARIOS,
+  FULFILLMENT_MODES,
   INSPECTION_OUTCOMES,
   INVENTORY_ITEM_TYPES,
   INVENTORY_LOT_STATUSES,
@@ -51,7 +57,9 @@ import {
   TIME_PUNCH_TYPES,
   TIP_ALLOCATION_METHODS,
   TRAINING_ASSIGNMENT_STATUSES,
-  TRAINING_CATEGORIES
+  TRAINING_CATEGORIES,
+  VEHICLE_STATUSES,
+  VEHICLE_TYPES
 } from './enums.js';
 import {
   PASSWORD_MAX_LENGTH,
@@ -131,6 +139,25 @@ export const updateCartItemSchema = z
     { message: 'At least one field must be updated.' }
   );
 
+export const inlineDeliveryAddressSchema = z.object({
+  label: z.string().trim().min(1).max(60).optional().default('Delivery Address'),
+  recipientName: z.string().trim().min(1).max(80).optional(),
+  contactPhone: phoneSchema.optional(),
+  addressLine: z.string().trim().min(3).max(250),
+  landmark: z.string().trim().max(160).nullable().optional(),
+  deliveryInstructions: z.string().trim().max(300).nullable().optional(),
+  latitude: z.number().min(-90).max(90).nullable().optional(),
+  longitude: z.number().min(-180).max(180).nullable().optional(),
+  saveAddress: z.boolean().optional().default(false)
+});
+
+export const expectedDeliveryQuoteSchema = z.object({
+  branchId: z.string().uuid(),
+  deliveryFeeCents: z.number().int().min(0).max(1_000_000),
+  totalCents: z.number().int().min(0).max(100_000_000),
+  quoteHash: z.string().trim().min(8).max(128)
+});
+
 export const createOrderSchema = z.object({
   pickupName: z.string().trim().min(1).max(80),
   contactPhone: phoneSchema,
@@ -141,7 +168,11 @@ export const createOrderSchema = z.object({
   expectedTotalCents: z.number().int().min(0).max(100_000_000).optional(),
   passId: z.string().uuid().optional(),
   passDrinksToRedeem: z.number().int().min(1).max(20).optional(),
-  redeemPoints: z.number().int().min(0).max(1_000_000).optional()
+  redeemPoints: z.number().int().min(0).max(1_000_000).optional(),
+  fulfillmentMode: z.enum(FULFILLMENT_MODES).optional().default('pickup'),
+  deliveryAddressId: z.string().uuid().optional(),
+  deliveryAddress: inlineDeliveryAddressSchema.optional(),
+  expectedQuote: expectedDeliveryQuoteSchema.optional()
 });
 
 export const updateCustomerProfileSchema = z
@@ -1930,7 +1961,8 @@ export const REPORTING_DRILLDOWN_KINDS = [
   'waste_records',
   'unresolved_cost_layers',
   'loyalty_ledger',
-  'pass_redemptions'
+  'pass_redemptions',
+  'delivery_orders'
 ] as const;
 
 export const reportingDrilldownQuerySchema = reportingFilterQuerySchema.extend({
@@ -1944,11 +1976,236 @@ export const REPORTING_CSV_TYPES = [
   'sales',
   'operations',
   'inventory_margin',
-  'forecast'
+  'forecast',
+  'delivery'
 ] as const;
 
 export const reportingExportQuerySchema = reportingFilterQuerySchema.extend({
   reportType: z.enum(REPORTING_CSV_TYPES),
   horizonDays: z.coerce.number().int().min(1).max(14).optional().default(7),
   lookbackDays: z.coerce.number().int().min(7).max(90).optional().default(28)
+});
+
+// =============================================================================
+// Delivery & Logistics (Modules 27-29)
+// =============================================================================
+
+export const distanceFeeTierSchema = z.object({
+  upToKm: z.number().positive().max(200),
+  feeCents: z.number().int().min(0).max(500_000)
+});
+
+export const deliveryHoursWindowSchema = z.object({
+  open: daypartTimeSchema,
+  close: daypartTimeSchema,
+  enabled: z.boolean().default(true)
+});
+
+export const createCustomerAddressSchema = z.object({
+  label: z.string().trim().min(1).max(60),
+  recipientName: z.string().trim().min(1).max(80).nullable().optional(),
+  contactPhone: phoneSchema.nullable().optional(),
+  addressLine: z.string().trim().min(3).max(250),
+  landmark: z.string().trim().max(160).nullable().optional(),
+  deliveryInstructions: z.string().trim().max(300).nullable().optional(),
+  latitude: z.number().min(-90).max(90).nullable().optional(),
+  longitude: z.number().min(-180).max(180).nullable().optional(),
+  isDefault: z.boolean().optional().default(false)
+});
+
+export const updateCustomerAddressSchema = createCustomerAddressSchema.partial().refine(
+  (d) => Object.keys(d).length > 0,
+  { message: 'Provide at least one field to update.' }
+);
+
+export const deliveryQuoteRequestSchema = z.object({
+  addressId: z.string().uuid().optional(),
+  latitude: z.number().min(-90).max(90).nullable().optional(),
+  longitude: z.number().min(-180).max(180).nullable().optional(),
+  addressLine: z.string().trim().max(250).optional(),
+  preferredBranchId: z.string().uuid().optional(),
+  checkoutCurrency: z.enum(SUPPORTED_CURRENCIES).optional(),
+  tipCents: z.number().int().min(0).max(50000).optional(),
+  adjustmentCode: z.string().trim().min(1).max(40).optional(),
+  passId: z.string().uuid().optional(),
+  passDrinksToRedeem: z.number().int().min(1).max(20).optional(),
+  redeemPoints: z.number().int().min(0).max(1_000_000).optional()
+});
+
+export const updateMerchantDeliveryDefaultsSchema = z.object({
+  deliveryEnabledDefault: z.boolean().optional(),
+  feeType: z.enum(DELIVERY_FEE_TYPES).optional(),
+  flatFeeCents: z.number().int().min(0).max(500_000).optional(),
+  distanceTiers: z.array(distanceFeeTierSchema).max(20).optional(),
+  minOrderCents: z.number().int().min(0).max(1_000_000).optional(),
+  freeDeliveryThresholdCents: z.number().int().min(0).max(10_000_000).nullable().optional(),
+  maxActiveDeliveriesPerBranch: z.number().int().min(1).max(500).optional(),
+  defaultHours: deliveryHoursWindowSchema.optional(),
+  defaultRadiusKm: z.number().positive().max(100).optional(),
+  requireVehicle: z.boolean().optional(),
+  requireValidDocuments: z.boolean().optional(),
+  requirePreshiftSafetyCheck: z.boolean().optional(),
+  pinExpiryMinutes: z.number().int().min(10).max(1440).optional(),
+  locationTtlMinutes: z.number().int().min(5).max(240).optional(),
+  staleThresholdSeconds: z.number().int().min(15).max(600).optional()
+});
+
+export const updateBranchDeliveryConfigSchema = z.object({
+  deliveryEnabled: z.boolean().optional(),
+  feeTypeOverride: z.enum(DELIVERY_FEE_TYPES).nullable().optional(),
+  flatFeeCentsOverride: z.number().int().min(0).max(500_000).nullable().optional(),
+  distanceTiersOverride: z.array(distanceFeeTierSchema).max(20).nullable().optional(),
+  minOrderCentsOverride: z.number().int().min(0).max(1_000_000).nullable().optional(),
+  freeDeliveryThresholdCentsOverride: z.number().int().min(0).max(10_000_000).nullable().optional(),
+  maxActiveDeliveriesOverride: z.number().int().min(1).max(500).nullable().optional(),
+  hoursOverride: deliveryHoursWindowSchema.nullable().optional(),
+  markHandoffChecked: z.boolean().optional()
+});
+
+export const bulkBranchDeliverySetupSchema = z.object({
+  branchIds: z.array(z.string().uuid()).min(1).max(100),
+  deliveryEnabled: z.boolean().optional(),
+  feeTypeOverride: z.enum(DELIVERY_FEE_TYPES).nullable().optional(),
+  flatFeeCentsOverride: z.number().int().min(0).max(500_000).nullable().optional(),
+  distanceTiersOverride: z.array(distanceFeeTierSchema).max(20).nullable().optional(),
+  minOrderCentsOverride: z.number().int().min(0).max(1_000_000).nullable().optional(),
+  freeDeliveryThresholdCentsOverride: z.number().int().min(0).max(10_000_000).nullable().optional(),
+  maxActiveDeliveriesOverride: z.number().int().min(1).max(500).nullable().optional(),
+  hoursOverride: deliveryHoursWindowSchema.nullable().optional(),
+  createDefaultRadiusZoneKm: z.number().positive().max(100).optional()
+});
+
+export const createBranchDeliveryZoneSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  zoneType: z.enum(DELIVERY_ZONE_TYPES),
+  radiusKm: z.number().positive().max(100).nullable().optional(),
+  polygon: z
+    .array(z.tuple([z.number().min(-180).max(180), z.number().min(-90).max(90)]))
+    .min(3)
+    .max(200)
+    .nullable()
+    .optional(),
+  priority: z.number().int().min(0).max(1000).optional().default(0),
+  feeOverrideType: z.enum(DELIVERY_FEE_TYPES).nullable().optional(),
+  flatFeeCentsOverride: z.number().int().min(0).max(500_000).nullable().optional(),
+  distanceTiersOverride: z.array(distanceFeeTierSchema).max(20).nullable().optional(),
+  minOrderCentsOverride: z.number().int().min(0).max(1_000_000).nullable().optional(),
+  freeDeliveryThresholdCentsOverride: z.number().int().min(0).max(10_000_000).nullable().optional(),
+  isActive: z.boolean().optional().default(true)
+});
+
+export const updateBranchDeliveryZoneSchema = createBranchDeliveryZoneSchema.partial();
+
+export const assignDriverSchema = z.object({
+  membershipId: z.string().uuid(),
+  vehicleId: z.string().uuid().nullable().optional(),
+  note: z.string().trim().max(300).optional(),
+  expectedVersion: z.number().int().positive().optional()
+});
+
+export const driverStatusAdvanceSchema = z.object({
+  status: z.enum(['collected', 'en_route', 'arrived']),
+  note: z.string().trim().max(300).optional(),
+  expectedVersion: z.number().int().positive().optional()
+});
+
+export const verifyDeliveryPinSchema = z.object({
+  pinCode: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit customer delivery PIN.'),
+  note: z.string().trim().max(300).optional()
+});
+
+export const reissueDeliveryPinSchema = z.object({
+  reason: z.string().trim().min(3).max(300).optional(),
+  ttlMinutes: z.number().int().min(10).max(1440).optional()
+});
+
+export const deliveryFailedAttemptSchema = z.object({
+  reason: z.string().trim().min(3).max(300),
+  scheduleRedelivery: z.boolean().optional().default(false),
+  note: z.string().trim().max(300).optional()
+});
+
+export const deliveryReturnSchema = z.object({
+  action: z.enum(['returning_to_branch', 'returned_to_branch']),
+  reason: z.string().trim().min(3).max(300),
+  createRefundRequest: z.boolean().optional().default(false)
+});
+
+export const ownTracksPayloadSchema = z.object({
+  _type: z.string().trim().min(1).max(40),
+  lat: z.number().min(-90).max(90).optional(),
+  lon: z.number().min(-180).max(180).optional(),
+  tst: z.number().int().positive().optional(),
+  acc: z.number().min(0).max(100_000).optional(),
+  vel: z.number().min(0).max(500).optional(),
+  batt: z.number().min(0).max(100).optional(),
+  tid: z.string().trim().max(16).optional()
+});
+
+export const upsertDriverProfileSchema = z.object({
+  membershipId: z.string().uuid(),
+  availabilityStatus: z.enum(DRIVER_AVAILABILITY_STATUSES).optional(),
+  maxActiveJobs: z.number().int().min(1).max(10).optional(),
+  defaultVehicleId: z.string().uuid().nullable().optional(),
+  isDeliveryEligible: z.boolean().optional(),
+  notes: z.string().trim().max(300).nullable().optional()
+});
+
+export const updateDriverAvailabilitySchema = z.object({
+  availabilityStatus: z.enum(DRIVER_AVAILABILITY_STATUSES)
+});
+
+export const pairTrackingDeviceSchema = z.object({
+  membershipId: z.string().uuid(),
+  deviceLabel: z.string().trim().min(2).max(80),
+  platform: z.enum(['ios', 'android', 'other']).default('android')
+});
+
+export const createVehicleSchema = z.object({
+  branchId: z.string().uuid(),
+  plateNumber: z.string().trim().min(2).max(32),
+  vehicleType: z.enum(VEHICLE_TYPES),
+  makeModel: z.string().trim().min(2).max(80),
+  status: z.enum(VEHICLE_STATUSES).optional().default('active'),
+  assignedMembershipId: z.string().uuid().nullable().optional(),
+  registrationExpiresAt: z.string().datetime().nullable().optional(),
+  insuranceExpiresAt: z.string().datetime().nullable().optional(),
+  notes: z.string().trim().max(300).nullable().optional()
+});
+
+export const updateVehicleSchema = createVehicleSchema.partial();
+
+export const createDriverDocumentSchema = z.object({
+  membershipId: z.string().uuid(),
+  branchId: z.string().uuid(),
+  documentType: z.enum(DRIVER_DOCUMENT_TYPES),
+  documentNumberMasked: z.string().trim().min(2).max(40),
+  expiresAt: z.string().datetime().nullable().optional(),
+  imageDataUrl: productImagePathSchema,
+  verifyImmediately: z.boolean().optional().default(true)
+});
+
+export const createDriverSafetyCheckSchema = z.object({
+  branchId: z.string().uuid(),
+  vehicleId: z.string().uuid().nullable().optional(),
+  passed: z.boolean(),
+  checklist: z.record(z.boolean()).default({}),
+  notes: z.string().trim().max(300).nullable().optional()
+});
+
+export const createDriverExpenseSchema = z.object({
+  branchId: z.string().uuid(),
+  vehicleId: z.string().uuid().nullable().optional(),
+  category: z.enum(DRIVER_EXPENSE_CATEGORIES),
+  amountCents: z.number().int().positive().max(10_000_000),
+  currency: z.enum(SUPPORTED_CURRENCIES).optional().default('USD'),
+  expenseDate: calendarDateSchema,
+  description: z.string().trim().min(3).max(300),
+  receiptImageDataUrl: productImagePathSchema.nullable().optional()
+});
+
+export const reviewDriverExpenseSchema = z.object({
+  decision: z.enum(['approved', 'rejected']),
+  reviewNote: z.string().trim().max(300).optional(),
+  externalPayoutReference: z.string().trim().max(120).optional()
 });

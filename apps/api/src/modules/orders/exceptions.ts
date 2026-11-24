@@ -41,6 +41,7 @@ import {
   clawbackOrderLoyaltyOnRefund,
   settleOrderLoyaltyAndPassOnCancellation
 } from '../loyalty/service.js';
+import { cancelDeliveryArtifactsForOrder } from '../delivery/dispatchService.js';
 import { ensureOrderReceiptSnapshot } from '../orders/operations.js';
 import { loadOrderDtoById } from '../orders/queries.js';
 import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
@@ -205,6 +206,15 @@ export async function executeStageGatedOrderCancellation(
           inArray(orderPickupCredentials.status, ['active', 'acknowledged'])
         )
       );
+
+    if (existing.fulfillmentMode === 'delivery') {
+      await cancelDeliveryArtifactsForOrder(tx, {
+        merchantId: scoped.merchant.merchantId,
+        orderId,
+        targetAssignmentStatus: 'canceled',
+        now
+      });
+    }
 
     await syncOrderBranchStockLifecycle(tx, {
       merchantId: scoped.merchant.merchantId,

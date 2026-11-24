@@ -34,11 +34,13 @@ import { OrderDetailSkeleton } from '../../design-system/PageSkeletons.js';
 import { ReceiptPrinter } from '../../design-system/ReceiptPrinter.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import { useI18n } from '../../lib/i18n.js';
 import { encodeQrMatrix } from '../../lib/qrcode.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
+import { FreshnessBadge, OrderDeliveryMap } from './OrderDeliveryMap.js';
 import { OrderPickupMap } from './OrderPickupMap.js';
 import { OrderStatusRing } from './OrderStatusArtwork.js';
 import { ReorderActionButton } from './ReorderAction.js';
@@ -136,6 +138,17 @@ export function OrderDetailPage() {
   const { customer, markWriteAccessGranted } = useCustomerAuth();
   const { locations } = usePickupLocation();
   const { showToast } = useToast();
+  const { t } = useI18n();
+
+  const [pageVisible, setPageVisible] = useState(() =>
+    typeof document === 'undefined' ? true : document.visibilityState === 'visible'
+  );
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVis = () => setPageVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
 
   const [enablingAlerts, setEnablingAlerts] = useState(false);
   const [copiedOrderNumber, setCopiedOrderNumber] = useState(false);
@@ -191,6 +204,18 @@ export function OrderDetailPage() {
     queryKey: ['order', orderId],
     queryFn: async () => (await api.orders.get(orderId)).order,
     enabled: Boolean(orderId && customer)
+  });
+
+  const isDeliveryOrder = orderQuery.data?.fulfillmentMode === 'delivery';
+  const isDeliveryTerminal =
+    orderQuery.data?.status === 'completed' || orderQuery.data?.status === 'canceled';
+
+  const deliveryTrackingQuery = useQuery({
+    queryKey: ['order-delivery-tracking', orderId],
+    queryFn: () => api.delivery.orderTracking(orderId),
+    enabled: Boolean(orderId && customer && isDeliveryOrder),
+    refetchInterval:
+      pageVisible && isDeliveryOrder && !isDeliveryTerminal ? 20_000 : false
   });
 
   const confirmPickupMutation = useMutation({
@@ -485,8 +510,52 @@ export function OrderDetailPage() {
 
   const orderDetailsContentNode = (
     <div className="space-y-4">
+      {/* Verified Delivery PIN Card */}
+      {isDeliveryOrder &&
+      !['completed', 'canceled'].includes(order.status) &&
+      (order.deliveryPinCode ||
+        order.deliveryPinStatus === 'locked' ||
+        order.deliveryPinStatus === 'expired') ? (
+        <section
+          aria-label={t('delivery.handoff_pin')}
+          className="surface-card rounded-[20px] border p-4 space-y-2"
+          style={{ borderColor: 'var(--accent-primary)' }}
+        >
+          <div className="flex items-center gap-1.5 text-[0.75rem] font-bold uppercase tracking-wider" style={{ color: 'var(--accent-primary)' }}>
+            <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t('delivery.handoff_pin')}</span>
+          </div>
+          {order.deliveryPinStatus === 'locked' ? (
+            <p className="text-[0.875rem] font-semibold" style={{ color: 'var(--signal-danger)' }}>
+              {t('delivery.pin_locked_notice')}
+            </p>
+          ) : order.deliveryPinStatus === 'expired' ? (
+            <p className="text-[0.875rem] font-semibold" style={{ color: 'var(--signal-preparing)' }}>
+              {t('delivery.pin_expired_notice')}
+            </p>
+          ) : (
+            <>
+              <div
+                data-testid="delivery-handoff-pin"
+                className="mt-1 font-mono-ticket tabular-nums text-[1.75rem] font-extrabold tracking-[0.18em]"
+              >
+                {order.deliveryPinCode}
+              </div>
+              <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                Single-use customer PIN — share this code with your Kampot Coffee driver at handoff (works even if GPS tracking is offline).
+              </p>
+              {order.deliveryPinExpiresAt ? (
+                <p className="tabular-nums text-[0.6875rem]" style={{ color: 'var(--text-secondary)' }}>
+                  Valid until {formatShortTime(order.deliveryPinExpiresAt)}
+                </p>
+              ) : null}
+            </>
+          )}
+        </section>
+      ) : null}
+
       {/* Verified Pickup PIN & QR Card */}
-      {order.status === 'ready_for_pickup' && order.pickupCredential ? (
+      {!isDeliveryOrder && order.pickupCredential && order.status === 'ready_for_pickup' ? (
         <section
           aria-label="Pickup verification code"
           className="surface-card rounded-[20px] border p-4 space-y-3"
@@ -530,6 +599,100 @@ export function OrderDetailPage() {
               </svg>
             ) : null}
           </div>
+        </section>
+      ) : null}
+
+      {/* Delivery Status Timeline & Live Driver Info */}
+      {isDeliveryOrder ? (
+        <section
+          aria-label="Delivery status timeline"
+          className="surface-card rounded-[20px] border p-4 space-y-3"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[0.875rem] font-bold">
+              Delivery Progress
+            </span>
+            {deliveryTrackingQuery.data ? (
+              <FreshnessBadge
+                freshnessState={deliveryTrackingQuery.data.freshnessState}
+                lastUpdatedAt={deliveryTrackingQuery.data.lastUpdatedAt}
+              />
+            ) : null}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+            {(['pending_dispatch', 'assigned', 'collected', 'en_route', 'arrived', 'delivered'] as const).map(
+              (step) => {
+                const stepOrder = ['pending_dispatch', 'assigned', 'collected', 'en_route', 'arrived', 'delivered'];
+                const currentIdx = stepOrder.indexOf(
+                  order.deliveryAssignment?.status ?? order.deliveryStatus ?? 'pending_dispatch'
+                );
+                const myIdx = stepOrder.indexOf(step);
+                const reached = currentIdx >= myIdx;
+                return (
+                  <div
+                    key={step}
+                    className="rounded-xl border px-2 py-1.5 text-center text-[0.6875rem] font-semibold capitalize"
+                    style={{
+                      backgroundColor: reached ? 'var(--accent-tint)' : 'var(--bg-subtle)',
+                      borderColor: reached ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                      color: reached ? 'var(--accent-primary)' : 'var(--text-secondary)'
+                    }}
+                  >
+                    {step.replace(/_/g, ' ')}
+                  </div>
+                );
+              }
+            )}
+          </div>
+          {order.deliveryAssignment &&
+          ['failed_attempt', 'redelivery_scheduled', 'returning_to_branch', 'returned_to_branch'].includes(
+            order.deliveryAssignment.status
+          ) ? (
+            <div
+              role="status"
+              className="rounded-xl border p-2.5 text-[0.8125rem] font-medium"
+              style={{
+                borderColor: 'var(--signal-preparing)',
+                backgroundColor: 'var(--bg-subtle)',
+                color: 'var(--signal-preparing)'
+              }}
+            >
+              Delivery status: {order.deliveryAssignment.status.replace(/_/g, ' ')}
+              {order.deliveryAssignment.failureReason
+                ? ` — ${order.deliveryAssignment.failureReason}`
+                : ''}
+            </div>
+          ) : null}
+          {deliveryTrackingQuery.data?.driverFirstName ? (
+            <div className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+              Driver: <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{deliveryTrackingQuery.data.driverFirstName}</span>
+              {deliveryTrackingQuery.data.vehicleLabel
+                ? ` · ${deliveryTrackingQuery.data.vehicleLabel}`
+                : ''}
+            </div>
+          ) : (
+            <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+              {deliveryTrackingQuery.data && !deliveryTrackingQuery.data.trackingActive
+                ? 'Live driver map position is shown only while a driver assignment is active.'
+                : 'Awaiting driver dispatch from the preparing branch.'}
+            </p>
+          )}
+          {order.deliveryAddressSnapshot ? (
+            <div className="rounded-xl p-2.5 text-[0.8125rem]" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+              <div className="font-semibold">
+                Dropoff: {order.deliveryAddressSnapshot.label} — {order.deliveryAddressSnapshot.addressLine}
+              </div>
+              {order.deliveryAddressSnapshot.landmark ? (
+                <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                  Landmark: {order.deliveryAddressSnapshot.landmark}
+                </div>
+              ) : null}
+              <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                {order.deliveryAddressSnapshot.feeRuleDescription} ({order.deliveryAddressSnapshot.distanceKm.toFixed(2)} km straight-line)
+              </div>
+            </div>
+          ) : null}
         </section>
       ) : null}
 
@@ -808,6 +971,17 @@ export function OrderDetailPage() {
               <div className="flex items-baseline justify-between gap-4">
                 <dt style={{ color: 'var(--text-secondary)' }}>Contact phone</dt>
                 <dd className="tabular-nums text-right font-medium">{order.contactPhone}</dd>
+              </div>
+            ) : null}
+
+            {isDeliveryOrder ? (
+              <div className="flex items-baseline justify-between gap-4">
+                <dt style={{ color: 'var(--text-secondary)' }}>{t('delivery.fee')}</dt>
+                <dd className="tabular-nums text-right font-medium">
+                  {receiptSummary.deliveryFeeCents > 0
+                    ? formatUsdCents(receiptSummary.deliveryFeeCents)
+                    : 'Free ($0.00)'}
+                </dd>
               </div>
             ) : null}
 
@@ -1118,7 +1292,7 @@ export function OrderDetailPage() {
               <div className="pb-6">{orderDetailsContentNode}</div>
             </div>
 
-            {order.status === 'ready_for_pickup' ? (
+            {!isDeliveryOrder && order.status === 'ready_for_pickup' ? (
               <div
                 className="chrome-bar-bottom shrink-0 border-t px-6 py-3.5"
                 style={{ borderColor: 'var(--border-subtle)' }}
@@ -1138,7 +1312,13 @@ export function OrderDetailPage() {
             className="relative h-full w-full overflow-hidden"
             style={{ backgroundColor: 'var(--bg-subtle)' }}
           >
-            {hasMapCoords && matchedBranch ? (
+            {isDeliveryOrder && deliveryTrackingQuery.data ? (
+              <OrderDeliveryMap
+                tracking={deliveryTrackingQuery.data}
+                refreshing={deliveryTrackingQuery.isFetching}
+                onManualRefresh={() => void deliveryTrackingQuery.refetch()}
+              />
+            ) : hasMapCoords && matchedBranch ? (
               <OrderPickupMap
                 latitude={matchedBranch.latitude}
                 longitude={matchedBranch.longitude}
@@ -1262,7 +1442,13 @@ export function OrderDetailPage() {
         >
           {/* Full-Viewport Interactive Map Behind the Order Detail Sheet */}
           <div className="absolute inset-0 z-0">
-            {hasMapCoords && matchedBranch ? (
+            {isDeliveryOrder && deliveryTrackingQuery.data ? (
+              <OrderDeliveryMap
+                tracking={deliveryTrackingQuery.data}
+                refreshing={deliveryTrackingQuery.isFetching}
+                onManualRefresh={() => void deliveryTrackingQuery.refetch()}
+              />
+            ) : hasMapCoords && matchedBranch ? (
               <OrderPickupMap
                 latitude={matchedBranch.latitude}
                 longitude={matchedBranch.longitude}
@@ -1417,7 +1603,7 @@ export function OrderDetailPage() {
                 className="flex-1 overflow-y-auto overscroll-contain px-4 pt-1"
                 style={{
                   paddingBottom:
-                    order.status === 'ready_for_pickup'
+                    !isDeliveryOrder && order.status === 'ready_for_pickup'
                       ? 'calc(6.5rem + var(--safe-bottom))'
                       : 'calc(1.75rem + var(--safe-bottom))'
                 }}
@@ -1428,7 +1614,7 @@ export function OrderDetailPage() {
           </div>
 
           {/* Floating Bottom Slide-to-Confirm Pickup Bar (Thumb-reachable whether sheet is expanded or collapsed) */}
-          {order.status === 'ready_for_pickup' ? (
+          {!isDeliveryOrder && order.status === 'ready_for_pickup' ? (
             <div
               className="pointer-events-none absolute inset-x-0 bottom-0 z-30 mx-auto max-w-xl px-4 pt-3"
               style={{ paddingBottom: 'calc(0.875rem + var(--safe-bottom))' }}

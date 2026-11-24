@@ -87,7 +87,7 @@ export function filterAccessibleBranches(
 
 export function canStaffViewReportTab(
   staff: StaffUserDto | null,
-  tab: 'sales' | 'operations' | 'inventory_margin' | 'forecast' | 'export'
+  tab: 'sales' | 'operations' | 'inventory_margin' | 'forecast' | 'delivery' | 'export'
 ): boolean {
   if (!staff) return false;
   const hasAny = (perms: string[]) =>
@@ -107,6 +107,13 @@ export function canStaffViewReportTab(
       return hasAny(['reports.revenue.read', 'catalog.read']);
     case 'forecast':
       return hasAny(['reports.revenue.read', 'orders.read', 'ops.schedules.manage']);
+    case 'delivery':
+      return hasAny([
+        'reports.revenue.read',
+        'orders.read',
+        'delivery.dispatch.read',
+        'delivery.fleet.read'
+      ]);
     case 'export':
       return (
         hasPermission(staff.permissions, 'orders.export', staff.roleKey) &&
@@ -121,13 +128,14 @@ export function canStaffAccessReports(staff: StaffUserDto | null): boolean {
     canStaffViewReportTab(staff, 'sales') ||
     canStaffViewReportTab(staff, 'operations') ||
     canStaffViewReportTab(staff, 'inventory_margin') ||
-    canStaffViewReportTab(staff, 'forecast')
+    canStaffViewReportTab(staff, 'forecast') ||
+    canStaffViewReportTab(staff, 'delivery')
   );
 }
 
 export function canStaffExportReportTab(
   staff: StaffUserDto | null,
-  tab: 'sales' | 'operations' | 'inventory_margin' | 'forecast'
+  tab: 'sales' | 'operations' | 'inventory_margin' | 'forecast' | 'delivery'
 ): boolean {
   if (!staff) return false;
   return (

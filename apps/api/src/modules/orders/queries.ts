@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import {
   estimateOrderPrepMinutes,
+  type FulfillmentMode,
   type KdsStationTicketDto,
   type OrderAcceptanceStatus,
   type OrderActorType,
@@ -33,6 +34,8 @@ import {
   orderReceiptsInvoices,
   orderRefunds
 } from '../../db/domain3Schema.js';
+import { deliveryHandoffCredentials } from '../../db/domain8DeliverySchema.js';
+import { hydrateDeliveryAssignmentsByOrderIds } from '../delivery/dispatchService.js';
 import {
   authIdentities,
   authUsers,
@@ -51,16 +54,22 @@ export async function loadOrdersDtos(
   filter: {
     merchantId?: string;
     orderId?: string;
+    orderIds?: string[];
     customerId?: string;
     branchIds?: string[];
     statuses?: OrderStatus[];
+    fulfillmentMode?: FulfillmentMode;
     limit?: number;
     includeEvents?: boolean;
     includePickupSecret?: boolean;
+    includeDeliveryDetails?: boolean;
     oldestFirst?: boolean;
   }
 ): Promise<OrderDto[]> {
   if (filter.branchIds && filter.branchIds.length === 0) {
+    return [];
+  }
+  if (filter.orderIds && filter.orderIds.length === 0) {
     return [];
   }
 
@@ -71,6 +80,9 @@ export async function loadOrdersDtos(
   if (filter.orderId) {
     conditions.push(eq(orders.id, filter.orderId));
   }
+  if (filter.orderIds && filter.orderIds.length > 0) {
+    conditions.push(inArray(orders.id, filter.orderIds));
+  }
   if (filter.customerId) {
     conditions.push(eq(orders.customerId, filter.customerId));
   }
@@ -80,13 +92,16 @@ export async function loadOrdersDtos(
   if (filter.statuses && filter.statuses.length > 0) {
     conditions.push(inArray(orders.status, filter.statuses));
   }
+  if (filter.fulfillmentMode) {
+    conditions.push(eq(orders.fulfillmentMode, filter.fulfillmentMode));
+  }
 
   const orderRows = await db
     .select()
     .from(orders)
     .where(conditions.length > 0 ? and(...conditions) : undefined)
     .orderBy(filter.oldestFirst ? asc(orders.createdAt) : desc(orders.createdAt))
-    .limit(filter.limit ?? 100);
+    .limit(filter.limit ?? (filter.orderIds ? Math.max(100, filter.orderIds.length) : 100));
 
   if (orderRows.length === 0) {
     return [];
@@ -128,7 +143,9 @@ export async function loadOrdersDtos(
     packagingRows,
     receiptRows,
     exceptionRows,
-    refundRows
+    refundRows,
+    deliveryAssignmentsMap,
+    deliveryCredRows
   ] = await Promise.all([
     db
       .select()
@@ -159,7 +176,13 @@ export async function loadOrdersDtos(
       .select()
       .from(orderRefunds)
       .where(inArray(orderRefunds.orderId, orderIds))
-      .orderBy(desc(orderRefunds.createdAt))
+      .orderBy(desc(orderRefunds.createdAt)),
+    hydrateDeliveryAssignmentsByOrderIds(db, orderIds),
+    db
+      .select()
+      .from(deliveryHandoffCredentials)
+      .where(inArray(deliveryHandoffCredentials.orderId, orderIds))
+      .orderBy(desc(deliveryHandoffCredentials.createdAt))
   ]);
 
   const branchIdsForStocks = Array.from(
@@ -471,6 +494,33 @@ export async function loadOrdersDtos(
     refundsByOrderId.set(rf.orderId, list);
   }
 
+  const deliveryPinByOrderId = new Map<
+    string,
+    {
+      pinCode: string;
+      expiresAt: string;
+      status: 'active' | 'consumed' | 'expired' | 'superseded' | 'locked';
+    }
+  >();
+  for (const dCred of deliveryCredRows) {
+    if (!deliveryPinByOrderId.has(dCred.orderId)) {
+      const credStatus = dCred.status as
+        | 'active'
+        | 'consumed'
+        | 'expired'
+        | 'superseded'
+        | 'locked';
+      deliveryPinByOrderId.set(dCred.orderId, {
+        pinCode: dCred.pinCode,
+        expiresAt: dCred.expiresAt.toISOString(),
+        status:
+          credStatus === 'active' && dCred.failedAttempts >= 5
+            ? 'locked'
+            : credStatus
+      });
+    }
+  }
+
   return orderRows.map((o) => {
     const orderItemsList = itemsByOrderId.get(o.id) ?? [];
     const totalDrinks = orderItemsList.reduce((sum, item) => sum + item.quantity, 0);
@@ -579,6 +629,32 @@ export async function loadOrdersDtos(
       refunds: orderRefundsList,
       refundedAmountCents,
       remainingVerifiedAmountCents,
+      fulfillmentMode: (o.fulfillmentMode as FulfillmentMode) ?? 'pickup',
+      deliveryFeeCents: o.deliveryFeeCents ?? 0,
+      deliveryDistanceKm: o.deliveryDistanceKm ?? null,
+      deliveryZoneNameSnapshot: o.deliveryZoneNameSnapshot ?? null,
+      deliveryAddressSnapshot: filter.includeDeliveryDetails
+        ? (o.deliveryAddressSnapshotJson ?? null)
+        : null,
+      deliveryStatus: o.deliveryStatus ?? null,
+      deliveryAssignment: deliveryAssignmentsMap.get(o.id) ?? null,
+      deliveryPinCode:
+        filter.includePickupSecret &&
+        o.fulfillmentMode === 'delivery' &&
+        deliveryPinByOrderId.get(o.id)?.status === 'active'
+          ? (deliveryPinByOrderId.get(o.id)?.pinCode ?? null)
+          : null,
+      deliveryPinExpiresAt:
+        filter.includePickupSecret &&
+        o.fulfillmentMode === 'delivery' &&
+        deliveryPinByOrderId.get(o.id)?.status === 'active'
+          ? (deliveryPinByOrderId.get(o.id)?.expiresAt ?? null)
+          : null,
+      deliveryPinStatus:
+        (filter.includePickupSecret || filter.includeDeliveryDetails) &&
+        o.fulfillmentMode === 'delivery'
+          ? (deliveryPinByOrderId.get(o.id)?.status ?? null)
+          : null,
       estimatedPrepMinutes,
       estimatedReadyAt,
       createdAt: o.createdAt.toISOString(),
@@ -595,13 +671,15 @@ export async function loadOrderDtoById(
   orderId: string,
   includeEvents = true,
   merchantId?: string,
-  includePickupSecret = false
+  includePickupSecret = false,
+  includeDeliveryDetails = false
 ): Promise<OrderDto | null> {
   const rows = await loadOrdersDtos(db, {
     merchantId,
     orderId,
     includeEvents,
     includePickupSecret,
+    includeDeliveryDetails,
     limit: 1
   });
   return rows[0] ?? null;

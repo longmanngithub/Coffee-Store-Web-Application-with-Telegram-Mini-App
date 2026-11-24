@@ -4,6 +4,7 @@ import {
   convertUsdCentsToKhrRiel,
   toBranchLocalDate,
   type BranchOperationsReportDto,
+  type DeliveryReportDto,
   type DemandForecastReportDto,
   type DualCurrencyAmountDto,
   type InventoryMarginReportDto,
@@ -41,6 +42,8 @@ import {
   paymentSettlementClaims
 } from '../../db/domain5Schema.js';
 import { checklistRuns, equipmentRepairTickets } from '../../db/domain6Schema.js';
+import { merchantMemberships } from '../../db/domain1Schema.js';
+import { deliveryAssignments } from '../../db/domain8DeliverySchema.js';
 import {
   orderItemOptions,
   orderItems,
@@ -3350,6 +3353,48 @@ export async function getReportDrilldown(
     };
   }
 
+  if (params.kind === 'delivery_orders') {
+    const whereClause = and(
+      eq(orders.merchantId, params.merchantId),
+      eq(orders.fulfillmentMode, 'delivery'),
+      gte(orders.createdAt, window.startUtc),
+      lt(orders.createdAt, window.endUtcExclusive),
+      ne(orders.paymentClassification, 'simulated_sandbox'),
+      ...branchFilterOrder
+    );
+    const [countRows, rows] = await Promise.all([
+      db.select({ totalCount: sql<number>`COUNT(*)::int` }).from(orders).where(whereClause),
+      db
+        .select()
+        .from(orders)
+        .where(whereClause)
+        .orderBy(desc(orders.createdAt), desc(orders.id))
+        .limit(limit)
+        .offset(offset)
+    ]);
+
+    return {
+      kind: params.kind,
+      period,
+      totalCount: countRows[0]?.totalCount ?? 0,
+      limit,
+      offset,
+      piiRedacted: true,
+      columns: [
+        ...orderColumns,
+        { key: 'deliveryStatus', labelEn: 'Delivery Status', labelKm: 'ស្ថានភាពដឹកជញ្ជូន' },
+        ...(canViewFinancials
+          ? [{ key: 'deliveryFeeCents', labelEn: 'Delivery Fee (cents)', labelKm: 'ថ្លៃដឹកជញ្ជូន (សេន)' }]
+          : [])
+      ],
+      rows: makeOrderRows(rows).map((row, idx) => ({
+        ...row,
+        deliveryStatus: rows[idx]?.deliveryStatus ?? null,
+        ...(canViewFinancials ? { deliveryFeeCents: rows[idx]?.deliveryFeeCents ?? 0 } : {})
+      }))
+    };
+  }
+
   // Default: inventory_movements
   const movWhere = and(
     eq(inventoryMovements.merchantId, params.merchantId),
@@ -3390,6 +3435,302 @@ export async function getReportDrilldown(
       quantityDelta: m.quantityDelta,
       ...(canViewFinancials ? { totalCostCents: m.totalCostCents } : {}),
       createdAt: m.createdAt.toISOString()
+    }))
+  };
+}
+
+export async function getDeliveryReport(
+  db: AppDb,
+  params: {
+    merchantId: string;
+    access: ResolvedMerchantAccess;
+    fromDate?: string;
+    toDate?: string;
+    branchId?: string;
+    now?: Date;
+  }
+): Promise<DeliveryReportDto> {
+  const canViewFinancials = params.access.permissions.has('reports.revenue.read');
+  const window = resolveReportingWindow({
+    fromDate: params.fromDate,
+    toDate: params.toDate,
+    defaultDays: 7,
+    now: params.now
+  });
+  const [scope, rate] = await Promise.all([
+    resolveBranchScopeContext(db, params.merchantId, params.access, params.branchId),
+    loadExchangeRateContext(db, params.merchantId)
+  ]);
+  const period = buildPeriodMeta(window, scope, rate);
+
+  if (scope.emptyScope) {
+    return {
+      period,
+      canViewFinancials,
+      summary: {
+        pickupOrdersCount: 0,
+        deliveryOrdersCount: 0,
+        deliverySharePct: 0,
+        deliveredCount: 0,
+        failedAttemptsCount: 0,
+        returnedToBranchCount: 0,
+        canceledDeliveryCount: 0,
+        verifiedDeliveryFeeRevenue: canViewFinancials ? toDualCurrency(0, 0, rate) : null,
+        avgDispatchWaitMinutes: null,
+        avgTransitMinutes: null,
+        avgTotalDeliveryMinutes: null,
+        p90TotalDeliveryMinutes: null,
+        sandboxDeliveryOrdersCount: 0
+      },
+      channelByFulfillment: [
+        { sourcePlatform: 'web', pickupCount: 0, deliveryCount: 0 },
+        { sourcePlatform: 'telegram', pickupCount: 0, deliveryCount: 0 },
+        { sourcePlatform: 'pos', pickupCount: 0, deliveryCount: 0 }
+      ],
+      driverWorkload: [],
+      branchBreakdown: []
+    };
+  }
+
+  const branchFilterOrder = scope.allowedBranchIds
+    ? [inArray(orders.pickupLocationId, scope.allowedBranchIds)]
+    : [];
+
+  const orderRows = await db
+    .select()
+    .from(orders)
+    .where(
+      and(
+        eq(orders.merchantId, params.merchantId),
+        gte(orders.createdAt, window.startUtc),
+        lt(orders.createdAt, window.endUtcExclusive),
+        ...branchFilterOrder
+      )
+    );
+
+  const nonSandboxOrders = orderRows.filter((o) => o.paymentClassification !== 'simulated_sandbox');
+  const sandboxDeliveryOrdersCount = orderRows.filter(
+    (o) => o.paymentClassification === 'simulated_sandbox' && o.fulfillmentMode === 'delivery'
+  ).length;
+
+  const deliveryOrders = nonSandboxOrders.filter((o) => o.fulfillmentMode === 'delivery');
+  const pickupOrdersCount = nonSandboxOrders.length - deliveryOrders.length;
+  const deliveryOrdersCount = deliveryOrders.length;
+  const deliverySharePct =
+    nonSandboxOrders.length > 0
+      ? Number(((deliveryOrdersCount / nonSandboxOrders.length) * 100).toFixed(1))
+      : 0;
+
+  const deliveryOrderIds = deliveryOrders.map((o) => o.id);
+  const assignmentRows =
+    deliveryOrderIds.length > 0
+      ? await db
+          .select()
+          .from(deliveryAssignments)
+          .where(inArray(deliveryAssignments.orderId, deliveryOrderIds))
+      : [];
+
+  const assignmentByOrderId = new Map<string, typeof deliveryAssignments.$inferSelect>();
+  for (const a of assignmentRows) {
+    assignmentByOrderId.set(a.orderId, a);
+  }
+
+  const driverIds = Array.from(
+    new Set(
+      assignmentRows
+        .map((a) => a.assignedMembershipId)
+        .filter((v): v is string => Boolean(v))
+    )
+  );
+  const memberRows =
+    driverIds.length > 0
+      ? await db
+          .select({ id: merchantMemberships.id, displayName: merchantMemberships.displayName })
+          .from(merchantMemberships)
+          .where(inArray(merchantMemberships.id, driverIds))
+      : [];
+  const driverNameMap = new Map(memberRows.map((m) => [m.id, m.displayName]));
+
+  let verifiedDeliveryFeeCents = 0;
+  let deliveredCount = 0;
+  let failedAttemptsCount = 0;
+  let returnedToBranchCount = 0;
+  let canceledDeliveryCount = 0;
+
+  const dispatchWaits: number[] = [];
+  const transits: number[] = [];
+  const totals: number[] = [];
+
+  for (const o of deliveryOrders) {
+    if (o.paymentClassification === 'real_external' && o.verificationStatus === 'staff_verified') {
+      verifiedDeliveryFeeCents += o.deliveryFeeCents ?? 0;
+    }
+    const a = assignmentByOrderId.get(o.id);
+    if (a?.status === 'delivered' || o.deliveryStatus === 'delivered') {
+      deliveredCount += 1;
+    }
+    if (a?.failedAt || a?.status === 'failed_attempt') {
+      failedAttemptsCount += 1;
+    }
+    if (a?.status === 'returned_to_branch' || o.deliveryStatus === 'returned_to_branch') {
+      returnedToBranchCount += 1;
+    }
+    if (o.status === 'canceled') {
+      canceledDeliveryCount += 1;
+    }
+    if (a?.assignedAt && o.readyAt) {
+      const wait = (a.assignedAt.getTime() - o.readyAt.getTime()) / 60_000;
+      if (wait >= 0) dispatchWaits.push(wait);
+    }
+    if (a?.deliveredAt && a?.collectedAt) {
+      const transit = (a.deliveredAt.getTime() - a.collectedAt.getTime()) / 60_000;
+      if (transit >= 0) transits.push(transit);
+    }
+    if (a?.deliveredAt) {
+      const totalMin = (a.deliveredAt.getTime() - o.createdAt.getTime()) / 60_000;
+      if (totalMin >= 0) totals.push(totalMin);
+    }
+  }
+
+  const avg = (arr: number[]) =>
+    arr.length > 0 ? Number((arr.reduce((s, v) => s + v, 0) / arr.length).toFixed(1)) : null;
+
+  const platforms = ['web', 'telegram', 'pos'] as const;
+  const channelByFulfillment = platforms.map((platform) => {
+    const pOrders = nonSandboxOrders.filter((o) => o.sourcePlatform === platform);
+    const deliv = pOrders.filter((o) => o.fulfillmentMode === 'delivery').length;
+    return {
+      sourcePlatform: platform,
+      pickupCount: pOrders.length - deliv,
+      deliveryCount: deliv
+    };
+  });
+
+  const workloadMap = new Map<
+    string,
+    {
+      membershipId: string;
+      driverName: string;
+      assignedCount: number;
+      deliveredCount: number;
+      failedAttemptsCount: number;
+      returnedCount: number;
+      transitSamples: number[];
+    }
+  >();
+
+  for (const a of assignmentRows) {
+    if (!a.assignedMembershipId) continue;
+    const entry = workloadMap.get(a.assignedMembershipId) ?? {
+      membershipId: a.assignedMembershipId,
+      driverName: driverNameMap.get(a.assignedMembershipId) ?? 'Driver',
+      assignedCount: 0,
+      deliveredCount: 0,
+      failedAttemptsCount: 0,
+      returnedCount: 0,
+      transitSamples: []
+    };
+    entry.assignedCount += 1;
+    if (a.status === 'delivered') {
+      entry.deliveredCount += 1;
+      if (a.deliveredAt && a.collectedAt) {
+        const m = (a.deliveredAt.getTime() - a.collectedAt.getTime()) / 60_000;
+        if (m >= 0) entry.transitSamples.push(m);
+      }
+    }
+    if (a.failedAt || a.status === 'failed_attempt') {
+      entry.failedAttemptsCount += 1;
+    }
+    if (a.status === 'returned_to_branch') {
+      entry.returnedCount += 1;
+    }
+    workloadMap.set(a.assignedMembershipId, entry);
+  }
+
+  const branchMap = new Map<
+    string,
+    {
+      branchId: string;
+      branchName: string;
+      pickupCount: number;
+      deliveryCount: number;
+      deliveredCount: number;
+      failedAttemptsCount: number;
+      verifiedDeliveryFeeCents: number;
+    }
+  >();
+  for (const o of nonSandboxOrders) {
+    if (!o.pickupLocationId) continue;
+    const entry = branchMap.get(o.pickupLocationId) ?? {
+      branchId: o.pickupLocationId,
+      branchName:
+        o.pickupLocationNameSnapshot ??
+        scope.branchNames.get(o.pickupLocationId) ??
+        'Kampot Coffee Branch',
+      pickupCount: 0,
+      deliveryCount: 0,
+      deliveredCount: 0,
+      failedAttemptsCount: 0,
+      verifiedDeliveryFeeCents: 0
+    };
+    if (o.fulfillmentMode === 'delivery') {
+      entry.deliveryCount += 1;
+      const a = assignmentByOrderId.get(o.id);
+      if (a?.status === 'delivered' || o.deliveryStatus === 'delivered') {
+        entry.deliveredCount += 1;
+      }
+      if (a?.failedAt || a?.status === 'failed_attempt') {
+        entry.failedAttemptsCount += 1;
+      }
+      if (o.paymentClassification === 'real_external' && o.verificationStatus === 'staff_verified') {
+        entry.verifiedDeliveryFeeCents += o.deliveryFeeCents ?? 0;
+      }
+    } else {
+      entry.pickupCount += 1;
+    }
+    branchMap.set(o.pickupLocationId, entry);
+  }
+
+  return {
+    period,
+    canViewFinancials,
+    summary: {
+      pickupOrdersCount,
+      deliveryOrdersCount,
+      deliverySharePct,
+      deliveredCount,
+      failedAttemptsCount,
+      returnedToBranchCount,
+      canceledDeliveryCount,
+      verifiedDeliveryFeeRevenue: canViewFinancials
+        ? toDualCurrency(verifiedDeliveryFeeCents, undefined, rate)
+        : null,
+      avgDispatchWaitMinutes: avg(dispatchWaits),
+      avgTransitMinutes: avg(transits),
+      avgTotalDeliveryMinutes: avg(totals),
+      p90TotalDeliveryMinutes: percentile90(totals),
+      sandboxDeliveryOrdersCount
+    },
+    channelByFulfillment,
+    driverWorkload: Array.from(workloadMap.values()).map((w) => ({
+      membershipId: w.membershipId,
+      driverName: w.driverName,
+      assignedCount: w.assignedCount,
+      deliveredCount: w.deliveredCount,
+      failedAttemptsCount: w.failedAttemptsCount,
+      returnedCount: w.returnedCount,
+      avgTransitMinutes: avg(w.transitSamples)
+    })),
+    branchBreakdown: Array.from(branchMap.values()).map((b) => ({
+      branchId: b.branchId,
+      branchName: b.branchName,
+      pickupCount: b.pickupCount,
+      deliveryCount: b.deliveryCount,
+      deliveredCount: b.deliveredCount,
+      failedAttemptsCount: b.failedAttemptsCount,
+      verifiedDeliveryFees: canViewFinancials
+        ? toDualCurrency(b.verifiedDeliveryFeeCents, undefined, rate)
+        : null
     }))
   };
 }

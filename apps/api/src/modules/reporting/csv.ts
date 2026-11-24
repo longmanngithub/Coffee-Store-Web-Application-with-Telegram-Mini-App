@@ -1,5 +1,6 @@
 import type {
   BranchOperationsReportDto,
+  DeliveryReportDto,
   DemandForecastReportDto,
   InventoryMarginReportDto,
   ReportingCsvType,
@@ -29,7 +30,8 @@ export type ReportCsvPayload =
   | { type: 'sales'; data: SalesAndPaymentsReportDto }
   | { type: 'operations'; data: BranchOperationsReportDto }
   | { type: 'inventory_margin'; data: InventoryMarginReportDto }
-  | { type: 'forecast'; data: DemandForecastReportDto };
+  | { type: 'forecast'; data: DemandForecastReportDto }
+  | { type: 'delivery'; data: DeliveryReportDto };
 
 export function buildReportCsv(payload: ReportCsvPayload): { csv: string; rowCount: number } {
   const lines: string[] = [];
@@ -384,6 +386,62 @@ export function buildReportCsv(payload: ReportCsvPayload): { csv: string; rowCou
       );
     }
     dataRows = 11 + d.ingredientUsage.length;
+  } else if (payload.type === 'delivery') {
+    const d = payload.data;
+    lines.push(rowLine(['Summary Metric', 'Value', 'Notes']));
+    lines.push(rowLine(['Pickup Orders (Non-Sandbox)', d.summary.pickupOrdersCount, '']));
+    lines.push(rowLine(['Delivery Orders (Non-Sandbox)', d.summary.deliveryOrdersCount, `${d.summary.deliverySharePct}%`]));
+    lines.push(rowLine(['Delivered Orders', d.summary.deliveredCount, '']));
+    lines.push(rowLine(['Failed Attempts', d.summary.failedAttemptsCount, '']));
+    lines.push(rowLine(['Returned to Branch', d.summary.returnedToBranchCount, '']));
+    lines.push(
+      rowLine([
+        'Verified Delivery Fee Revenue (USD)',
+        d.summary.verifiedDeliveryFeeRevenue
+          ? formatCentsUsd(d.summary.verifiedDeliveryFeeRevenue.usdCents)
+          : 'REDACTED',
+        d.summary.verifiedDeliveryFeeRevenue
+          ? `${d.summary.verifiedDeliveryFeeRevenue.khrRiel} KHR`
+          : 'REDACTED'
+      ])
+    );
+    lines.push(rowLine(['Avg Dispatch Wait (min)', d.summary.avgDispatchWaitMinutes ?? 'N/A', '']));
+    lines.push(rowLine(['Avg Transit Time (min)', d.summary.avgTransitMinutes ?? 'N/A', '']));
+    lines.push(rowLine(['Avg Total Delivery Time (min)', d.summary.avgTotalDeliveryMinutes ?? 'N/A', `p90: ${d.summary.p90TotalDeliveryMinutes ?? 'N/A'}`]));
+    lines.push('');
+    lines.push(rowLine(['Channel (Source Platform)', 'Pickup Orders', 'Delivery Orders']));
+    for (const ch of d.channelByFulfillment) {
+      lines.push(rowLine([ch.sourcePlatform, ch.pickupCount, ch.deliveryCount]));
+    }
+    lines.push('');
+    lines.push(rowLine(['Driver', 'Assigned', 'Delivered', 'Failed Attempts', 'Returned', 'Avg Transit (min)']));
+    for (const w of d.driverWorkload) {
+      lines.push(
+        rowLine([
+          w.driverName,
+          w.assignedCount,
+          w.deliveredCount,
+          w.failedAttemptsCount,
+          w.returnedCount,
+          w.avgTransitMinutes ?? 'N/A'
+        ])
+      );
+    }
+    lines.push('');
+    lines.push(rowLine(['Branch', 'Pickup Orders', 'Delivery Orders', 'Delivered', 'Failed Attempts', 'Verified Delivery Fees (USD)']));
+    for (const b of d.branchBreakdown) {
+      lines.push(
+        rowLine([
+          b.branchName,
+          b.pickupCount,
+          b.deliveryCount,
+          b.deliveredCount,
+          b.failedAttemptsCount,
+          b.verifiedDeliveryFees ? formatCentsUsd(b.verifiedDeliveryFees.usdCents) : 'REDACTED'
+        ])
+      );
+    }
+    dataRows = 9 + d.channelByFulfillment.length + d.driverWorkload.length + d.branchBreakdown.length;
   }
 
   return { csv: `${lines.join('\r\n')}\r\n`, rowCount: dataRows };

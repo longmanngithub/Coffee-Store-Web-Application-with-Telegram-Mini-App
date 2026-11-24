@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode
 } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import type { StaffUserDto } from '@coffee/shared';
 import { api } from '../../lib/apiClient.js';
 import { authClient, toApiClientError } from '../../lib/authClient.js';
@@ -22,6 +23,7 @@ interface StaffAuthContextValue {
 const StaffAuthContext = createContext<StaffAuthContextValue | null>(null);
 
 export function StaffAuthProvider({ children }: { children: ReactNode }) {
+  const qc = useQueryClient();
   const [staff, setStaff] = useState<StaffUserDto | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -51,6 +53,7 @@ export function StaffAuthProvider({ children }: { children: ReactNode }) {
     }
 
     try {
+      qc.clear();
       const res = await api.staffAuth.me();
       setStaff(res.staff);
       return res.staff;
@@ -59,12 +62,13 @@ export function StaffAuthProvider({ children }: { children: ReactNode }) {
       setStaff(null);
       throw err;
     }
-  }, []);
+  }, [qc]);
 
   const logout = useCallback(async () => {
     await authClient.signOut();
+    qc.clear();
     setStaff(null);
-  }, []);
+  }, [qc]);
 
   const value = useMemo(
     () => ({ staff, isLoading, login, logout, refresh }),

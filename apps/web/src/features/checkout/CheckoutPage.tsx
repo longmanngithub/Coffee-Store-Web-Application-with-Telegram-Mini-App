@@ -22,6 +22,8 @@ import {
   formatMoney,
   formatUsdCents,
   type CutluyPaymentResponseDto,
+  type DeliveryQuoteDto,
+  type FulfillmentMode,
   type OrderDto,
   type PaymentIntentResponseDto,
   type SupportedCurrency
@@ -47,6 +49,10 @@ import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
 import { PickupLocationPickerModal } from '../map/PickupLocationPickerModal.js';
+import {
+  DeliveryAddressPickerModal,
+  type SelectedDeliveryAddressDraft
+} from '../delivery/DeliveryAddressPickerModal.js';
 
 function StripePaymentForm({
   order,
@@ -248,6 +254,10 @@ export function CheckoutPage() {
   const { t, locale } = useI18n();
   const { showToast } = useToast();
   const [locationPickerOpen, setLocationPickerOpen] = useState(false);
+  const [fulfillmentMode, setFulfillmentMode] = useState<FulfillmentMode>('pickup');
+  const [deliveryAddressModalOpen, setDeliveryAddressModalOpen] = useState(false);
+  const [selectedDeliveryDraft, setSelectedDeliveryDraft] =
+    useState<SelectedDeliveryAddressDraft | null>(null);
   const [selectedPassId, setSelectedPassId] = useState<string>('');
   const [passDrinksToRedeem, setPassDrinksToRedeem] = useState<number>(1);
   const [redeemPointsInput, setRedeemPointsInput] = useState<number>(0);
@@ -443,17 +453,131 @@ export function CheckoutPage() {
     }
   });
 
+  const savedAddressesQuery = useQuery({
+    queryKey: ['customer-addresses'],
+    queryFn: async () => (await api.addresses.list()).addresses,
+    enabled: Boolean(customer) && fulfillmentMode === 'delivery' && !existingOrderId
+  });
+
+  useEffect(() => {
+    if (
+      fulfillmentMode !== 'delivery' ||
+      selectedDeliveryDraft ||
+      !savedAddressesQuery.data?.length
+    ) {
+      return;
+    }
+    const def =
+      savedAddressesQuery.data.find((a) => a.isDefault) ?? savedAddressesQuery.data[0]!;
+    setSelectedDeliveryDraft({
+      savedAddressId: def.id,
+      label: def.label,
+      recipientName: def.recipientName ?? '',
+      contactPhone: def.contactPhone ?? '',
+      addressLine: def.addressLine,
+      landmark: def.landmark ?? '',
+      deliveryInstructions: def.deliveryInstructions ?? '',
+      latitude: def.latitude,
+      longitude: def.longitude
+    });
+  }, [fulfillmentMode, selectedDeliveryDraft, savedAddressesQuery.data]);
+
+  const deliveryQuoteQuery = useQuery({
+    queryKey: [
+      'delivery-quote',
+      selectedDeliveryDraft?.savedAddressId ?? null,
+      selectedDeliveryDraft?.latitude ?? null,
+      selectedDeliveryDraft?.longitude ?? null,
+      selectedDeliveryDraft?.addressLine ?? '',
+      selectedLocation?.id ?? null,
+      checkoutCurrency,
+      tipCents,
+      trimmedAdjustmentCode,
+      selectedPassId,
+      passDrinksToRedeem,
+      redeemPointsInput,
+      resolvedCart?.subtotalCents ?? 0
+    ],
+    queryFn: () =>
+      api.delivery.quote({
+        ...(selectedDeliveryDraft?.savedAddressId
+          ? { addressId: selectedDeliveryDraft.savedAddressId }
+          : {}),
+        ...(selectedDeliveryDraft?.latitude !== undefined
+          ? { latitude: selectedDeliveryDraft.latitude }
+          : {}),
+        ...(selectedDeliveryDraft?.longitude !== undefined
+          ? { longitude: selectedDeliveryDraft.longitude }
+          : {}),
+        ...(selectedDeliveryDraft?.addressLine
+          ? { addressLine: selectedDeliveryDraft.addressLine }
+          : {}),
+        ...(selectedLocation ? { preferredBranchId: selectedLocation.id } : {}),
+        checkoutCurrency,
+        ...(tipCents > 0 ? { tipCents } : {}),
+        ...(trimmedAdjustmentCode ? { adjustmentCode: trimmedAdjustmentCode } : {}),
+        ...(selectedPassId ? { passId: selectedPassId, passDrinksToRedeem } : {}),
+        ...(redeemPointsInput > 0 ? { redeemPoints: redeemPointsInput } : {})
+      }),
+    enabled:
+      Boolean(customer) &&
+      !existingOrderId &&
+      fulfillmentMode === 'delivery' &&
+      Boolean(resolvedCart && resolvedCart.items.length > 0) &&
+      Boolean(selectedDeliveryDraft)
+  });
+
   const createOrderMutation = useMutation({
     mutationFn: () => {
+      const deliveryQuote = deliveryQuoteQuery.data;
       const baseExpected =
         resolvedCart?.pricingBreakdown?.totalCents ?? resolvedCart?.subtotalCents ?? 0;
-      const netExpected = loyaltyPreview
+      const discountedBase = loyaltyPreview
         ? Math.max(0, baseExpected - loyaltyPreview.passCoveredCents - loyaltyPreview.loyaltyDiscountCents)
         : baseExpected;
+      const deliveryFeeAddon =
+        fulfillmentMode === 'delivery' && deliveryQuote?.eligible
+          ? deliveryQuote.deliveryFeeCents
+          : 0;
+      const netExpected = discountedBase + deliveryFeeAddon;
+
       return api.orders.create({
         pickupName: pickupName.trim(),
         contactPhone: contactPhone.trim(),
-        ...(selectedLocation ? { pickupLocationId: selectedLocation.id } : {}),
+        fulfillmentMode,
+        ...(fulfillmentMode === 'pickup' && selectedLocation
+          ? { pickupLocationId: selectedLocation.id }
+          : {}),
+        ...(fulfillmentMode === 'delivery' &&
+        deliveryQuote?.eligible &&
+        deliveryQuote.branchId &&
+        deliveryQuote.quoteHash &&
+        selectedDeliveryDraft?.latitude !== null &&
+        selectedDeliveryDraft?.latitude !== undefined &&
+        selectedDeliveryDraft?.longitude !== null &&
+        selectedDeliveryDraft?.longitude !== undefined
+          ? {
+              ...(selectedDeliveryDraft.savedAddressId
+                ? { savedAddressId: selectedDeliveryDraft.savedAddressId }
+                : {}),
+              deliveryAddress: {
+                label: selectedDeliveryDraft.label || 'Delivery',
+                recipientName: selectedDeliveryDraft.recipientName || pickupName.trim(),
+                contactPhone: selectedDeliveryDraft.contactPhone || contactPhone.trim(),
+                addressLine: selectedDeliveryDraft.addressLine,
+                landmark: selectedDeliveryDraft.landmark || null,
+                deliveryInstructions: selectedDeliveryDraft.deliveryInstructions || null,
+                latitude: selectedDeliveryDraft.latitude,
+                longitude: selectedDeliveryDraft.longitude
+              },
+              expectedQuote: {
+                branchId: deliveryQuote.branchId,
+                deliveryFeeCents: deliveryQuote.deliveryFeeCents,
+                totalCents: deliveryQuote.totalCents,
+                quoteHash: deliveryQuote.quoteHash
+              }
+            }
+          : {}),
         checkoutCurrency,
         ...(tipCents > 0 ? { tipCents } : {}),
         ...(trimmedAdjustmentCode ? { adjustmentCode: trimmedAdjustmentCode } : {}),
@@ -488,10 +612,13 @@ export function CheckoutPage() {
         if (err.code === 'PRICE_CHANGED_RECONFIRM' || err.code === 'BUNDLE_SELECTION_INVALID') {
           void qc.invalidateQueries({ queryKey: ['cart'] });
         }
+        if (err.code === 'DELIVERY_QUOTE_CHANGED') {
+          void qc.invalidateQueries({ queryKey: ['delivery-quote'] });
+        }
         setCheckoutError(err.message);
       } else {
         setCheckoutErrorCode(null);
-        setCheckoutError('Unable to create pickup order.');
+        setCheckoutError('Unable to create order.');
       }
     }
   });
@@ -701,10 +828,14 @@ export function CheckoutPage() {
   const store = storeQuery.data;
   const cart = resolvedCart;
   const hasInvalidCartItems = Boolean(cart?.items.some((i) => !i.isValid));
+  const deliveryQuote = fulfillmentMode === 'delivery' ? deliveryQuoteQuery.data ?? null : null;
+  const activeDeliveryFeeCents =
+    fulfillmentMode === 'delivery' && deliveryQuote?.eligible ? deliveryQuote.deliveryFeeCents : 0;
   const cartBreakdownTotal = cart?.pricingBreakdown?.totalCents ?? cart?.subtotalCents ?? 0;
-  const effectiveCartTotal = loyaltyPreview
+  const baseAfterLoyalty = loyaltyPreview
     ? Math.max(0, cartBreakdownTotal - loyaltyPreview.passCoveredCents - loyaltyPreview.loyaltyDiscountCents)
     : cartBreakdownTotal;
+  const effectiveCartTotal = baseAfterLoyalty + activeDeliveryFeeCents;
 
   if (!activeOrder && !existingOrderId && cart && cart.items.length === 0) {
     return (
@@ -761,8 +892,49 @@ export function CheckoutPage() {
       ) : null}
 
       <h1 className="font-display text-[1.625rem] font-semibold tracking-tight">
-        {activeOrder ? `Pay Order ${activeOrder.orderNumber}` : 'Pickup Checkout'}
+        {activeOrder
+          ? `Pay Order ${activeOrder.orderNumber}`
+          : fulfillmentMode === 'delivery'
+            ? t('delivery.title')
+            : 'Pickup Checkout'}
       </h1>
+
+      {!activeOrder ? (
+        <div
+          role="radiogroup"
+          aria-label={t('checkout.fulfillment_mode')}
+          className="grid grid-cols-2 gap-2 rounded-2xl border p-1.5"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-subtle)'
+          }}
+        >
+          {(['pickup', 'delivery'] as const).map((mode) => {
+            const active = fulfillmentMode === mode;
+            return (
+              <button
+                key={mode}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => {
+                  setFulfillmentMode(mode);
+                  setCheckoutError(null);
+                  setCheckoutErrorCode(null);
+                }}
+                className="min-h-[44px] rounded-xl px-4 py-2 text-[0.875rem] font-bold transition-all cursor-pointer"
+                style={{
+                  backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                  color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                  boxShadow: active ? 'var(--shadow-card)' : 'none'
+                }}
+              >
+                {mode === 'pickup' ? t('checkout.mode_pickup') : t('checkout.mode_delivery')}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
       {activeOrder && resolvedMethod === 'cutluy' ? (
         <div
@@ -795,17 +967,34 @@ export function CheckoutPage() {
       {checkoutError ? (
         <ErrorBanner
           title={
-            checkoutErrorCode === 'PRICE_CHANGED_RECONFIRM'
-              ? 'Total updated — review before confirming payment'
-              : checkoutErrorCode === 'BUNDLE_SELECTION_INVALID'
-                ? 'Combo configuration changed'
-                : 'Checkout issue'
+            checkoutErrorCode === 'DELIVERY_QUOTE_CHANGED'
+              ? locale === 'km'
+                ? 'ថ្លៃដឹកជញ្ជូន ឬសាខាត្រូវបានកែប្រែ — សូមពិនិត្យ និងបញ្ជាក់ម្តងទៀត'
+                : 'Delivery quote updated — review and confirm to place order'
+              : checkoutErrorCode === 'PRICE_CHANGED_RECONFIRM'
+                ? 'Total updated — review before confirming payment'
+                : checkoutErrorCode === 'BUNDLE_SELECTION_INVALID'
+                  ? 'Combo configuration changed'
+                  : 'Checkout issue'
           }
           message={checkoutError}
           action={
-            checkoutErrorCode === 'BUNDLE_SELECTION_INVALID' ||
-            checkoutErrorCode === 'ITEM_UNAVAILABLE' ||
-            checkoutErrorCode === 'PRICE_CHANGED_RECONFIRM' ? (
+            checkoutErrorCode === 'DELIVERY_QUOTE_CHANGED' ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setCheckoutError(null);
+                  setCheckoutErrorCode(null);
+                  void deliveryQuoteQuery.refetch();
+                }}
+              >
+                Refresh Quote &amp; Confirm
+              </Button>
+            ) : checkoutErrorCode === 'BUNDLE_SELECTION_INVALID' ||
+              checkoutErrorCode === 'ITEM_UNAVAILABLE' ||
+              checkoutErrorCode === 'PRICE_CHANGED_RECONFIRM' ? (
               <Button
                 type="button"
                 size="sm"
@@ -855,8 +1044,114 @@ export function CheckoutPage() {
 
         {/* Left Column: Pickup Counter, Customer Details & Payment Controls */}
         <div className="space-y-5 lg:order-1 lg:col-span-7">
-          {/* Pickup Counter Summary */}
-          {store || selectedLocation ? (
+          {/* Branch / Delivery Address Summary */}
+          {!activeOrder && fulfillmentMode === 'delivery' ? (
+            <section className="surface-card rounded-2xl p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <MapPin
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                    style={{ color: 'var(--price-accent)' }}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-semibold">
+                      {selectedDeliveryDraft
+                        ? `${selectedDeliveryDraft.label} — ${selectedDeliveryDraft.addressLine}`
+                        : 'Select a Phnom Penh delivery address'}
+                    </div>
+                    {selectedDeliveryDraft?.landmark ? (
+                      <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                        Landmark: {selectedDeliveryDraft.landmark}
+                      </p>
+                    ) : null}
+                    {selectedDeliveryDraft?.deliveryInstructions ? (
+                      <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                        Note: {selectedDeliveryDraft.deliveryInstructions}
+                      </p>
+                    ) : null}
+                    {selectedDeliveryDraft &&
+                    (selectedDeliveryDraft.latitude === null ||
+                      selectedDeliveryDraft.longitude === null) ? (
+                      <p className="mt-1 text-[0.75rem] font-semibold" style={{ color: 'var(--signal-preparing)' }}>
+                        {t('delivery.pin_required_notice')}
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDeliveryAddressModalOpen(true)}
+                  className="min-h-[44px] shrink-0 rounded-full px-3.5 py-1.5 text-[0.75rem] font-semibold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--accent-tint)',
+                    color: 'var(--accent-primary)'
+                  }}
+                >
+                  {selectedDeliveryDraft ? 'Change / Pin' : 'Add Address'}
+                </button>
+              </div>
+
+              {deliveryQuoteQuery.isFetching ? (
+                <div className="flex items-center gap-2 text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>Checking branch coverage &amp; delivery fee…</span>
+                </div>
+              ) : deliveryQuoteQuery.data ? (
+                deliveryQuoteQuery.data.eligible ? (
+                  <div
+                    className="space-y-1.5 rounded-xl border p-3 text-[0.8125rem]"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-subtle)'
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-semibold">
+                      <span>Preparing Branch: {deliveryQuoteQuery.data.branchName}</span>
+                      <span style={{ color: 'var(--accent-primary)' }}>
+                        {deliveryQuoteQuery.data.deliveryFeeWaived
+                          ? 'Free Delivery'
+                          : formatUsdCents(deliveryQuoteQuery.data.deliveryFeeCents)}
+                      </span>
+                    </div>
+                    <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                      {t('delivery.straight_line_notice')}:{' '}
+                      {deliveryQuoteQuery.data.distanceKm !== null
+                        ? `${deliveryQuoteQuery.data.distanceKm.toFixed(2)} km`
+                        : 'N/A'}
+                      {deliveryQuoteQuery.data.zoneName
+                        ? ` · Zone: ${deliveryQuoteQuery.data.zoneName}`
+                        : ''}
+                    </div>
+                    {deliveryQuoteQuery.data.freeDeliveryThresholdCents !== null &&
+                    !deliveryQuoteQuery.data.deliveryFeeWaived ? (
+                      <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                        Free delivery on orders of{' '}
+                        {formatUsdCents(deliveryQuoteQuery.data.freeDeliveryThresholdCents)} or more.
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div
+                    role="status"
+                    className="rounded-xl border p-3 text-[0.8125rem] font-medium"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--signal-danger)',
+                      color: 'var(--signal-danger)'
+                    }}
+                  >
+                    {locale === 'km'
+                      ? (deliveryQuoteQuery.data.reasonMessageKm ??
+                        deliveryQuoteQuery.data.reasonMessageEn ??
+                        'ទីតាំងនេះមិនអាចដឹកជញ្ជូនបានទេ។')
+                      : (deliveryQuoteQuery.data.reasonMessageEn ??
+                        'Delivery is not currently available for this location.')}
+                  </div>
+                )
+              ) : null}
+            </section>
+          ) : store || selectedLocation ? (
             <section className="surface-card rounded-2xl p-4 space-y-2">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
@@ -868,12 +1163,16 @@ export function CheckoutPage() {
                   <div>
                     <div className="font-semibold">
                       {activeOrder
-                        ? (activeOrder.pickupLocationName ?? store?.storeName ?? 'Kampot Coffee')
+                        ? activeOrder.fulfillmentMode === 'delivery' && activeOrder.deliveryAddressSnapshot
+                          ? `Delivery to ${activeOrder.deliveryAddressSnapshot.label} (${activeOrder.deliveryAddressSnapshot.addressLine})`
+                          : (activeOrder.pickupLocationName ?? store?.storeName ?? 'Kampot Coffee')
                         : (selectedLocation?.name ?? store?.pickupAddress)}
                     </div>
                     <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
                       {activeOrder
-                        ? (activeOrder.pickupLocationAddress ?? store?.pickupAddress)
+                        ? activeOrder.fulfillmentMode === 'delivery'
+                          ? `From ${activeOrder.pickupLocationName ?? 'Kampot Coffee'} · Straight-line ${(activeOrder.deliveryDistanceKm ?? 0).toFixed(2)} km`
+                          : (activeOrder.pickupLocationAddress ?? store?.pickupAddress)
                         : (selectedLocation?.address ?? store?.pickupInstructions)}
                     </p>
                     {!activeOrder && selectedLocation ? (
@@ -896,7 +1195,7 @@ export function CheckoutPage() {
                     <button
                       type="button"
                       onClick={() => setLocationPickerOpen(true)}
-                      className="rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90 cursor-pointer"
+                      className="min-h-[36px] rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90 cursor-pointer"
                       style={{
                         backgroundColor: 'var(--bg-subtle)',
                         color: 'var(--text-primary)'
@@ -907,7 +1206,7 @@ export function CheckoutPage() {
                   ) : null}
                   <Link
                     to={toTenant('/map')}
-                    className="rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90"
+                    className="min-h-[36px] inline-flex items-center rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90"
                     style={{
                       backgroundColor: 'var(--accent-tint)',
                       color: 'var(--accent-primary)'
@@ -1044,7 +1343,8 @@ export function CheckoutPage() {
                   cart.pricingBreakdown.serviceChargeCents > 0 ||
                   cart.pricingBreakdown.exclusiveTaxCents > 0 ||
                   cart.pricingBreakdown.inclusiveTaxCents > 0 ||
-                  cart.pricingBreakdown.tipCents > 0) ? (
+                  cart.pricingBreakdown.tipCents > 0 ||
+                  fulfillmentMode === 'delivery') ? (
                   <div
                     className="space-y-1 rounded-xl px-3 py-2.5 text-[0.75rem]"
                     style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
@@ -1053,6 +1353,16 @@ export function CheckoutPage() {
                       <span>Subtotal</span>
                       <span>{formatUsdCents(cart.pricingBreakdown.itemsSubtotalCents)}</span>
                     </div>
+                    {fulfillmentMode === 'delivery' && deliveryQuote?.eligible ? (
+                      <div className="flex justify-between" style={{ color: 'var(--text-primary)' }}>
+                        <span>{t('delivery.fee')}</span>
+                        <span>
+                          {deliveryQuote.deliveryFeeWaived
+                            ? 'FREE ($0.00)'
+                            : `+${formatUsdCents(deliveryQuote.deliveryFeeCents)}`}
+                        </span>
+                      </div>
+                    ) : null}
                     {cart.pricingBreakdown.manualDiscountCents > 0 ? (
                       <div className="flex justify-between" style={{ color: 'var(--accent-primary)' }}>
                         <span>Adjustment ({cart.pricingBreakdown.adjustmentCode})</span>
@@ -1631,7 +1941,13 @@ export function CheckoutPage() {
                 !isPhoneValid ||
                 hasInvalidCartItems ||
                 !store?.isOpen ||
-                (selectedLocation ? !selectedLocation.isOpen : false)
+                (fulfillmentMode === 'pickup'
+                  ? (selectedLocation ? !selectedLocation.isOpen : false)
+                  : (!deliveryQuote?.eligible ||
+                    selectedDeliveryDraft?.latitude === null ||
+                    selectedDeliveryDraft?.latitude === undefined ||
+                    selectedDeliveryDraft?.longitude === null ||
+                    selectedDeliveryDraft?.longitude === undefined))
               }
               loading={createOrderMutation.isPending}
               loadingLabel="Preparing Checkout…"
@@ -1702,6 +2018,18 @@ export function CheckoutPage() {
       <PickupLocationPickerModal
         open={locationPickerOpen}
         onOpenChange={setLocationPickerOpen}
+      />
+      <DeliveryAddressPickerModal
+        open={deliveryAddressModalOpen}
+        onOpenChange={setDeliveryAddressModalOpen}
+        initialValue={selectedDeliveryDraft}
+        defaultPhone={contactPhone}
+        defaultRecipientName={pickupName}
+        onConfirm={(draft) => {
+          setSelectedDeliveryDraft(draft);
+          setCheckoutError(null);
+          setCheckoutErrorCode(null);
+        }}
       />
     </div>
   );

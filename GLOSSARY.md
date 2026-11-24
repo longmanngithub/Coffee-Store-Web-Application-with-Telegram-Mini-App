@@ -277,3 +277,27 @@ _Avoid_: Silent Date Rollover Or Passing Invalid `YYYY-MM-DD` Strings To Timesta
 **Explainable Comparable-Weekday Demand Forecast (`forecast.ts`, `insufficient_history`)**:
 Advisory non-auto-ordering staffing and prep projection calculated over the trailing `8` weeks of matching ICT weekdays for verified `real_external` demand; emits `insufficient_history` until at least `3` comparable active days exist, and respects effective OPA permission redaction and audit-logged CSV safety (`=`, `+`, `-`, `@`, `\t`, `\r` neutralization).
 _Avoid_: Opaque Black-Box Forecasts, Automated Purchasing Triggers, Or Legacy Role-Label UI Bypasses
+
+---
+
+## Delivery & Logistics (Modules 27–29 / Domain 8)
+
+**Fulfillment Mode (`fulfillmentMode`)**:
+Orthogonal order fulfillment channel (`pickup` | `delivery`) separate from order capture platform (`sourcePlatform`: `web` | `telegram` | `pos`), enabling comparable Web vs. Telegram delivery and pickup reporting.
+_Avoid_: Conflating Fulfillment Mode With Ordering Channel
+
+**Straight-Line Haversine Distance (`distanceBasis: 'straight_line_haversine'`)**:
+Direct spherical Earth surface distance between a preparing branch and a customer's pinned dropoff coordinate used for zone radius eligibility and distance-tiered delivery fee calculation; explicitly labeled as straight-line rather than a road route.
+_Avoid_: Referring To Straight-Line Radius Or Haversine Distance As Driving Or Road Route Distance
+
+**Deterministic Multi-Branch Delivery Selection (`evaluateDeliveryQuote`)**:
+Server-side candidate branch ranking when multiple of the 55 branches cover a pin: (1) currently open, `delivery_enabled`, within ICT delivery hours, under delivery and kitchen capacity, and items in stock; (2) lowest delivery fee (`deliveryFeeCents`); (3) shortest straight-line Haversine distance; (4) lowest combined active load percentage; (5) `sort_order ASC, branch_id ASC`.
+_Avoid_: Client-Selected Arbitrary Branch Overrides On Unverified Addresses
+
+**OwnTracks HTTP Device Credential (`driver_tracking_devices`)**:
+Per-device revocable HTTP Basic credential (`deviceCode` username + SHA-256 hashed secret) bound server-side to a single `merchantMemberships` driver ID (`tid` ignored), accepting `location` updates only inside an active assignment window (`assignedSecondMs`), rejecting stale/duplicate/out-of-order/implausible-speed points, storing only latest coordinates with TTL expiry, and pausing off-duty.
+_Avoid_: Shared Fleet Passwords, Client-Claimed Driver IDs, Or Permanent Route History Logs
+
+**Single-Use Customer Delivery PIN (`delivery_handoff_credentials`)**:
+Expiring, hashed 6-digit handoff credential (`timingSafeEqual` / single-use) presented by the customer to the currently assigned driver to atomically complete delivery and finalize eligible loyalty side effects, remaining usable offline during OwnTracks GPS outages.
+_Avoid_: Cash-On-Delivery Collection Or GPS-Gated Final Handoff

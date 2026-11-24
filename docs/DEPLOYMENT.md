@@ -22,7 +22,7 @@ docker compose up -d --wait
 # 2. Copy environment template and fill in credentials
 cp .env.example .env
 
-# 3. Install dependencies, apply migrations (0000–0022 in local/test), and seed database
+# 3. Install dependencies, apply migrations (0000–0026 in local/test), and seed database
 pnpm install
 pnpm db:migrate
 pnpm db:seed
@@ -71,7 +71,7 @@ Admins can also upload or replace individual product photos directly inside `/st
 # Build @coffee/shared, @coffee/api (dist/server.js + dist/vercel.js), and @coffee/web (dist/)
 pnpm build
 
-# Apply pending Drizzle SQL migrations (0000–0022; note: Domain 6 & 7 migrations 0018–0022 on shared/live DB require separate approval)
+# Apply pending Drizzle SQL migrations (0000–0026; note: Domains 6–7 & Delivery migrations 0018–0026 on shared/live DB require separate approval)
 DATABASE_URL="postgresql://..." pnpm db:migrate
 
 # Idempotent Kampot Coffee backfill + count/financial reconciliation (safe on existing DBs)
@@ -145,7 +145,7 @@ node apps/api/dist/server.js
 | `SUPABASE_PRIVATE_EVIDENCE_BUCKET` | API | Optional dedicated **non-public** Supabase bucket for staff checklist evidence (distinct from `SUPABASE_STORAGE_BUCKET`); falls back cleanly to `db_private` PostgreSQL storage when unset and fails safely if misconfigured publicly. |
 | `ACTIVE_MERCHANT_SLUG` | API | Single-business deployment lock (`kampot-coffee` default). |
 | `EQUIPMENT_TELEMETRY_SECRET` | API | Optional shared secret for `X-Equipment-Telemetry-Token` device telemetry webhook authentication. |
-| `CRON_SECRET` | API | Bearer token protecting `/api/internal/cron/expire-unpaid-orders` and `/api/internal/cron/staff-ops-checklists`. |
+| `CRON_SECRET` | API | Bearer / `x-cron-secret` token protecting `/api/internal/cron/expire-unpaid-orders`, `/api/internal/cron/staff-ops-checklists`, and `/api/internal/cron/cleanup-delivery-locations`. |
 | `ALLOW_SYNTHETIC_TAX_RULES` | API | Staging tax flag (defaults `true` outside `production`, `false` in `production` until statutory tax sign-off). |
 | `ALLOW_STAGING_LOYALTY_RULES` | API | Staging loyalty & drink-pass promotion flag (defaults `true` outside `production`, `false` in `production` until live reward approval). |
 | `ALLOW_STAGING_STAFF_OPS_RULES` | API | Staging staff operations / payroll fixture flag (defaults `true` outside `production`, `false` in `production` until policy sign-off). |
@@ -186,3 +186,4 @@ node apps/api/dist/server.js
 - **Database Backups:** Enable automated daily snapshots on Supabase Postgres (or daily `pg_dump` on self-hosted VPS).
 - **Reporting & Legacy Evidence Guardrails:** Reporting queries (`/api/staff/reports/*`) validate calendar dates (`400` on impossible dates), run inside `Asia/Phnom_Penh` ICT windows supported by `0022_domain7_reporting_indexes.sql`, log `reports.csv.exported`, and enforce strict branch & effective OPA RBAC permissions; running legacy checklist evidence cleanup inspects `storefront_pages.sections_json` and SEO preview URLs so published pages keep shared objects intact.
 - **Store & Branch Controls:** Admins can toggle individual Phnom Penh branches or pause ordering store-wide from `/staff/settings` when bars are unstaffed.
+- **Delivery & OwnTracks Cleanup:** Live delivery (`delivery_enabled`) defaults off per branch and requires physical iOS/Android OwnTracks verification ([DRIVER_SETUP_GUIDE.md](DRIVER_SETUP_GUIDE.md)) and live scheduler setup (`<= 15 min` interval calling `/api/internal/cron/cleanup-delivery-locations` for TTL `driver_latest_locations` cleanup) before enabling live customer tracking.

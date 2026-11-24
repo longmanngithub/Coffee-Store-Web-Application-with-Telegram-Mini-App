@@ -12,6 +12,7 @@ import { orderStatusEvents, orders, payments } from '../../db/schema.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { finalizePassAndLoyaltyForOrderMilestone } from '../loyalty/service.js';
 import { ensureOrderReceiptSnapshot } from '../orders/operations.js';
+import { createPendingAssignmentForOrder } from '../delivery/dispatchService.js';
 import {
   claimVerifiedPaymentSettlement,
   normalizeSettlementReference
@@ -267,6 +268,15 @@ export async function verifyOrderPayment(
       issuedByUserId: input.actorUserId
     });
 
+    if (order.fulfillmentMode === 'delivery' && order.pickupLocationId) {
+      await createPendingAssignmentForOrder(tx, {
+        merchantId: input.merchantId,
+        orderId: order.id,
+        branchId: order.pickupLocationId,
+        actorUserId: input.actorUserId
+      });
+    }
+
     await finalizePassAndLoyaltyForOrderMilestone(tx, {
       merchantId: input.merchantId,
       orderId: order.id,
@@ -498,6 +508,15 @@ export async function recordManualOrderPayment(
       documentType: 'receipt',
       issuedByUserId: input.actorUserId
     });
+
+    if (order.fulfillmentMode === 'delivery' && order.pickupLocationId) {
+      await createPendingAssignmentForOrder(tx, {
+        merchantId: input.merchantId,
+        orderId: order.id,
+        branchId: order.pickupLocationId,
+        actorUserId: input.actorUserId
+      });
+    }
 
     await finalizePassAndLoyaltyForOrderMilestone(tx, {
       merchantId: input.merchantId,

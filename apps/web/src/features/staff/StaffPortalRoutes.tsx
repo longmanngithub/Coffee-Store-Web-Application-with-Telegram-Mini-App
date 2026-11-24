@@ -83,6 +83,16 @@ const LazyStaffReportsPage = lazy(async () => {
   return { default: mod.StaffReportsPage };
 });
 
+const LazyStaffDeliveryDispatchPage = lazy(async () => {
+  const mod = await import('./StaffDeliveryDispatchPage.js');
+  return { default: mod.StaffDeliveryDispatchPage };
+});
+
+const LazyStaffDriverWorkspacePage = lazy(async () => {
+  const mod = await import('./StaffDriverWorkspacePage.js');
+  return { default: mod.StaffDriverWorkspacePage };
+});
+
 const LazyBranchKioskPage = lazy(async () => {
   const mod = await import('./BranchKioskPage.js');
   return { default: mod.BranchKioskPage };
@@ -121,6 +131,8 @@ export function StaffPortalRoutes() {
                 <Route path="inventory" element={withStaffLazy(<LazyStaffInventoryPage />, <StaffInventorySkeleton />)} />
                 <Route path="loyalty" element={withStaffLazy(<LazyStaffLoyaltyPage />, <StaffSettingsSkeleton />)} />
                 <Route path="operations" element={withStaffLazy(<LazyStaffOperationsPage />, <StaffInventorySkeleton />)} />
+                <Route path="delivery" element={withStaffLazy(<LazyStaffDeliveryDispatchPage />, <StaffDashboardSkeleton />)} />
+                <Route path="driver" element={withStaffLazy(<LazyStaffDriverWorkspacePage />, <StaffOrdersSkeleton />)} />
                 <Route path="reports" element={withStaffLazy(<LazyStaffReportsPage />, <StaffDashboardSkeleton />)} />
                 <Route path="menu" element={withStaffLazy(<LazyStaffMenuPage />, <StaffMenuSkeleton />)} />
                 <Route path="users" element={withStaffLazy(<LazyStaffUsersPage />, <StaffUsersSkeleton />)} />

@@ -12,10 +12,18 @@ import type {
   CmsPublishStatus,
   CustomDomainVerificationStatus,
   CustomerPassStatus,
+  DeliveryAssignmentStatus,
+  DeliveryFeeType,
+  DeliveryZoneType,
   DietaryTag,
   Domain1Permission,
+  DriverAvailabilityStatus,
+  DriverDocumentType,
+  DriverExpenseCategory,
+  DriverExpenseStatus,
   EquipmentOperationalStatus,
   EquipmentReadinessSource,
+  FulfillmentMode,
   InventoryCostStatus,
   InventoryCountStatus,
   InventoryItemType,
@@ -111,7 +119,10 @@ import type {
   TipPoolStatus,
   TrainingAssignmentStatus,
   TrainingCategory,
-  UserRole
+  TrackingFreshnessState,
+  UserRole,
+  VehicleStatus,
+  VehicleType
 } from './enums.js';
 
 export interface ApiErrorEnvelope {
@@ -457,6 +468,16 @@ export interface OrderDto {
   refunds?: OrderRefundDto[];
   refundedAmountCents?: number;
   remainingVerifiedAmountCents?: number;
+  fulfillmentMode?: FulfillmentMode;
+  deliveryFeeCents?: number;
+  deliveryDistanceKm?: number | null;
+  deliveryZoneNameSnapshot?: string | null;
+  deliveryAddressSnapshot?: DeliveryAddressSnapshotDto | null;
+  deliveryStatus?: DeliveryAssignmentStatus | null;
+  deliveryAssignment?: DeliveryAssignmentDto | null;
+  deliveryPinCode?: string | null;
+  deliveryPinExpiresAt?: string | null;
+  deliveryPinStatus?: 'active' | 'consumed' | 'expired' | 'superseded' | 'locked' | null;
 }
 
 export interface PaymentIntentResponseDto {
@@ -942,6 +963,7 @@ export interface CheckoutPricingBreakdownDto {
   upgradeChargeCents?: number;
   loyaltyDiscountCents?: number;
   redeemedPoints?: number;
+  deliveryFeeCents?: number;
   totalCents: number;
   exchangeRateKhrPerUsd: number;
   khrRoundingStep: number;
@@ -3064,7 +3086,7 @@ export interface EquipmentInspectionLogDto {
 // Domain 7 — Reporting & Intelligence
 // =============================================================================
 
-export type ReportingTabKey = 'sales' | 'operations' | 'inventory_margin' | 'forecast';
+export type ReportingTabKey = 'sales' | 'operations' | 'inventory_margin' | 'forecast' | 'delivery';
 
 export type ReportingDrilldownKind =
   | 'verified_orders'
@@ -3079,14 +3101,16 @@ export type ReportingDrilldownKind =
   | 'waste_records'
   | 'unresolved_cost_layers'
   | 'loyalty_ledger'
-  | 'pass_redemptions';
+  | 'pass_redemptions'
+  | 'delivery_orders';
 
 export type ReportingCsvType =
   | 'overview'
   | 'sales'
   | 'operations'
   | 'inventory_margin'
-  | 'forecast';
+  | 'forecast'
+  | 'delivery';
 
 export interface DualCurrencyAmountDto {
   usdCents: number;
@@ -3483,4 +3507,368 @@ export interface ReportDrilldownResponseDto {
   piiRedacted: boolean;
   columns: Array<{ key: string; labelEn: string; labelKm: string }>;
   rows: Array<Record<string, string | number | boolean | null>>;
+}
+
+// ---------------------------------------------------------------------------
+// Delivery & Logistics (Modules 27-29) DTOs
+// ---------------------------------------------------------------------------
+
+export interface DistanceFeeTierDto {
+  upToKm: number;
+  feeCents: number;
+}
+
+export interface DeliveryHoursWindowDto {
+  open: string;
+  close: string;
+  enabled: boolean;
+}
+
+export interface CustomerDeliveryAddressDto {
+  id: string;
+  customerId: string;
+  merchantId: string;
+  label: string;
+  recipientName: string | null;
+  contactPhone: string | null;
+  addressLine: string;
+  landmark: string | null;
+  deliveryInstructions: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  isDefault: boolean;
+  lastUsedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DeliveryAddressSnapshotDto {
+  addressId?: string | null;
+  label: string;
+  recipientName: string | null;
+  contactPhone: string | null;
+  addressLine: string;
+  landmark: string | null;
+  deliveryInstructions: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  distanceBasis: 'straight_line_haversine';
+  distanceKm: number;
+  feeRuleDescription: string;
+}
+
+export interface DeliveryQuoteDto {
+  eligible: boolean;
+  reasonCode: string | null;
+  reasonMessageEn: string | null;
+  reasonMessageKm: string | null;
+  pinRequired: boolean;
+  distanceBasis: 'straight_line_haversine';
+  branchId: string | null;
+  branchName: string | null;
+  branchAddress: string | null;
+  branchLatitude: number | null;
+  branchLongitude: number | null;
+  zoneId: string | null;
+  zoneName: string | null;
+  distanceKm: number | null;
+  deliveryFeeCents: number;
+  deliveryFeeWaived: boolean;
+  minOrderCents: number;
+  freeDeliveryThresholdCents: number | null;
+  subtotalCents: number;
+  totalCents: number;
+  checkoutCurrency: SupportedCurrency;
+  checkoutTotalMinor: number;
+  exchangeRateKhrPerUsd: number;
+  quoteHash: string | null;
+  estimatedPrepMinutes: number | null;
+  candidateCount: number;
+}
+
+export interface MerchantDeliveryDefaultsDto {
+  merchantId: string;
+  deliveryEnabledDefault: boolean;
+  feeType: DeliveryFeeType;
+  flatFeeCents: number;
+  distanceTiers: DistanceFeeTierDto[];
+  minOrderCents: number;
+  freeDeliveryThresholdCents: number | null;
+  maxActiveDeliveriesPerBranch: number;
+  defaultHours: DeliveryHoursWindowDto;
+  defaultRadiusKm: number;
+  requireVehicle: boolean;
+  requireValidDocuments: boolean;
+  requirePreshiftSafetyCheck: boolean;
+  pinExpiryMinutes: number;
+  locationTtlMinutes: number;
+  staleThresholdSeconds: number;
+  updatedAt: string;
+}
+
+export interface BranchDeliveryZoneDto {
+  id: string;
+  merchantId: string;
+  branchId: string;
+  name: string;
+  zoneType: DeliveryZoneType;
+  radiusKm: number | null;
+  polygon: Array<[number, number]> | null;
+  priority: number;
+  feeOverrideType: DeliveryFeeType | null;
+  flatFeeCentsOverride: number | null;
+  distanceTiersOverride: DistanceFeeTierDto[] | null;
+  minOrderCentsOverride: number | null;
+  freeDeliveryThresholdCentsOverride: number | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BranchDeliveryConfigDto {
+  branchId: string;
+  branchName: string;
+  district: string;
+  isOpen: boolean;
+  deliveryEnabled: boolean;
+  feeTypeOverride: DeliveryFeeType | null;
+  flatFeeCentsOverride: number | null;
+  distanceTiersOverride: DistanceFeeTierDto[] | null;
+  minOrderCentsOverride: number | null;
+  freeDeliveryThresholdCentsOverride: number | null;
+  maxActiveDeliveriesOverride: number | null;
+  hoursOverride: DeliveryHoursWindowDto | null;
+  effectiveFeeType: DeliveryFeeType;
+  effectiveFlatFeeCents: number;
+  effectiveMinOrderCents: number;
+  effectiveFreeDeliveryThresholdCents: number | null;
+  effectiveMaxActiveDeliveries: number;
+  effectiveHours: DeliveryHoursWindowDto;
+  zones: BranchDeliveryZoneDto[];
+  readinessHandoffCheckedAt: string | null;
+  updatedAt: string;
+}
+
+export interface DeliveryAssignmentEventDto {
+  id: string;
+  assignmentId: string;
+  eventType: string;
+  fromStatus: DeliveryAssignmentStatus | null;
+  toStatus: DeliveryAssignmentStatus;
+  actorUserId: string | null;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface DeliveryAssignmentDto {
+  id: string;
+  orderId: string;
+  branchId: string;
+  assignedMembershipId: string | null;
+  driverName: string | null;
+  vehicleId: string | null;
+  vehicleLabel: string | null;
+  status: DeliveryAssignmentStatus;
+  attemptNumber: number;
+  assignedAt: string | null;
+  collectedAt: string | null;
+  enRouteAt: string | null;
+  arrivedAt: string | null;
+  deliveredAt: string | null;
+  failedAt: string | null;
+  returnedAt: string | null;
+  failureReason: string | null;
+  returnNote: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  events?: DeliveryAssignmentEventDto[];
+}
+
+export interface CustomerDeliveryTrackingDto {
+  orderId: string;
+  orderNumber: string;
+  fulfillmentMode: FulfillmentMode;
+  assignmentStatus: DeliveryAssignmentStatus | null;
+  trackingActive: boolean;
+  freshnessState: TrackingFreshnessState;
+  lastUpdatedAt: string | null;
+  staleThresholdSeconds: number;
+  driverFirstName: string | null;
+  vehicleLabel: string | null;
+  branchLocation: {
+    name: string;
+    latitude: number;
+    longitude: number;
+  } | null;
+  destinationLocation: {
+    addressLine: string;
+    landmark: string | null;
+    latitude: number | null;
+    longitude: number | null;
+  } | null;
+  driverLocation: {
+    latitude: number;
+    longitude: number;
+    accuracyM: number | null;
+    velocityKmh: number | null;
+    fixTimestamp: string;
+  } | null;
+}
+
+export interface DriverAvailabilitySummaryDto {
+  membershipId: string;
+  displayName: string;
+  email: string;
+  availabilityStatus: DriverAvailabilityStatus;
+  maxActiveJobs: number;
+  activeJobsCount: number;
+  eligible: boolean;
+  unavailabilityReasons: string[];
+  hasActiveShift: boolean;
+  hasValidSafetyCheck: boolean;
+  hasExpiredDocuments: boolean;
+  defaultVehicleId: string | null;
+  defaultVehicleLabel: string | null;
+  pairedDeviceCount: number;
+}
+
+export interface DriverTrackingDeviceDto {
+  id: string;
+  membershipId: string;
+  driverName: string;
+  deviceCode: string;
+  deviceLabel: string;
+  platform: 'ios' | 'android' | 'other';
+  isActive: boolean;
+  revokedAt: string | null;
+  revokedReason: string | null;
+  lastSeenAt: string | null;
+  lastBatteryPct: number | null;
+  createdAt: string;
+}
+
+export interface DeliveryVehicleDto {
+  id: string;
+  branchId: string;
+  branchName: string;
+  plateNumber: string;
+  vehicleType: VehicleType;
+  makeModel: string;
+  status: VehicleStatus;
+  assignedMembershipId: string | null;
+  assignedDriverName: string | null;
+  registrationExpiresAt: string | null;
+  insuranceExpiresAt: string | null;
+  notes: string | null;
+  updatedAt: string;
+}
+
+export interface DriverDocumentDto {
+  id: string;
+  membershipId: string;
+  driverName: string;
+  branchId: string;
+  documentType: DriverDocumentType;
+  documentNumberMasked: string;
+  expiresAt: string | null;
+  isExpired: boolean;
+  isExpiringSoon: boolean;
+  verificationStatus: string;
+  privateMediaId: string | null;
+  createdAt: string;
+}
+
+export interface DriverSafetyCheckDto {
+  id: string;
+  membershipId: string;
+  driverName: string;
+  branchId: string;
+  vehicleId: string | null;
+  localShiftDate: string;
+  passed: boolean;
+  checklist: Record<string, boolean>;
+  notes: string | null;
+  checkedAt: string;
+}
+
+export interface DriverExpenseDto {
+  id: string;
+  membershipId: string;
+  driverName: string;
+  branchId: string;
+  branchName: string;
+  vehicleId: string | null;
+  category: DriverExpenseCategory;
+  amountCents: number;
+  currency: SupportedCurrency;
+  expenseDate: string;
+  description: string;
+  receiptPrivateMediaId: string | null;
+  status: DriverExpenseStatus;
+  reviewedByUserId: string | null;
+  reviewedAt: string | null;
+  reviewNote: string | null;
+  externalPayoutReference: string | null;
+  createdAt: string;
+}
+
+export interface BranchDeliveryReadinessRowDto {
+  branchId: string;
+  branchName: string;
+  district: string;
+  isOpen: boolean;
+  deliveryEnabled: boolean;
+  zonesConfigured: boolean;
+  zonesCount: number;
+  feesConfigured: boolean;
+  hoursConfigured: boolean;
+  eligibleDriversCount: number;
+  pairedDevicesCount: number;
+  handoffCheckCompleted: boolean;
+  handoffCheckedAt: string | null;
+  readyForActivation: boolean;
+}
+
+export interface DeliveryReportDto {
+  period: ReportingPeriodMetaDto;
+  canViewFinancials: boolean;
+  summary: {
+    pickupOrdersCount: number;
+    deliveryOrdersCount: number;
+    deliverySharePct: number;
+    deliveredCount: number;
+    failedAttemptsCount: number;
+    returnedToBranchCount: number;
+    canceledDeliveryCount: number;
+    verifiedDeliveryFeeRevenue: DualCurrencyAmountDto | null;
+    avgDispatchWaitMinutes: number | null;
+    avgTransitMinutes: number | null;
+    avgTotalDeliveryMinutes: number | null;
+    p90TotalDeliveryMinutes: number | null;
+    sandboxDeliveryOrdersCount: number;
+  };
+  channelByFulfillment: Array<{
+    sourcePlatform: OrderSourcePlatform;
+    pickupCount: number;
+    deliveryCount: number;
+  }>;
+  driverWorkload: Array<{
+    membershipId: string;
+    driverName: string;
+    assignedCount: number;
+    deliveredCount: number;
+    failedAttemptsCount: number;
+    returnedCount: number;
+    avgTransitMinutes: number | null;
+  }>;
+  branchBreakdown: Array<{
+    branchId: string;
+    branchName: string;
+    pickupCount: number;
+    deliveryCount: number;
+    deliveredCount: number;
+    failedAttemptsCount: number;
+    verifiedDeliveryFees: DualCurrencyAmountDto | null;
+  }>;
 }

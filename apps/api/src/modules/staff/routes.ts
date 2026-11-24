@@ -56,6 +56,7 @@ import {
   verifyPickupHandoffByStaff
 } from '../orders/operations.js';
 import { executeStageGatedOrderCancellation } from '../orders/exceptions.js';
+import { cancelDeliveryArtifactsForOrder } from '../delivery/dispatchService.js';
 import {
   finalizePassAndLoyaltyForOrderMilestone,
   handleNoShowPassAndLoyalty
@@ -466,11 +467,27 @@ export function registerStaffRoutes(
             allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
             now
           });
+          if (existing.fulfillmentMode === 'delivery') {
+            await cancelDeliveryArtifactsForOrder(tx, {
+              merchantId: scoped.merchant.merchantId,
+              orderId,
+              targetAssignmentStatus: 'delivered',
+              now
+            });
+          }
         } else if (body.status === 'canceled') {
           await tx
             .update(kdsOrderItemTickets)
             .set({ status: 'canceled', updatedAt: now })
             .where(eq(kdsOrderItemTickets.orderId, orderId));
+          if (existing.fulfillmentMode === 'delivery') {
+            await cancelDeliveryArtifactsForOrder(tx, {
+              merchantId: scoped.merchant.merchantId,
+              orderId,
+              targetAssignmentStatus: 'canceled',
+              now
+            });
+          }
         }
 
         await tx.insert(orderStatusEvents).values({

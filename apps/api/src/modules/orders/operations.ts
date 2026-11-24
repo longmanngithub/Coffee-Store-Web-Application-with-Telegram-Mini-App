@@ -12,6 +12,10 @@ import {
   type OrderStatus,
   type PackagingItemStatus
 } from '@coffee/shared';
+import {
+  createPendingAssignmentForOrder,
+  issueDeliveryHandoffPin
+} from '../delivery/dispatchService.js';
 import type { AppDb } from '../../db/client.js';
 import {
   branchIngredientStocks
@@ -507,6 +511,7 @@ export async function ensureOrderReceiptSnapshot(
     status: order.status as OrderDto['status'],
     subtotalCents: order.subtotalCents,
     discountCents: order.discountCents ?? 0,
+    deliveryFeeCents: order.deliveryFeeCents ?? 0,
     serviceChargeCents: order.serviceChargeCents ?? 0,
     exclusiveTaxCents: order.exclusiveTaxCents ?? 0,
     inclusiveTaxCents: order.inclusiveTaxCents ?? 0,
@@ -541,6 +546,9 @@ export async function ensureOrderReceiptSnapshot(
         branchAddress: order.pickupLocationAddressSnapshot,
         subtotalCents: order.subtotalCents,
         discountCents: order.discountCents ?? 0,
+        deliveryFeeCents: order.deliveryFeeCents ?? 0,
+        fulfillmentMode: order.fulfillmentMode,
+        deliveryAddressSnapshot: order.deliveryAddressSnapshotJson ?? null,
         serviceChargeCents: order.serviceChargeCents ?? 0,
         exclusiveTaxCents: order.exclusiveTaxCents ?? 0,
         inclusiveTaxCents: order.inclusiveTaxCents ?? 0,
@@ -635,6 +643,46 @@ export async function issuePickupCredentialForOrder(
 
   if (!order) {
     throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+  }
+
+  if (order.fulfillmentMode === 'delivery') {
+    const now = new Date();
+    const assignment = order.pickupLocationId
+      ? await createPendingAssignmentForOrder(db, {
+          merchantId: params.merchantId,
+          orderId: order.id,
+          branchId: order.pickupLocationId
+        })
+      : null;
+    const pinCred = await issueDeliveryHandoffPin(db, {
+      merchantId: params.merchantId,
+      orderId: order.id,
+      assignmentId: assignment?.id ?? null,
+      supersedeExisting: params.supersedeExisting
+    });
+    await db
+      .update(orders)
+      .set({
+        handoffStatus: 'awaiting_verification',
+        updatedAt: now
+      })
+      .where(eq(orders.id, order.id));
+
+    return {
+      id: pinCred.id,
+      orderId: pinCred.orderId,
+      branchId: order.pickupLocationId,
+      pinCode: pinCred.pinCode,
+      qrToken: null,
+      status: pinCred.status as OrderPickupCredentialDto['status'],
+      customerAcknowledgedAt: null,
+      expiresAt: pinCred.expiresAt.toISOString(),
+      extendedUntilAt: null,
+      extensionReason: null,
+      reminderSentAt: null,
+      consumedAt: pinCred.consumedAt?.toISOString() ?? null,
+      consumedByUserId: pinCred.consumedByUserId
+    };
   }
 
   const existingRows = await db
@@ -840,6 +888,13 @@ export async function verifyPickupHandoffByStaff(
 
     if (!orderRow) {
       throw notFound('ORDER_NOT_FOUND', 'No matching order or pickup code was found.');
+    }
+
+    if (orderRow.fulfillmentMode === 'delivery') {
+      throw conflict(
+        'DELIVERY_USE_DRIVER_HANDOFF',
+        `Order ${orderRow.orderNumber} is a delivery order and must be handed off by the assigned driver with the customer delivery PIN.`
+      );
     }
 
     if (

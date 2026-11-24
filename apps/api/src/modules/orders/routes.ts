@@ -5,6 +5,7 @@ import {
   createOrderSchema,
   formatUsdCents,
   reorderSchema,
+  type DeliveryAddressSnapshotDto,
   type ReorderChangeDto,
   type ReorderPreviewItemDto,
   type ReorderResponseDto
@@ -14,6 +15,7 @@ import type { AppDb } from '../../db/client.js';
 import {
   pricingAdjustmentApprovals
 } from '../../db/domain2Schema.js';
+import { customerDeliveryAddresses } from '../../db/domain8DeliverySchema.js';
 import {
   authUsers,
   cartItemOptions,
@@ -71,6 +73,8 @@ import {
   evaluateLoyaltyAndPassPreview,
   reserveOrderLoyaltyAndPass
 } from '../loyalty/service.js';
+import { createPendingAssignmentForOrder } from '../delivery/dispatchService.js';
+import { assertQuoteUnchanged, evaluateDeliveryQuote } from '../delivery/quoteEngine.js';
 
 export function registerOrderRoutes(
   fastify: FastifyInstance,
@@ -214,6 +218,175 @@ export function registerOrderRoutes(
         throw badRequest('EMPTY_CART', 'Your cart is empty.');
       }
 
+      const itemIds = itemRows.map((i) => i.id);
+      const optRows = await tx
+        .select()
+        .from(cartItemOptions)
+        .where(inArray(cartItemOptions.cartItemId, itemIds));
+
+      const optsByItemId = new Map<string, Array<{ optionValueId: string; quantity: number }>>();
+      for (const opt of optRows) {
+        const arr = optsByItemId.get(opt.cartItemId) ?? [];
+        arr.push({ optionValueId: opt.optionValueId, quantity: opt.quantity });
+        optsByItemId.set(opt.cartItemId, arr);
+      }
+
+      const now = new Date();
+      let deliveryFeeCents = 0;
+      let deliveryDistanceKm: number | null = null;
+      let deliveryZoneId: string | null = null;
+      let deliveryZoneNameSnapshot: string | null = null;
+      let deliveryAddressSnapshotJson: DeliveryAddressSnapshotDto | null = null;
+
+      if (body.fulfillmentMode === 'delivery') {
+        let resolvedAddr: {
+          addressId: string | null;
+          label: string;
+          recipientName: string | null;
+          contactPhone: string | null;
+          addressLine: string;
+          landmark: string | null;
+          deliveryInstructions: string | null;
+          latitude: number | null;
+          longitude: number | null;
+        } | null = null;
+
+        if (body.deliveryAddressId) {
+          const [savedAddr] = await tx
+            .select()
+            .from(customerDeliveryAddresses)
+            .where(
+              and(
+                eq(customerDeliveryAddresses.id, body.deliveryAddressId),
+                eq(customerDeliveryAddresses.merchantId, merchant.merchantId),
+                eq(customerDeliveryAddresses.customerId, auth.customerId)
+              )
+            )
+            .limit(1);
+          if (!savedAddr) {
+            throw notFound('ADDRESS_NOT_FOUND', 'Saved delivery address not found.');
+          }
+          resolvedAddr = {
+            addressId: savedAddr.id,
+            label: savedAddr.label,
+            recipientName: savedAddr.recipientName ?? body.pickupName,
+            contactPhone: savedAddr.contactPhone ?? body.contactPhone,
+            addressLine: savedAddr.addressLine,
+            landmark: savedAddr.landmark,
+            deliveryInstructions: savedAddr.deliveryInstructions,
+            latitude: savedAddr.latitude,
+            longitude: savedAddr.longitude
+          };
+          await tx
+            .update(customerDeliveryAddresses)
+            .set({ lastUsedAt: now, updatedAt: now })
+            .where(eq(customerDeliveryAddresses.id, savedAddr.id));
+        } else if (body.deliveryAddress) {
+          let newAddressId: string | null = null;
+          if (body.deliveryAddress.saveAddress) {
+            const [saved] = await tx
+              .insert(customerDeliveryAddresses)
+              .values({
+                merchantId: merchant.merchantId,
+                customerId: auth.customerId,
+                label: body.deliveryAddress.label ?? 'Delivery Address',
+                recipientName: body.deliveryAddress.recipientName ?? body.pickupName,
+                contactPhone: body.deliveryAddress.contactPhone ?? body.contactPhone,
+                addressLine: body.deliveryAddress.addressLine,
+                landmark: body.deliveryAddress.landmark ?? null,
+                deliveryInstructions: body.deliveryAddress.deliveryInstructions ?? null,
+                latitude: body.deliveryAddress.latitude ?? null,
+                longitude: body.deliveryAddress.longitude ?? null,
+                lastUsedAt: now
+              })
+              .returning({ id: customerDeliveryAddresses.id });
+            newAddressId = saved?.id ?? null;
+          }
+          resolvedAddr = {
+            addressId: newAddressId,
+            label: body.deliveryAddress.label ?? 'Delivery Address',
+            recipientName: body.deliveryAddress.recipientName ?? body.pickupName,
+            contactPhone: body.deliveryAddress.contactPhone ?? body.contactPhone,
+            addressLine: body.deliveryAddress.addressLine,
+            landmark: body.deliveryAddress.landmark ?? null,
+            deliveryInstructions: body.deliveryAddress.deliveryInstructions ?? null,
+            latitude: body.deliveryAddress.latitude ?? null,
+            longitude: body.deliveryAddress.longitude ?? null
+          };
+        } else {
+          throw badRequest(
+            'DELIVERY_ADDRESS_REQUIRED',
+            'Select a saved delivery address or enter an address and map pin.'
+          );
+        }
+
+        const quoteLines = itemRows.map((item) => {
+          const itemOpts = optsByItemId.get(item.id) ?? [];
+          const optionQuantities: Record<string, number> = {};
+          for (const o of itemOpts) {
+            optionQuantities[o.optionValueId] = o.quantity;
+          }
+          return {
+            productId: item.productId,
+            quantity: item.quantity,
+            optionValueIds: itemOpts.map((o) => o.optionValueId),
+            optionQuantities,
+            allocatedUnitPriceCents: item.allocatedUnitPriceCents
+          };
+        });
+
+        const freshQuote = await evaluateDeliveryQuote(tx, {
+          merchantId: merchant.merchantId,
+          latitude: resolvedAddr.latitude,
+          longitude: resolvedAddr.longitude,
+          preferredBranchId: body.pickupLocationId ?? null,
+          lines: quoteLines,
+          checkoutCurrency,
+          tipCents: body.tipCents ?? 0,
+          manualDiscountCents: approvalRow ? approvalRow.discountCents : 0,
+          now
+        });
+
+        if (body.expectedQuote) {
+          assertQuoteUnchanged(body.expectedQuote, freshQuote);
+        } else if (!freshQuote.eligible || !freshQuote.selectedCandidate) {
+          throw conflict(
+            freshQuote.reasonCode ?? 'DELIVERY_NOT_ELIGIBLE',
+            freshQuote.reasonMessageEn ?? 'Delivery is not available for this location.',
+            { freshQuote }
+          );
+        }
+
+        const candidate = freshQuote.selectedCandidate!;
+        const matchedBranch = await loadPickupLocationById(
+          tx,
+          candidate.branchId,
+          merchant.merchantId
+        );
+        if (!matchedBranch) {
+          throw notFound('LOCATION_NOT_FOUND', 'Preparing branch was not found.');
+        }
+        selectedLocation = matchedBranch;
+        deliveryFeeCents = candidate.deliveryFeeCents;
+        deliveryDistanceKm = candidate.distanceKm;
+        deliveryZoneId = candidate.zoneId;
+        deliveryZoneNameSnapshot = candidate.zoneName;
+        deliveryAddressSnapshotJson = {
+          addressId: resolvedAddr.addressId,
+          label: resolvedAddr.label,
+          recipientName: resolvedAddr.recipientName,
+          contactPhone: resolvedAddr.contactPhone,
+          addressLine: resolvedAddr.addressLine,
+          landmark: resolvedAddr.landmark,
+          deliveryInstructions: resolvedAddr.deliveryInstructions,
+          latitude: resolvedAddr.latitude,
+          longitude: resolvedAddr.longitude,
+          distanceBasis: 'straight_line_haversine',
+          distanceKm: candidate.distanceKm,
+          feeRuleDescription: candidate.feeRuleDescription
+        };
+      }
+
       const incomingCupCount = itemRows.reduce((sum, i) => sum + i.quantity, 0);
       if (selectedLocation) {
         await assertBranchCanAcceptOrder(tx, {
@@ -223,24 +396,11 @@ export function registerOrderRoutes(
         });
       }
 
-      const now = new Date();
       const inventoryPolicy = await getOrCreateInventoryPolicy(tx, merchant.merchantId);
       const unpaidExpiresAt =
         inventoryPolicy.unpaidOrderExpiryMinutes && inventoryPolicy.unpaidOrderExpiryMinutes > 0
           ? new Date(now.getTime() + inventoryPolicy.unpaidOrderExpiryMinutes * 60_000)
           : null;
-
-      const itemIds = itemRows.map((i) => i.id);
-      const [optRows] = await Promise.all([
-        tx.select().from(cartItemOptions).where(inArray(cartItemOptions.cartItemId, itemIds))
-      ]);
-
-      const optsByItemId = new Map<string, Array<{ optionValueId: string; quantity: number }>>();
-      for (const opt of optRows) {
-        const arr = optsByItemId.get(opt.cartItemId) ?? [];
-        arr.push({ optionValueId: opt.optionValueId, quantity: opt.quantity });
-        optsByItemId.set(opt.cartItemId, arr);
-      }
 
       const preLoaded = [];
       const bundleInputs: CartBundleComponentCheckInput[] = [];
@@ -430,6 +590,7 @@ export function registerOrderRoutes(
         allowTips: pricingCtx.policy.allowTips,
         tipCents: body.tipCents ?? 0,
         manualDiscountCents: approvalRow ? approvalRow.discountCents : 0,
+        deliveryFeeCents,
         adjustmentCode: approvalRow ? approvalRow.code : null,
         exchangeRateKhrPerUsd: pricingCtx.exchangeRate.rate,
         khrRoundingStep: pricingCtx.exchangeRate.roundingStep,
@@ -484,6 +645,7 @@ export function registerOrderRoutes(
             allowTips: pricingCtx.policy.allowTips,
             tipCents: body.tipCents ?? 0,
             manualDiscountCents: approvalRow ? approvalRow.discountCents : 0,
+            deliveryFeeCents,
             adjustmentCode: approvalRow ? approvalRow.code : null,
             exchangeRateKhrPerUsd: pricingCtx.exchangeRate.rate,
             khrRoundingStep: pricingCtx.exchangeRate.roundingStep,
@@ -570,6 +732,14 @@ export function registerOrderRoutes(
           exceptionStatus: 'none',
           priorityLevel: 'standard',
           unpaidExpiresAt: isPassOnlyZeroSale ? null : unpaidExpiresAt,
+          fulfillmentMode: body.fulfillmentMode,
+          deliveryFeeCents,
+          deliveryDistanceKm,
+          deliveryZoneId,
+          deliveryZoneNameSnapshot,
+          deliveryAddressSnapshotJson,
+          deliveryStatus:
+            body.fulfillmentMode === 'delivery' && isPassOnlyZeroSale ? 'pending_dispatch' : null,
           version: 1
         })
         .returning();
@@ -686,6 +856,14 @@ export function registerOrderRoutes(
         orderId: insertedOrder.id
       });
 
+      if (body.fulfillmentMode === 'delivery' && isPassOnlyZeroSale && selectedLocation) {
+        await createPendingAssignmentForOrder(tx, {
+          merchantId: merchant.merchantId,
+          orderId: insertedOrder.id,
+          branchId: selectedLocation.id
+        });
+      }
+
       await snapshotOrderInventoryRequirements(tx, {
         merchantId: merchant.merchantId,
         orderId: insertedOrder.id
@@ -698,7 +876,7 @@ export function registerOrderRoutes(
         actorUserId: null
       });
 
-      return loadOrderDtoById(tx, insertedOrder.id, true, merchant.merchantId, true);
+      return loadOrderDtoById(tx, insertedOrder.id, true, merchant.merchantId, true, true);
     });
 
     if (createdOrder) {
@@ -1046,6 +1224,7 @@ export function registerOrderRoutes(
       customerId: auth.customerId,
       includeEvents: false,
       includePickupSecret: true,
+      includeDeliveryDetails: true,
       limit: 50
     });
     return { orders: list };
@@ -1056,7 +1235,7 @@ export function registerOrderRoutes(
     const merchant = await requireActiveMerchant(db, request, reply);
     if (!merchant) return;
     const orderId = parseUuid(request.params.orderId, 'orderId');
-    const order = await loadOrderDtoById(db, orderId, true, merchant.merchantId, true);
+    const order = await loadOrderDtoById(db, orderId, true, merchant.merchantId, true, true);
 
     if (!order || order.customerId !== auth.customerId) {
       throw notFound('ORDER_NOT_FOUND', 'Order not found.');
@@ -1072,7 +1251,7 @@ export function registerOrderRoutes(
       const merchant = await requireActiveMerchant(db, request, reply);
       if (!merchant) return;
       const orderId = parseUuid(request.params.orderId, 'orderId');
-      const order = await loadOrderDtoById(db, orderId, false, merchant.merchantId, false);
+      const order = await loadOrderDtoById(db, orderId, false, merchant.merchantId, false, true);
       if (!order || order.customerId !== auth.customerId) {
         throw notFound('ORDER_NOT_FOUND', 'Order not found.');
       }
@@ -1121,7 +1300,7 @@ export function registerOrderRoutes(
         customerId: auth.customerId
       });
 
-      const fullOrder = await loadOrderDtoById(db, orderId, true, merchant.merchantId, true);
+      const fullOrder = await loadOrderDtoById(db, orderId, true, merchant.merchantId, true, true);
       if (fullOrder) {
         realtimeHub?.publishOrderEvent({
           type: 'order.updated',

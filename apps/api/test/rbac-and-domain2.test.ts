@@ -31,20 +31,20 @@ const TINY_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 describe('RBAC engine & sharp image pipeline', () => {
-  it('defines 42 unique permissions (38 merchant + 4 platform), 7 categories, and 17 color swatches', () => {
-    expect(DOMAIN1_PERMISSIONS).toHaveLength(42);
-    expect(PERMISSION_CATALOG).toHaveLength(42);
-    expect(MERCHANT_PERMISSION_CATALOG).toHaveLength(38);
-    expect(PERMISSION_CATEGORIES).toHaveLength(7);
+  it('defines 51 unique permissions (47 merchant + 4 platform), 8 categories, and 17 color swatches', () => {
+    expect(DOMAIN1_PERMISSIONS).toHaveLength(51);
+    expect(PERMISSION_CATALOG).toHaveLength(51);
+    expect(MERCHANT_PERMISSION_CATALOG).toHaveLength(47);
+    expect(PERMISSION_CATEGORIES).toHaveLength(8);
     expect(ROLE_COLORS).toHaveLength(17);
 
     const uniqueKeys = new Set(PERMISSION_CATALOG.map((p) => p.key));
-    expect(uniqueKeys.size).toBe(42);
+    expect(uniqueKeys.size).toBe(51);
   });
 
   it('expands parent-to-child implied permissions and excludes platform permissions from merchant_owner', () => {
     const ownerPerms = resolveEffectivePermissions([], 'merchant_owner');
-    expect(ownerPerms.size).toBe(38);
+    expect(ownerPerms.size).toBe(47);
     expect(ownerPerms.has('merchant.roles.manage')).toBe(true);
     expect(ownerPerms.has('ops.maintenance.manage')).toBe(true);
     expect(ownerPerms.has('platform.merchants.manage')).toBe(false);
@@ -146,7 +146,7 @@ describe('RBAC engine & sharp image pipeline', () => {
     const ownerPerms = resolveEffectivePermissionsWithOpa([], 'merchant_owner', {
       stripPlatform: true
     });
-    expect(ownerPerms.size).toBe(38);
+    expect(ownerPerms.size).toBe(47);
     expect(ownerPerms.has('platform.merchants.manage')).toBe(false);
 
     const selfOnlyDecision = await evaluateMerchantAccessWithOpa({

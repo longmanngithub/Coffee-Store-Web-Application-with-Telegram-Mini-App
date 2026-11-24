@@ -68,7 +68,39 @@ export const DEFAULT_ROLE_TEMPLATES: Array<{
       'ops.payroll.manage',
       'ops.training.manage',
       'ops.checklists.manage',
-      'ops.maintenance.manage'
+      'ops.maintenance.manage',
+      'delivery.config.manage',
+      'delivery.dispatch.manage',
+      'delivery.fleet.manage',
+      'delivery.expenses.approve'
+    ]
+  },
+  {
+    roleKey: 'dispatcher',
+    name: 'Dispatcher',
+    description: 'Manages branch delivery dispatch queues, driver assignments, and live fleet map.',
+    color: '#0EA5E9',
+    isSystem: true,
+    permissions: [
+      'orders.read',
+      'orders.notes.write',
+      'orders.issue_alert',
+      'delivery.dispatch.manage',
+      'delivery.fleet.read',
+      'merchant.branches.read',
+      'ops.self.access'
+    ]
+  },
+  {
+    roleKey: 'driver',
+    name: 'Delivery Driver',
+    description: 'Delivers assigned orders, updates en-route status, verifies customer handoff PINs, and submits expenses.',
+    color: '#14B8A6',
+    isSystem: true,
+    permissions: [
+      'delivery.driver.access',
+      'delivery.expenses.submit',
+      'ops.self.access'
     ]
   },
   {
@@ -143,8 +175,13 @@ export async function ensureMerchantSystemRoles(
         isSystem: tpl.isSystem,
         permissionsJson: tpl.permissions
       })
-      .onConflictDoNothing({
-        target: [merchantRoles.merchantId, merchantRoles.roleKey]
+      .onConflictDoUpdate({
+        target: [merchantRoles.merchantId, merchantRoles.roleKey],
+        set: {
+          permissionsJson: tpl.permissions,
+          updatedAt: new Date()
+        },
+        setWhere: eq(merchantRoles.isSystem, true)
       });
   }
 

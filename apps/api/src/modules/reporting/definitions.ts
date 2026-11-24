@@ -163,5 +163,17 @@ export const REPORTING_METRIC_DEFINITIONS: MetricDefinitionDto[] = [
       'Mean, min, and max of verified/completed non-sandbox orders across comparable ICT weekdays in the lookback window (falls back to all active days if a specific weekday has 0 samples). Requires >= 3 active sample days; otherwise returns insufficient_history.',
     exclusions: 'Excludes Stripe Sandbox and canceled orders. Advisory only for staffing/prep planning.',
     unitOrCurrency: 'Expected Orders / Items / Suggested Baristas'
+  },
+  {
+    key: 'delivery_and_logistics',
+    domain: 'operations',
+    labelEn: 'Delivery Volumes, Fees, Timing & Driver Workload',
+    labelKm: 'បរិមាណដឹកជញ្ជូន ថ្លៃដឹកជញ្ជូន រយៈពេល និងបន្ទុកការងារអ្នកដឹកជញ្ជូន',
+    sourceTables: ['orders', 'delivery_assignments'],
+    dateBasis: 'orders.created_at in Asia/Phnom_Penh (+07:00)',
+    formula:
+      'Compares pickup vs delivery fulfillment_mode orthogonally across source_platform (web, telegram, pos); sums orders.delivery_fee_cents for verified real delivery orders; measures dispatch wait, transit, failed attempts, returns, and per-driver workload.',
+    exclusions: 'Excludes Stripe Sandbox orders from verified fees and operational KPIs.',
+    unitOrCurrency: 'Orders / Minutes / USD cents & KHR Riel'
   }
 ];

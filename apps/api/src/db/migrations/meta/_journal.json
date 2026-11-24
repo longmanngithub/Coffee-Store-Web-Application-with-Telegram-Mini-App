@@ -162,6 +162,34 @@
       "when": 1797100000000,
       "tag": "0022_domain7_reporting_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797200000000,
+      "tag": "0023_delivery_and_logistics",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797300000000,
+      "tag": "0024_delivery_audit_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797400000000,
+      "tag": "0025_delivery_location_cleanup",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797500000000,
+      "tag": "0026_delivery_primary_tracking_window",
+      "breakpoints": true
     }
   ]
 }

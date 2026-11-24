@@ -9,13 +9,15 @@ import {
   DollarSign,
   Download,
   Eye,
-  Lock
+  Lock,
+  Truck
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
   formatKhrRiel,
   formatUsdCents,
   type BranchOperationsReportDto,
+  type DeliveryReportDto,
   type DemandForecastReportDto,
   type InventoryMarginReportDto,
   type ReportingCsvType,
@@ -64,6 +66,9 @@ export function StaffReportsPage() {
     }
     if (canStaffViewReportTab(staff, 'forecast')) {
       tabs.push({ key: 'forecast', label: t('reports.tab.forecast'), icon: Compass });
+    }
+    if (canStaffViewReportTab(staff, 'delivery')) {
+      tabs.push({ key: 'delivery', label: t('reports.tab.delivery'), icon: Truck });
     }
     return tabs;
   }, [staff, t]);
@@ -156,6 +161,13 @@ export function StaffReportsPage() {
     enabled: activeTab === 'forecast' && canStaffViewReportTab(staff, 'forecast')
   });
 
+  const deliveryReportQuery = useQuery({
+    queryKey: ['staff-reports', 'delivery', fromDate, toDate, effectiveBranchId ?? 'all'],
+    queryFn: async () =>
+      (await api.staffReports.delivery({ fromDate, toDate, branchId: effectiveBranchId })).report,
+    enabled: activeTab === 'delivery' && canStaffViewReportTab(staff, 'delivery')
+  });
+
   const definitionsQuery = useQuery({
     queryKey: ['staff-reports', 'definitions'],
     queryFn: () => api.staffReports.definitions(),
@@ -232,6 +244,7 @@ export function StaffReportsPage() {
     (activeTab === 'operations' && opsQuery.error) ||
     (activeTab === 'inventory_margin' && invQuery.error) ||
     (activeTab === 'forecast' && forecastQuery.error) ||
+    (activeTab === 'delivery' && deliveryReportQuery.error) ||
     null;
 
   return (
@@ -505,6 +518,18 @@ export function StaffReportsPage() {
           <StaffDashboardSkeleton />
         ) : forecastQuery.data ? (
           <DemandForecastView forecast={forecastQuery.data} locale={locale} t={t} />
+        ) : null
+      ) : null}
+
+      {activeTab === 'delivery' ? (
+        deliveryReportQuery.isLoading ? (
+          <StaffDashboardSkeleton />
+        ) : deliveryReportQuery.data ? (
+          <DeliveryReportView
+            report={deliveryReportQuery.data}
+            currencyMode={currencyMode}
+            onInspect={openDrilldown}
+          />
         ) : null
       ) : null}
 
@@ -1519,6 +1544,174 @@ function DemandForecastView({
           </div>
         </section>
       )}
+    </div>
+  );
+}
+
+function DeliveryReportView({
+  report,
+  currencyMode,
+  onInspect
+}: {
+  report: DeliveryReportDto;
+  currencyMode: CurrencyDisplayMode;
+  onInspect: (kind: ReportingDrilldownKind) => void;
+}) {
+  const feeRev = formatDualAmount(report.summary.verifiedDeliveryFeeRevenue, currencyMode, 'Restricted');
+
+  return (
+    <div className="space-y-6">
+      {/* KPI Cards */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="surface-card rounded-2xl p-4 space-y-1">
+          <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+            Delivery vs. Pickup Orders
+          </div>
+          <div className="tabular-nums text-[1.5rem] font-extrabold">
+            {report.summary.deliveryOrdersCount} / {report.summary.pickupOrdersCount}
+          </div>
+          <div className="text-[0.75rem]" style={{ color: 'var(--accent-primary)' }}>
+            {report.summary.deliverySharePct.toFixed(1)}% delivery share · {report.summary.sandboxDeliveryOrdersCount} sandbox excluded
+          </div>
+        </div>
+
+        <div className="surface-card rounded-2xl p-4 space-y-1">
+          <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+            Verified Delivery Fee Revenue
+          </div>
+          <div className="tabular-nums text-[1.5rem] font-extrabold">{feeRev.primary}</div>
+          {feeRev.secondary ? (
+            <div className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+              {feeRev.secondary}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="surface-card rounded-2xl p-4 space-y-1">
+          <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+            Avg Dispatch / Transit / Total
+          </div>
+          <div className="tabular-nums text-[1.25rem] font-extrabold">
+            {report.summary.avgDispatchWaitMinutes ?? '—'}m · {report.summary.avgTransitMinutes ?? '—'}m ·{' '}
+            {report.summary.avgTotalDeliveryMinutes ?? '—'}m
+          </div>
+          <div className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+            p90 total: {report.summary.p90TotalDeliveryMinutes ?? '—'} min
+          </div>
+        </div>
+
+        <div className="surface-card rounded-2xl p-4 space-y-1">
+          <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+            Delivered / Failed / Returned
+          </div>
+          <div className="tabular-nums text-[1.5rem] font-extrabold">
+            {report.summary.deliveredCount} / {report.summary.failedAttemptsCount} /{' '}
+            {report.summary.returnedToBranchCount}
+          </div>
+          <button
+            type="button"
+            onClick={() => onInspect('delivery_orders')}
+            className="text-[0.75rem] font-bold underline cursor-pointer"
+            style={{ color: 'var(--accent-primary)' }}
+          >
+            Drilldown Delivery Orders
+          </button>
+        </div>
+      </div>
+
+      {/* Order Channel x Fulfillment Matrix (Web / Telegram / POS vs Pickup / Delivery) */}
+      <section className="surface-card rounded-3xl p-5 space-y-3">
+        <h2 className="font-display text-[1.0625rem] font-bold">
+          Channel &times; Fulfillment Mode (Web vs. Telegram Mini App Comparable)
+        </h2>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-[0.8125rem]">
+            <thead>
+              <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                <th className="py-2 pr-4">Channel (`sourcePlatform`)</th>
+                <th className="py-2 pr-4">Pickup Orders</th>
+                <th className="py-2 pr-4">Delivery Orders</th>
+                <th className="py-2">Total</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+              {report.channelByFulfillment.map((row) => (
+                <tr key={row.sourcePlatform}>
+                  <td className="py-2 pr-4 font-semibold uppercase">{row.sourcePlatform}</td>
+                  <td className="py-2 pr-4 tabular-nums">{row.pickupCount}</td>
+                  <td className="py-2 pr-4 tabular-nums">{row.deliveryCount}</td>
+                  <td className="py-2 tabular-nums font-bold">{row.pickupCount + row.deliveryCount}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Driver Workload */}
+      <section className="surface-card rounded-3xl p-5 space-y-3">
+        <h2 className="font-display text-[1.0625rem] font-bold">Driver Workload</h2>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-[0.8125rem]">
+            <thead>
+              <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                <th className="py-2 pr-4">Driver</th>
+                <th className="py-2 pr-4">Assigned</th>
+                <th className="py-2 pr-4">Delivered</th>
+                <th className="py-2 pr-4">Failed Attempts</th>
+                <th className="py-2 pr-4">Returned</th>
+                <th className="py-2">Avg Transit (min)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+              {report.driverWorkload.map((d) => (
+                <tr key={d.membershipId}>
+                  <td className="py-2 pr-4 font-semibold">{d.driverName}</td>
+                  <td className="py-2 pr-4 tabular-nums">{d.assignedCount}</td>
+                  <td className="py-2 pr-4 tabular-nums">{d.deliveredCount}</td>
+                  <td className="py-2 pr-4 tabular-nums">{d.failedAttemptsCount}</td>
+                  <td className="py-2 pr-4 tabular-nums">{d.returnedCount}</td>
+                  <td className="py-2 tabular-nums">{d.avgTransitMinutes ?? '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Branch Breakdown */}
+      <section className="surface-card rounded-3xl p-5 space-y-3">
+        <h2 className="font-display text-[1.0625rem] font-bold">Branch Fulfillment Breakdown</h2>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-[0.8125rem]">
+            <thead>
+              <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                <th className="py-2 pr-4">Branch</th>
+                <th className="py-2 pr-4">Pickup</th>
+                <th className="py-2 pr-4">Delivery</th>
+                <th className="py-2 pr-4">Delivered</th>
+                <th className="py-2 pr-4">Failed</th>
+                <th className="py-2">Verified Fees</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+              {report.branchBreakdown.map((b) => {
+                const fees = formatDualAmount(b.verifiedDeliveryFees, currencyMode, 'Restricted');
+                return (
+                  <tr key={b.branchId}>
+                    <td className="py-2 pr-4 font-semibold">{b.branchName}</td>
+                    <td className="py-2 pr-4 tabular-nums">{b.pickupCount}</td>
+                    <td className="py-2 pr-4 tabular-nums">{b.deliveryCount}</td>
+                    <td className="py-2 pr-4 tabular-nums">{b.deliveredCount}</td>
+                    <td className="py-2 pr-4 tabular-nums">{b.failedAttemptsCount}</td>
+                    <td className="py-2 tabular-nums">{fees.primary}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
   );
 }

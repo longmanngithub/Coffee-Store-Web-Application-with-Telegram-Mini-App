@@ -21,7 +21,10 @@ import type {
   AllergenClaimStatus,
   AllergenTag,
   CheckoutPricingBreakdownDto,
+  DeliveryAddressSnapshotDto,
+  DeliveryAssignmentStatus,
   DietaryTag,
+  FulfillmentMode,
   RecipeUnit
 } from '@coffee/shared';
 
@@ -632,6 +635,13 @@ export const orders = pgTable(
     unpaidExpiresAt: timestamp('unpaid_expires_at', { withTimezone: true }),
     posRegisterSessionId: uuid('pos_register_session_id'),
     packagingCompletedAt: timestamp('packaging_completed_at', { withTimezone: true }),
+    fulfillmentMode: text('fulfillment_mode').$type<FulfillmentMode>().notNull().default('pickup'),
+    deliveryFeeCents: integer('delivery_fee_cents').notNull().default(0),
+    deliveryDistanceKm: doublePrecision('delivery_distance_km'),
+    deliveryZoneId: uuid('delivery_zone_id'),
+    deliveryZoneNameSnapshot: text('delivery_zone_name_snapshot'),
+    deliveryAddressSnapshotJson: jsonb('delivery_address_snapshot_json').$type<DeliveryAddressSnapshotDto | null>(),
+    deliveryStatus: text('delivery_status').$type<DeliveryAssignmentStatus | null>(),
     version: integer('version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
@@ -639,10 +649,13 @@ export const orders = pgTable(
   (t) => [
     uniqueIndex('orders_merchant_order_number_uq').on(t.merchantId, t.orderNumber),
     index('orders_merchant_status_idx').on(t.merchantId, t.status, t.createdAt),
+    index('orders_merchant_fulfillment_created_idx').on(t.merchantId, t.fulfillmentMode, t.createdAt),
     index('orders_status_created_idx').on(t.status, t.createdAt),
     index('orders_customer_created_idx').on(t.customerId, t.createdAt),
     index('orders_pickup_location_idx').on(t.pickupLocationId),
     check('orders_source_platform_check', sql`${t.sourcePlatform} IN ('web', 'telegram', 'pos')`),
+    check('orders_fulfillment_mode_check', sql`${t.fulfillmentMode} IN ('pickup', 'delivery')`),
+    check('orders_delivery_fee_non_neg_check', sql`${t.deliveryFeeCents} >= 0`),
     check(
       'orders_status_check',
       sql`${t.status} IN ('pending_payment', 'paid', 'preparing', 'ready_for_pickup', 'completed', 'canceled')`
