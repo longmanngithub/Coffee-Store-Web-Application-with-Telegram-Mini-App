@@ -428,13 +428,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         const files = (await fs.readdir(MIGRATIONS_DIR))
           .filter((f) => f.endsWith('.sql'))
           .sort();
-        const pre0014 = files.filter(
-          (f) =>
-            !f.startsWith('0014_') &&
-            !f.startsWith('0015_') &&
-            !f.startsWith('0016_') &&
-            !f.startsWith('0017_')
-        );
+        const pre0014 = files.filter((f) => f.slice(0, 4) < '0014');
         for (const f of pre0014) {
           await executeMigrationSqlFile(tempClient, f);
         }

@@ -439,13 +439,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         const files = (await fs.readdir(MIGRATIONS_DIR))
           .filter((f) => f.endsWith('.sql'))
           .sort();
-        const preD6Files = files.filter(
-          (f) =>
-            !f.startsWith('0018_') &&
-            !f.startsWith('0019_') &&
-            !f.startsWith('0020_') &&
-            !f.startsWith('0021_')
-        );
+        const preD6Files = files.filter((f) => f.slice(0, 4) < '0018');
         for (const f of preD6Files) {
           await executeMigrationSqlFile(tmpClient, f);
         }
@@ -3606,9 +3600,13 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
 
       const legacyPrefixKey = 'private/merchants/kampot/old-bucket-evidence.webp';
       const sharedDrinkKey = 'drinks/shared-latte.webp';
+      const sharedPageSectionKey = 'banners/storefront-story-hero.webp';
+      const sharedPageOgKey = 'banners/storefront-story-og.webp';
       const isolatedChecklistKey = 'drinks/isolated-checklist-only.webp';
       publicCatalogObjects.set(legacyPrefixKey, { buf: sampleImg, contentType: 'image/webp' });
       publicCatalogObjects.set(sharedDrinkKey, { buf: sampleImg, contentType: 'image/webp' });
+      publicCatalogObjects.set(sharedPageSectionKey, { buf: sampleImg, contentType: 'image/webp' });
+      publicCatalogObjects.set(sharedPageOgKey, { buf: sampleImg, contentType: 'image/webp' });
       publicCatalogObjects.set(isolatedChecklistKey, { buf: sampleImg, contentType: 'image/webp' });
 
       const mockSupabaseFetch: typeof fetch = async (input, init) => {
@@ -3832,7 +3830,65 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
               VALUES (${KAMPOT_MERCHANT_ID}, ${sharedEvAssetId}, ${branchA.id}, 'verified', 'legacy_public_revoked', 'pending', ${sharedCatalogUrl}, false)`
         );
 
-        // (3) Isolated checklist-only legacy object
+        // (3) Published storefront page referencing a section imageUrl and ogImageUrl shared with legacy checklist evidence
+        const sharedPageSectionUrl = `https://mock-storage.supabase.co/storage/v1/object/public/drink-images/${sharedPageSectionKey}`;
+        const sharedPageOgUrl = `https://mock-storage.supabase.co/storage/v1/object/public/drink-images/${sharedPageOgKey}`;
+        const pageSlug = `kampot-roastery-story-${Date.now()}`;
+        await db.execute(
+          sql`INSERT INTO storefront_pages (merchant_id, slug, title, summary, sections_json, status, seo_meta_json)
+              VALUES (
+                ${KAMPOT_MERCHANT_ID},
+                ${pageSlug},
+                'Kampot Roastery Story',
+                'Our Phnom Penh heritage',
+                ${JSON.stringify([
+                  {
+                    id: 'sec-hero',
+                    kind: 'hero',
+                    heading: 'Roasted in Phnom Penh',
+                    body: 'Single-origin beans.',
+                    imageUrl: sharedPageSectionUrl
+                  }
+                ])}::jsonb,
+                'published',
+                ${JSON.stringify({ ogImageUrl: sharedPageOgUrl })}::jsonb
+              )`
+        );
+
+        const publicPageRes = await storageApp.inject({
+          method: 'GET',
+          url: `/api/storefront/pages/${pageSlug}`,
+          headers: { host: 'localhost:5173' }
+        });
+        expect(publicPageRes.statusCode).toBe(200);
+        const publicSectionImg = publicPageRes.json().page.sections[0].imageUrl as string;
+        const publicOgImg = publicPageRes.json().page.seoMeta.ogImageUrl as string;
+        expect(publicSectionImg).toBe(sharedPageSectionUrl);
+        expect(publicOgImg).toBe(sharedPageOgUrl);
+
+        const pageSecEvAsset = await db.execute<{ id: string }>(
+          sql`INSERT INTO media_assets (merchant_id, folder, title, alt_text, original_url)
+              VALUES (${KAMPOT_MERCHANT_ID}, 'checklists', 'Shared Storefront Section Evidence', 'Shared page img', ${sharedPageSectionUrl})
+              RETURNING id`
+        );
+        const pageSecEvAssetId = pageSecEvAsset.rows[0]!.id;
+        await db.execute(
+          sql`INSERT INTO staff_private_media_files (merchant_id, asset_id, branch_id, branch_ownership_status, storage_mode, migration_step, legacy_public_url, public_access_revoked)
+              VALUES (${KAMPOT_MERCHANT_ID}, ${pageSecEvAssetId}, ${branchA.id}, 'verified', 'legacy_public_revoked', 'pending', ${sharedPageSectionUrl}, false)`
+        );
+
+        const pageOgEvAsset = await db.execute<{ id: string }>(
+          sql`INSERT INTO media_assets (merchant_id, folder, title, alt_text, original_url)
+              VALUES (${KAMPOT_MERCHANT_ID}, 'checklists', 'Shared Storefront OG Evidence', 'Shared OG img', ${sharedPageOgUrl})
+              RETURNING id`
+        );
+        const pageOgEvAssetId = pageOgEvAsset.rows[0]!.id;
+        await db.execute(
+          sql`INSERT INTO staff_private_media_files (merchant_id, asset_id, branch_id, branch_ownership_status, storage_mode, migration_step, legacy_public_url, public_access_revoked)
+              VALUES (${KAMPOT_MERCHANT_ID}, ${pageOgEvAssetId}, ${branchA.id}, 'verified', 'legacy_public_revoked', 'pending', ${sharedPageOgUrl}, false)`
+        );
+
+        // (4) Isolated checklist-only legacy object
         const isoEvAsset = await db.execute<{ id: string }>(
           sql`INSERT INTO media_assets (merchant_id, folder, title, alt_text, original_url)
               VALUES (${KAMPOT_MERCHANT_ID}, 'checklists', 'Isolated Legacy Evidence', 'Isolated', ${isolatedChecklistUrl})
@@ -3844,18 +3900,21 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
               VALUES (${KAMPOT_MERCHANT_ID}, ${isoEvAssetId}, ${branchA.id}, 'verified', 'legacy_public_revoked', 'pending', ${isolatedChecklistUrl}, false)`
         );
 
-        // Run migration across those 3 assets
+        // Run migration across those 5 assets
         const migRes = await storageApp.inject({
           method: 'POST',
           url: '/api/staff/ops/checklists/evidence/migrate-legacy',
           headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: adminCookie },
-          payload: { branchId: branchA.id, assetIds: [pre0021AssetId, sharedEvAssetId, isoEvAssetId] }
+          payload: {
+            branchId: branchA.id,
+            assetIds: [pre0021AssetId, sharedEvAssetId, pageSecEvAssetId, pageOgEvAssetId, isoEvAssetId]
+          }
         });
         expect(migRes.statusCode).toBe(200);
         const migJson = migRes.json();
-        expect(migJson.migratedCount).toBe(3);
+        expect(migJson.migratedCount).toBe(5);
         expect(migJson.revokedCount).toBe(2);
-        expect(migJson.sharedSkippedCount).toBe(1);
+        expect(migJson.sharedSkippedCount).toBe(3);
         expect(migJson.failedCount).toBe(0);
 
         const byAsset = new Map<string, (typeof migJson.results)[number]>(
@@ -3869,6 +3928,41 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         expect(publicCatalogObjects.has(sharedDrinkKey)).toBe(true);
         const catalogCheck = await mockSupabaseFetch(sharedCatalogUrl, { method: 'GET' });
         expect(catalogCheck.status).toBe(200);
+
+        // Published storefront_pages section image & ogImageUrl also retain private copies, stay 200 publicly, and report shared_reference_review_required
+        expect(byAsset.get(pageSecEvAssetId)?.nextStep).toBe('shared_reference_review_required');
+        expect(byAsset.get(pageSecEvAssetId)?.publicAccessRevoked).toBe(false);
+        expect(byAsset.get(pageSecEvAssetId)?.revocationOutcome).toBe('skipped_shared_reference');
+        expect(
+          byAsset
+            .get(pageSecEvAssetId)
+            ?.sharedReferences.some(
+              (ref: { sourceType: string; field: string }) =>
+                ref.sourceType === 'storefront_pages' && ref.field === 'sectionsJson[0].imageUrl'
+            )
+        ).toBe(true);
+        expect(
+          (
+            await storageApp.inject({
+              method: 'GET',
+              url: `/api/staff/ops/checklists/evidence/${pageSecEvAssetId}`,
+              headers: { host: 'localhost:5173', cookie: baristaACookie }
+            })
+          ).statusCode
+        ).toBe(200);
+        expect((await mockSupabaseFetch(publicSectionImg, { method: 'GET' })).status).toBe(200);
+
+        expect(byAsset.get(pageOgEvAssetId)?.nextStep).toBe('shared_reference_review_required');
+        expect(byAsset.get(pageOgEvAssetId)?.publicAccessRevoked).toBe(false);
+        expect(
+          byAsset
+            .get(pageOgEvAssetId)
+            ?.sharedReferences.some(
+              (ref: { sourceType: string; field: string }) =>
+                ref.sourceType === 'storefront_pages' && ref.field === 'seoMetaJson.ogImageUrl'
+            )
+        ).toBe(true);
+        expect((await mockSupabaseFetch(publicOgImg, { method: 'GET' })).status).toBe(200);
 
         // Pre-0021 public-bucket object & isolated checklist object are both revoked & gone from drink-images!
         expect(byAsset.get(pre0021AssetId)?.nextStep).toBe('complete');
@@ -3888,8 +3982,13 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           headers: { host: 'localhost:5173', cookie: adminCookie }
         });
         expect(stRes.statusCode).toBe(200);
-        expect(stRes.json().sharedReferenceReviewCount).toBe(1);
-        expect(stRes.json().sharedReferenceAssets[0].assetId).toBe(sharedEvAssetId);
+        expect(stRes.json().sharedReferenceReviewCount).toBe(3);
+        expect(
+          stRes
+            .json()
+            .sharedReferenceAssets.map((a: { assetId: string }) => a.assetId)
+            .sort()
+        ).toEqual([pageOgEvAssetId, pageSecEvAssetId, sharedEvAssetId].sort());
       } finally {
         await storageApp.close();
       }

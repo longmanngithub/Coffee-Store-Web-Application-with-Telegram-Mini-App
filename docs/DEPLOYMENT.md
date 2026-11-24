@@ -22,7 +22,7 @@ docker compose up -d --wait
 # 2. Copy environment template and fill in credentials
 cp .env.example .env
 
-# 3. Install dependencies, apply migrations (0000–0021 in local/test), and seed database
+# 3. Install dependencies, apply migrations (0000–0022 in local/test), and seed database
 pnpm install
 pnpm db:migrate
 pnpm db:seed
@@ -71,7 +71,7 @@ Admins can also upload or replace individual product photos directly inside `/st
 # Build @coffee/shared, @coffee/api (dist/server.js + dist/vercel.js), and @coffee/web (dist/)
 pnpm build
 
-# Apply pending Drizzle SQL migrations (0000–0021; note: Domain 6 migrations 0018–0021 on shared/live DB require separate approval)
+# Apply pending Drizzle SQL migrations (0000–0022; note: Domain 6 & 7 migrations 0018–0022 on shared/live DB require separate approval)
 DATABASE_URL="postgresql://..." pnpm db:migrate
 
 # Idempotent Kampot Coffee backfill + count/financial reconciliation (safe on existing DBs)
@@ -184,4 +184,5 @@ node apps/api/dist/server.js
 
 - **Health Check:** `GET /api/health` returns `200 { ok: true, database: "connected", stripeMode: "sandbox" }`.
 - **Database Backups:** Enable automated daily snapshots on Supabase Postgres (or daily `pg_dump` on self-hosted VPS).
+- **Reporting & Legacy Evidence Guardrails:** Reporting queries (`/api/staff/reports/*`) validate calendar dates (`400` on impossible dates), run inside `Asia/Phnom_Penh` ICT windows supported by `0022_domain7_reporting_indexes.sql`, log `reports.csv.exported`, and enforce strict branch & effective OPA RBAC permissions; running legacy checklist evidence cleanup inspects `storefront_pages.sections_json` and SEO preview URLs so published pages keep shared objects intact.
 - **Store & Branch Controls:** Admins can toggle individual Phnom Penh branches or pause ordering store-wide from `/staff/settings` when bars are unstaffed.

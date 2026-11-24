@@ -32,7 +32,12 @@ import {
   merchantMemberships,
   merchantRoles
 } from '../../db/domain1Schema.js';
-import { mediaAssets, productBundles, storefrontCollections } from '../../db/domain2Schema.js';
+import {
+  mediaAssets,
+  productBundles,
+  storefrontCollections,
+  storefrontPages
+} from '../../db/domain2Schema.js';
 import {
   checklistRunItems,
   checklistRunReviews,
@@ -1505,59 +1510,78 @@ export function registerStaffOpsChecklistRoutes(
     excludeAssetId: string;
     legacyUrl: string;
   }): Promise<EvidenceSharedReferenceDto[]> {
-    const [prodRows, bannerRows, bundleRows, colRows, assetRows, itemRows, otherPrivRows] =
-      await Promise.all([
-        db
-          .select({ id: products.id, name: products.name, imagePath: products.imagePath })
-          .from(products)
-          .where(eq(products.merchantId, params.merchantId)),
-        db
-          .select({
-            id: promoBanners.id,
-            slug: promoBanners.slug,
-            alt: promoBanners.alt,
-            imagePath: promoBanners.imagePath
-          })
-          .from(promoBanners)
-          .where(eq(promoBanners.merchantId, params.merchantId)),
-        db
-          .select({ id: productBundles.id, name: productBundles.name, imagePath: productBundles.imagePath })
-          .from(productBundles)
-          .where(eq(productBundles.merchantId, params.merchantId)),
-        db
-          .select({
-            id: storefrontCollections.id,
-            title: storefrontCollections.title,
-            heroMediaAssetId: storefrontCollections.heroMediaAssetId,
-            heroImagePath: storefrontCollections.heroImagePath
-          })
-          .from(storefrontCollections)
-          .where(eq(storefrontCollections.merchantId, params.merchantId)),
-        db
-          .select({
-            id: mediaAssets.id,
-            folder: mediaAssets.folder,
-            title: mediaAssets.title,
-            isArchived: mediaAssets.isArchived,
-            originalUrl: mediaAssets.originalUrl,
-            variantsJson: mediaAssets.variantsJson
-          })
-          .from(mediaAssets)
-          .where(eq(mediaAssets.merchantId, params.merchantId)),
-        db
-          .select({
-            id: checklistRunItems.id,
-            labelSnapshot: checklistRunItems.labelSnapshot,
-            evidenceMediaAssetId: checklistRunItems.evidenceMediaAssetId,
-            evidenceUrl: checklistRunItems.evidenceUrl
-          })
-          .from(checklistRunItems)
-          .where(eq(checklistRunItems.merchantId, params.merchantId)),
-        db
-          .select()
-          .from(staffPrivateMediaFiles)
-          .where(eq(staffPrivateMediaFiles.merchantId, params.merchantId))
-      ]);
+    const [
+      prodRows,
+      bannerRows,
+      bundleRows,
+      colRows,
+      pageRows,
+      assetRows,
+      itemRows,
+      otherPrivRows
+    ] = await Promise.all([
+      db
+        .select({ id: products.id, name: products.name, imagePath: products.imagePath })
+        .from(products)
+        .where(eq(products.merchantId, params.merchantId)),
+      db
+        .select({
+          id: promoBanners.id,
+          slug: promoBanners.slug,
+          alt: promoBanners.alt,
+          imagePath: promoBanners.imagePath
+        })
+        .from(promoBanners)
+        .where(eq(promoBanners.merchantId, params.merchantId)),
+      db
+        .select({ id: productBundles.id, name: productBundles.name, imagePath: productBundles.imagePath })
+        .from(productBundles)
+        .where(eq(productBundles.merchantId, params.merchantId)),
+      db
+        .select({
+          id: storefrontCollections.id,
+          title: storefrontCollections.title,
+          heroMediaAssetId: storefrontCollections.heroMediaAssetId,
+          heroImagePath: storefrontCollections.heroImagePath,
+          seoMetaJson: storefrontCollections.seoMetaJson
+        })
+        .from(storefrontCollections)
+        .where(eq(storefrontCollections.merchantId, params.merchantId)),
+      db
+        .select({
+          id: storefrontPages.id,
+          slug: storefrontPages.slug,
+          title: storefrontPages.title,
+          sectionsJson: storefrontPages.sectionsJson,
+          seoMetaJson: storefrontPages.seoMetaJson
+        })
+        .from(storefrontPages)
+        .where(eq(storefrontPages.merchantId, params.merchantId)),
+      db
+        .select({
+          id: mediaAssets.id,
+          folder: mediaAssets.folder,
+          title: mediaAssets.title,
+          isArchived: mediaAssets.isArchived,
+          originalUrl: mediaAssets.originalUrl,
+          variantsJson: mediaAssets.variantsJson
+        })
+        .from(mediaAssets)
+        .where(eq(mediaAssets.merchantId, params.merchantId)),
+      db
+        .select({
+          id: checklistRunItems.id,
+          labelSnapshot: checklistRunItems.labelSnapshot,
+          evidenceMediaAssetId: checklistRunItems.evidenceMediaAssetId,
+          evidenceUrl: checklistRunItems.evidenceUrl
+        })
+        .from(checklistRunItems)
+        .where(eq(checklistRunItems.merchantId, params.merchantId)),
+      db
+        .select()
+        .from(staffPrivateMediaFiles)
+        .where(eq(staffPrivateMediaFiles.merchantId, params.merchantId))
+    ]);
 
     const refs: EvidenceSharedReferenceDto[] = [];
     for (const p of prodRows) {
@@ -1601,6 +1625,35 @@ export function registerStaffOpsChecklistRoutes(
           field:
             c.heroMediaAssetId === params.excludeAssetId ? 'heroMediaAssetId' : 'heroImagePath',
           label: c.title
+        });
+      }
+      if (matchesLegacyEvidenceUrl(c.seoMetaJson?.ogImageUrl, params.legacyUrl)) {
+        refs.push({
+          sourceType: 'storefront_collections',
+          sourceId: c.id,
+          field: 'seoMetaJson.ogImageUrl',
+          label: c.title
+        });
+      }
+    }
+    for (const page of pageRows) {
+      const sections = Array.isArray(page.sectionsJson) ? page.sectionsJson : [];
+      sections.forEach((section, idx) => {
+        if (matchesLegacyEvidenceUrl(section?.imageUrl, params.legacyUrl)) {
+          refs.push({
+            sourceType: 'storefront_pages',
+            sourceId: page.id,
+            field: `sectionsJson[${idx}].imageUrl`,
+            label: page.title || page.slug
+          });
+        }
+      });
+      if (matchesLegacyEvidenceUrl(page.seoMetaJson?.ogImageUrl, params.legacyUrl)) {
+        refs.push({
+          sourceType: 'storefront_pages',
+          sourceId: page.id,
+          field: 'seoMetaJson.ogImageUrl',
+          label: page.title || page.slug
         });
       }
     }

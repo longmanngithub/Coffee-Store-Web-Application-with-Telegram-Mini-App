@@ -13,6 +13,7 @@ import type {
   BranchEquipmentStatusDto,
   BranchIngredientStockDto,
   BranchInventoryLedgerResponseDto,
+  BranchOperationsReportDto,
   BranchProductOverrideDto,
   CartDto,
   CategoryDto,
@@ -29,6 +30,7 @@ import type {
   CustomerPassPurchaseDto,
   CutluyPaymentResponseDto,
   CutluyUsageDto,
+  DemandForecastReportDto,
   DietaryTag,
   DiscoveryMerchantDto,
   DiscoveryProductDto,
@@ -50,6 +52,7 @@ import type {
   InventoryLotDto,
   InventoryLotStatus,
   InventoryPolicyDto,
+  InventoryMarginReportDto,
   InventoryReconciliationReportDto,
   InventoryValuationMethod,
   InventoryWasteReason,
@@ -76,6 +79,7 @@ import type {
   MerchantPricingPolicyDto,
   MerchantRoleDto,
   MerchantSubscriptionDto,
+  MetricDefinitionDto,
   MfaSetupDto,
   NotificationDeliveryDto,
   OptionGroupDto,
@@ -118,6 +122,11 @@ import type {
   ProductDirectCostBreakdownDto,
   ProductRecipeItemDto,
   RepairTicketPriority,
+  ReportDrilldownResponseDto,
+  ReportingCsvType,
+  ReportingDrilldownKind,
+  ReportingOverviewDto,
+  SalesAndPaymentsReportDto,
   RepairTicketStatus,
   ShiftStatus,
   ShiftSwapStatus,
@@ -3203,5 +3212,122 @@ export const api = {
         '/api/staff/ops/maintenance/inspections',
         { method: 'POST', body: JSON.stringify(payload) }
       )
+  },
+
+  staffReports: {
+    definitions: () =>
+      request<{ timezone: 'Asia/Phnom_Penh'; definitions: MetricDefinitionDto[] }>(
+        '/api/staff/reports/definitions'
+      ),
+    overview: (params?: { fromDate?: string; toDate?: string; branchId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.fromDate) qs.set('fromDate', params.fromDate);
+      if (params?.toDate) qs.set('toDate', params.toDate);
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      const q = qs.toString();
+      return request<{ overview: ReportingOverviewDto }>(
+        `/api/staff/reports/overview${q ? `?${q}` : ''}`
+      );
+    },
+    sales: (params?: { fromDate?: string; toDate?: string; branchId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.fromDate) qs.set('fromDate', params.fromDate);
+      if (params?.toDate) qs.set('toDate', params.toDate);
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      const q = qs.toString();
+      return request<{ report: SalesAndPaymentsReportDto }>(
+        `/api/staff/reports/sales${q ? `?${q}` : ''}`
+      );
+    },
+    operations: (params?: { fromDate?: string; toDate?: string; branchId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.fromDate) qs.set('fromDate', params.fromDate);
+      if (params?.toDate) qs.set('toDate', params.toDate);
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      const q = qs.toString();
+      return request<{ report: BranchOperationsReportDto }>(
+        `/api/staff/reports/operations${q ? `?${q}` : ''}`
+      );
+    },
+    inventoryMargin: (params?: { fromDate?: string; toDate?: string; branchId?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.fromDate) qs.set('fromDate', params.fromDate);
+      if (params?.toDate) qs.set('toDate', params.toDate);
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      const q = qs.toString();
+      return request<{ report: InventoryMarginReportDto }>(
+        `/api/staff/reports/inventory-margin${q ? `?${q}` : ''}`
+      );
+    },
+    forecast: (params?: {
+      branchId?: string;
+      horizonDays?: number;
+      lookbackDays?: number;
+      targetStartDate?: string;
+    }) => {
+      const qs = new URLSearchParams();
+      if (params?.branchId) qs.set('branchId', params.branchId);
+      if (params?.horizonDays) qs.set('horizonDays', String(params.horizonDays));
+      if (params?.lookbackDays) qs.set('lookbackDays', String(params.lookbackDays));
+      if (params?.targetStartDate) qs.set('targetStartDate', params.targetStartDate);
+      const q = qs.toString();
+      return request<{ forecast: DemandForecastReportDto }>(
+        `/api/staff/reports/forecast${q ? `?${q}` : ''}`
+      );
+    },
+    drilldown: (params: {
+      kind: ReportingDrilldownKind;
+      fromDate?: string;
+      toDate?: string;
+      branchId?: string;
+      limit?: number;
+      offset?: number;
+    }) => {
+      const qs = new URLSearchParams();
+      qs.set('kind', params.kind);
+      if (params.fromDate) qs.set('fromDate', params.fromDate);
+      if (params.toDate) qs.set('toDate', params.toDate);
+      if (params.branchId) qs.set('branchId', params.branchId);
+      if (params.limit !== undefined) qs.set('limit', String(params.limit));
+      if (params.offset !== undefined) qs.set('offset', String(params.offset));
+      return request<{ drilldown: ReportDrilldownResponseDto }>(
+        `/api/staff/reports/drilldown?${qs.toString()}`
+      );
+    },
+    downloadCsv: async (params: {
+      reportType: ReportingCsvType;
+      fromDate?: string;
+      toDate?: string;
+      branchId?: string;
+      horizonDays?: number;
+      lookbackDays?: number;
+    }): Promise<{ blobUrl: string; filename: string }> => {
+      const qs = new URLSearchParams();
+      qs.set('reportType', params.reportType);
+      if (params.fromDate) qs.set('fromDate', params.fromDate);
+      if (params.toDate) qs.set('toDate', params.toDate);
+      if (params.branchId) qs.set('branchId', params.branchId);
+      if (params.horizonDays) qs.set('horizonDays', String(params.horizonDays));
+      if (params.lookbackDays) qs.set('lookbackDays', String(params.lookbackDays));
+      const headers = new Headers();
+      if (telegramSessionToken) {
+        headers.set('authorization', `Bearer ${telegramSessionToken}`);
+      }
+      headers.set('x-merchant-slug', resolveClientMerchantSlug());
+      headers.set('x-locale', clientLocale);
+      const res = await fetch(`${API_BASE}/api/staff/reports/export.csv?${qs.toString()}`, {
+        headers,
+        credentials: 'include'
+      });
+      if (!res.ok) {
+        throw new ApiClientError(res.status, `HTTP_${res.status}`, 'Unable to export report CSV.');
+      }
+      const disp = res.headers.get('content-disposition') ?? '';
+      const fnMatch = /filename="([^"]+)"/.exec(disp);
+      const filename =
+        fnMatch?.[1] ?? `kampot-report-${params.reportType}.csv`;
+      const blob = await res.blob();
+      return { blobUrl: URL.createObjectURL(blob), filename };
+    }
   }
 };

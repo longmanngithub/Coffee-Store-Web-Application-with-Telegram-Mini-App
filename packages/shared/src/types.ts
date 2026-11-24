@@ -3059,3 +3059,428 @@ export interface EquipmentInspectionLogDto {
   inspectedByUserId: string | null;
   inspectedAt: string;
 }
+
+// =============================================================================
+// Domain 7 — Reporting & Intelligence
+// =============================================================================
+
+export type ReportingTabKey = 'sales' | 'operations' | 'inventory_margin' | 'forecast';
+
+export type ReportingDrilldownKind =
+  | 'verified_orders'
+  | 'refunds'
+  | 'pending_verification'
+  | 'sandbox_orders'
+  | 'cancellations_noshows'
+  | 'register_discrepancies'
+  | 'checklists'
+  | 'equipment_downtime'
+  | 'inventory_movements'
+  | 'waste_records'
+  | 'unresolved_cost_layers'
+  | 'loyalty_ledger'
+  | 'pass_redemptions';
+
+export type ReportingCsvType =
+  | 'overview'
+  | 'sales'
+  | 'operations'
+  | 'inventory_margin'
+  | 'forecast';
+
+export interface DualCurrencyAmountDto {
+  usdCents: number;
+  khrRiel: number;
+}
+
+export interface PeriodDeltaDto {
+  currentValue: number;
+  previousValue: number;
+  deltaValue: number;
+  deltaPct: number | null;
+}
+
+export interface ReportingPeriodMetaDto {
+  fromDate: string;
+  toDate: string;
+  previousFromDate: string;
+  previousToDate: string;
+  daysCount: number;
+  timezone: 'Asia/Phnom_Penh';
+  branchId: string | null;
+  branchName: string;
+  branchScopeMode: 'all_branches' | 'selected_branches';
+  isBusinessWide: boolean;
+  currency: 'USD';
+  exchangeRateKhrPerUsd: number;
+  roundingStep: number;
+}
+
+export interface MetricDefinitionDto {
+  key: string;
+  domain: 'sales' | 'operations' | 'inventory_margin' | 'loyalty' | 'forecast';
+  labelEn: string;
+  labelKm: string;
+  sourceTables: string[];
+  dateBasis: string;
+  formula: string;
+  exclusions: string;
+  unitOrCurrency: string;
+}
+
+export interface ReportingOverviewDayBucketDto {
+  localDate: string;
+  verifiedOrdersCount: number;
+  verifiedSalesUsdCents: number | null;
+  verifiedSalesKhrRiel: number | null;
+  refundsUsdCents: number | null;
+  netSalesUsdCents: number | null;
+  netSalesKhrRiel: number | null;
+}
+
+export interface ReportingBranchOverviewSummaryDto {
+  branchId: string;
+  branchName: string;
+  verifiedOrdersCount: number;
+  verifiedSales: DualCurrencyAmountDto;
+  refunds: DualCurrencyAmountDto;
+  netSales: DualCurrencyAmountDto;
+  pendingVerificationCount: number;
+  pendingVerificationAmount: DualCurrencyAmountDto;
+  sandboxCount: number;
+  activeQueueCount: number;
+}
+
+export interface ReportingTopProductDto {
+  productId: string | null;
+  productName: string;
+  unitsSold: number;
+  revenue: DualCurrencyAmountDto | null;
+}
+
+export interface ReportingOverviewDto {
+  period: ReportingPeriodMetaDto;
+  canViewFinancials: boolean;
+  kpis: {
+    verifiedSales: DualCurrencyAmountDto | null;
+    refunds: DualCurrencyAmountDto | null;
+    netSales: DualCurrencyAmountDto | null;
+    verifiedOrdersCount: number;
+    averageOrderValue: DualCurrencyAmountDto | null;
+    activeQueueCount: number;
+    activeQueueBreakdown: {
+      paid: number;
+      preparing: number;
+      readyForPickup: number;
+    };
+    completedPickupsCount: number;
+    canceledCount: number;
+    noShowCount: number;
+    pendingVerificationCount: number;
+    pendingVerificationAmount: DualCurrencyAmountDto | null;
+    sandboxOrdersCount: number;
+    sandboxAmount: DualCurrencyAmountDto | null;
+    zeroDollarPassOrPointsOrdersCount: number;
+  };
+  deltas: {
+    verifiedOrdersCount: PeriodDeltaDto;
+    verifiedSalesUsdCents: PeriodDeltaDto | null;
+    netSalesUsdCents: PeriodDeltaDto | null;
+    averageOrderValueUsdCents: PeriodDeltaDto | null;
+  };
+  dailyTrend: ReportingOverviewDayBucketDto[];
+  channelSplit: {
+    web: number;
+    telegram: number;
+    pos: number;
+    total: number;
+  };
+  catalogAvailability: {
+    totalProducts: number;
+    soldOutProducts: number;
+  };
+  topProducts: ReportingTopProductDto[];
+  branchBreakdown: ReportingBranchOverviewSummaryDto[];
+}
+
+export interface PaymentMethodBreakdownRowDto {
+  method: 'cash' | 'external_khqr' | 'cutluy' | 'pass_or_points_zero_due';
+  labelEn: string;
+  labelKm: string;
+  orderOrPurchaseCount: number;
+  grossAmount: DualCurrencyAmountDto;
+  refundedAmount: DualCurrencyAmountDto;
+  netAmount: DualCurrencyAmountDto;
+}
+
+export interface SalesProductPerformanceRowDto {
+  productId: string | null;
+  productName: string;
+  quantitySold: number;
+  grossItemRevenue: DualCurrencyAmountDto;
+  allocatedDiscountCents: number;
+  netItemRevenue: DualCurrencyAmountDto;
+  orderCount: number;
+}
+
+export interface SalesModifierPerformanceRowDto {
+  optionValueId: string | null;
+  groupName: string;
+  optionLabel: string;
+  timesSelected: number;
+  totalQuantity: number;
+  deltaRevenue: DualCurrencyAmountDto;
+}
+
+export interface SalesAndPaymentsReportDto {
+  period: ReportingPeriodMetaDto;
+  summary: {
+    verifiedDrinkSales: DualCurrencyAmountDto;
+    drinkRefunds: DualCurrencyAmountDto;
+    netDrinkSales: DualCurrencyAmountDto;
+    verifiedPrepaidPassSales: DualCurrencyAmountDto;
+    prepaidPassRefunds: DualCurrencyAmountDto;
+    netPrepaidPassSales: DualCurrencyAmountDto;
+    totalVerifiedSales: DualCurrencyAmountDto;
+    totalRefunds: DualCurrencyAmountDto;
+    totalNetSales: DualCurrencyAmountDto;
+    verifiedOrderCount: number;
+    paidOrderCountExcludingZeroDue: number;
+    zeroDollarPassOrPointsOrdersCount: number;
+    averageOrderValue: DualCurrencyAmountDto;
+    subtotal: DualCurrencyAmountDto;
+    discount: DualCurrencyAmountDto;
+    loyaltyDiscount: DualCurrencyAmountDto;
+    passCovered: DualCurrencyAmountDto;
+    serviceCharge: DualCurrencyAmountDto;
+    exclusiveTax: DualCurrencyAmountDto;
+    inclusiveTax: DualCurrencyAmountDto;
+    tips: DualCurrencyAmountDto;
+    pendingVerificationOrderCount: number;
+    pendingVerificationOrderAmount: DualCurrencyAmountDto;
+    pendingVerificationPassCount: number;
+    pendingVerificationPassAmount: DualCurrencyAmountDto;
+    sandboxOrderCount: number;
+    sandboxOrderAmount: DualCurrencyAmountDto;
+    duplicateSettlementClaimsPreventedOrFlagged: number;
+    ambiguousLegacyPassSettlementsCount: number;
+  };
+  previousPeriodComparison: {
+    verifiedOrderCount: PeriodDeltaDto;
+    totalVerifiedSalesUsdCents: PeriodDeltaDto;
+    totalRefundsUsdCents: PeriodDeltaDto;
+    totalNetSalesUsdCents: PeriodDeltaDto;
+    averageOrderValueUsdCents: PeriodDeltaDto;
+  };
+  paymentMethodBreakdown: PaymentMethodBreakdownRowDto[];
+  dailySeries: ReportingOverviewDayBucketDto[];
+  productPerformance: SalesProductPerformanceRowDto[];
+  modifierPerformance: SalesModifierPerformanceRowDto[];
+  branchBreakdown: ReportingBranchOverviewSummaryDto[];
+}
+
+export interface HourlyVolumeBucketDto {
+  hour: number;
+  label: string;
+  totalOrders: number;
+  verifiedOrders: number;
+  webOrders: number;
+  telegramOrders: number;
+  posOrders: number;
+}
+
+export interface BranchOperationsReportDto {
+  period: ReportingPeriodMetaDto;
+  canViewFinancials: boolean;
+  privacyNotice: string;
+  hourlyVolume: HourlyVolumeBucketDto[];
+  channelVolume: {
+    web: number;
+    telegram: number;
+    pos: number;
+    total: number;
+  };
+  timingMetrics: {
+    prepSampleCount: number;
+    avgPrepMinutes: number | null;
+    medianPrepMinutes: number | null;
+    p90PrepMinutes: number | null;
+    pickupWaitSampleCount: number;
+    avgPickupWaitMinutes: number | null;
+    medianPickupWaitMinutes: number | null;
+  };
+  exceptionsAndCancellations: {
+    totalOrdersInPeriod: number;
+    completedCount: number;
+    canceledCount: number;
+    cancellationRatePct: number;
+    noShowCount: number;
+    noShowRatePct: number;
+    exceptionsCount: number;
+    topCancelReasons: Array<{ reason: string; count: number }>;
+  };
+  registerDiscrepancies: {
+    sessionsClosedCount: number;
+    sessionsPendingApprovalCount: number;
+    sessionsWithDiscrepancyCount: number;
+    totalAbsDiscrepancy: DualCurrencyAmountDto | null;
+    netDiscrepancy: DualCurrencyAmountDto | null;
+  };
+  checklistCompliance: {
+    totalRunsCount: number;
+    completedOrApprovedCount: number;
+    missedCount: number;
+    overdueOpenCount: number;
+    completionRatePct: number | null;
+  };
+  equipmentDowntime: {
+    ticketsOpenedCount: number;
+    ticketsClosedCount: number;
+    openOutOfServiceTicketsCount: number;
+    currentlyOutOfServiceUnitsCount: number;
+    recordedDowntimeMinutes: number;
+    telemetryNote: string;
+  };
+  previousPeriodComparison: {
+    totalOrders: PeriodDeltaDto;
+    canceledCount: PeriodDeltaDto;
+    noShowCount: PeriodDeltaDto;
+    missedChecklistsCount: PeriodDeltaDto;
+  };
+}
+
+export interface InventoryUsageRowDto {
+  itemCode: string;
+  itemName: string;
+  unit: string;
+  consumedQuantity: number;
+  wastedQuantity: number;
+  recordedFifoCost: DualCurrencyAmountDto | null;
+  hasUnresolvedOpeningCost: boolean;
+}
+
+export interface InventoryWasteReasonRowDto {
+  reason: string;
+  recordCount: number;
+  totalQuantitySummary: number;
+  totalCost: DualCurrencyAmountDto | null;
+}
+
+export interface InventoryStockAlertRowDto {
+  branchId: string;
+  branchName: string;
+  itemCode: string;
+  itemName: string;
+  unit: string;
+  onHandQuantity: number;
+  reservedQuantity: number;
+  availableQuantity: number;
+  reorderPoint: number;
+  status: 'stockout' | 'low_stock';
+}
+
+export interface InventoryMarginReportDto {
+  period: ReportingPeriodMetaDto;
+  canViewFinancials: boolean;
+  valuationPolicyStatus: string;
+  marginSummary: {
+    status: 'complete' | 'partial_missing_costs' | 'unavailable';
+    marginBasis: 'complete_period' | 'costed_subset_only' | 'unavailable';
+    netVerifiedDrinkRevenue: DualCurrencyAmountDto | null;
+    costedOrdersNetRevenue: DualCurrencyAmountDto | null;
+    costedOrdersFifoCogs: DualCurrencyAmountDto | null;
+    recordedFifoCogs: DualCurrencyAmountDto | null;
+    grossMargin: DualCurrencyAmountDto | null;
+    grossMarginPct: number | null;
+    verifiedDrinkOrdersCount: number;
+    costedVerifiedDrinkOrdersCount: number;
+    uncostedVerifiedDrinkOrdersCount: number;
+    costCoveragePct: number | null;
+    partialCoverageBreakdown: {
+      missingMovementsCount: number;
+      missingAllocationsCount: number;
+      partialAllocationsCount: number;
+      unresolvedLayerOrdersCount: number;
+      zeroCostCompleteOrdersCount: number;
+    };
+    unresolvedOpeningCostItemsCount: number;
+    unresolvedOpeningCostLayersCount: number;
+    unresolvedOpeningCostInventoryQuantity: number;
+    warningMessageEn: string | null;
+    warningMessageKm: string | null;
+  };
+  ingredientUsage: InventoryUsageRowDto[];
+  wasteByReason: InventoryWasteReasonRowDto[];
+  totalWasteCost: DualCurrencyAmountDto | null;
+  stockAlerts: InventoryStockAlertRowDto[];
+  loyaltyAndPasses: {
+    pointsEarned: number;
+    pointsRedeemed: number;
+    pointsReversed: number;
+    stampsEarned: number;
+    stampsRedeemed: number;
+    loyaltyDiscountGranted: DualCurrencyAmountDto | null;
+    passDrinksReservedOrFinalized: number;
+    passDrinksFinalized: number;
+    passDrinksForfeited: number;
+    passDrinksReversedOrReleased: number;
+    passCoveredValue: DualCurrencyAmountDto | null;
+    passUpgradeCharges: DualCurrencyAmountDto | null;
+    verifiedPassPurchasesCount: number;
+    verifiedPassPurchasesAmount: DualCurrencyAmountDto | null;
+  };
+}
+
+export interface DemandForecastDayDto {
+  localDate: string;
+  weekdayLabelEn: string;
+  weekdayLabelKm: string;
+  comparableSampleDays: number;
+  usedFallbackAllDays: boolean;
+  expectedOrders: number;
+  minOrders: number;
+  maxOrders: number;
+  expectedItems: number;
+  suggestedBaristas: number;
+  confidenceNoteEn: string;
+  confidenceNoteKm: string;
+}
+
+export interface DemandForecastHourlyShareDto {
+  hour: number;
+  label: string;
+  avgOrders: number;
+  sharePct: number;
+}
+
+export interface DemandForecastReportDto {
+  status: 'ready' | 'insufficient_history';
+  isAdvisory: true;
+  timezone: 'Asia/Phnom_Penh';
+  branchId: string | null;
+  branchName: string;
+  horizonDays: number;
+  lookbackDays: number;
+  windowStartDate: string;
+  windowEndDate: string;
+  sampleDaysCount: number;
+  totalSampleOrdersCount: number;
+  minimumRequiredDays: number;
+  methodSummaryEn: string;
+  methodSummaryKm: string;
+  dailyForecasts: DemandForecastDayDto[];
+  hourlyDistribution: DemandForecastHourlyShareDto[];
+  advisoryNotesEn: string;
+  advisoryNotesKm: string;
+}
+
+export interface ReportDrilldownResponseDto {
+  kind: ReportingDrilldownKind;
+  period: ReportingPeriodMetaDto;
+  totalCount: number;
+  limit: number;
+  offset: number;
+  piiRedacted: boolean;
+  columns: Array<{ key: string; labelEn: string; labelKm: string }>;
+  rows: Array<Record<string, string | number | boolean | null>>;
+}

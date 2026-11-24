@@ -1,57 +1,82 @@
 import { useQuery } from '@tanstack/react-query';
 import {
+  ArrowDownRight,
   ArrowRight,
+  ArrowUpRight,
+  BarChart3,
   CheckCircle2,
   ClipboardList,
   DollarSign,
   Globe,
+  Minus,
   QrCode,
   Send,
+  Store,
   TrendingUp
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
-import { formatUsdCents } from '@coffee/shared';
+import {
+  formatKhrRiel,
+  formatUsdCents,
+  type ReportingOverviewDayBucketDto
+} from '@coffee/shared';
 import { ErrorBanner } from '../../design-system/Feedback.js';
 import { StaffDashboardSkeleton } from '../../design-system/PageSkeletons.js';
-import { OrderStatusBadge, StoreOpenBadge } from '../../design-system/StatusBadge.js';
+import { StoreOpenBadge } from '../../design-system/StatusBadge.js';
 import { api } from '../../lib/apiClient.js';
+import { useI18n } from '../../lib/i18n.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { useStaffAuth } from './StaffAuthContext.js';
-
-const PAID_OR_DONE = new Set(['paid', 'preparing', 'ready_for_pickup', 'completed']);
-const ACTIVE_QUEUE = new Set(['paid', 'preparing', 'ready_for_pickup']);
-
-interface DayBucket {
-  key: string;
-  label: string;
-  dateLabel: string;
-  isToday: boolean;
-  revenueCents: number;
-  orderCount: number;
-}
+import {
+  canStaffAccessReports,
+  canStaffViewReportTab,
+  filterAccessibleBranches,
+  formatDeltaLabel,
+  formatDualAmount,
+  getPresetRange,
+  type ReportingPreset
+} from './reportingUiHelpers.js';
 
 export function StaffDashboardPage() {
   const { staff } = useStaffAuth();
+  const { t, locale } = useI18n();
+  const [preset, setPreset] = useState<Exclude<ReportingPreset, 'custom'>>('7d');
+  const [selectedBranchId, setSelectedBranchId] = useState<string>('');
   const [chartMetric, setChartMetric] = useState<'revenue' | 'orders'>('revenue');
   const [hoveredDayIdx, setHoveredDayIdx] = useState<number | null>(null);
 
-  const ordersQuery = useQuery({
-    queryKey: ['staff-orders', 'dashboard-all'],
-    queryFn: async () => (await api.staffOrders.list('all')).orders
-  });
+  const range = useMemo(() => getPresetRange(preset), [preset]);
 
   const storeQuery = useQuery({
     queryKey: ['store'],
     queryFn: () => api.store.get(),
-    select: (data) => data.store,
     staleTime: 30_000
   });
 
-  const menuQuery = useQuery({
-    queryKey: ['menu'],
-    queryFn: () => api.menu.list(),
-    staleTime: 60_000
+  const accessibleBranches = useMemo(
+    () => filterAccessibleBranches(storeQuery.data?.locations ?? [], staff),
+    [storeQuery.data?.locations, staff]
+  );
+
+  const effectiveBranchId = useMemo(() => {
+    if (selectedBranchId) return selectedBranchId;
+    if (staff?.branchScopeMode === 'selected_branches' && accessibleBranches.length === 1) {
+      return accessibleBranches[0]!.id;
+    }
+    return undefined;
+  }, [selectedBranchId, staff?.branchScopeMode, accessibleBranches]);
+
+  const overviewQuery = useQuery({
+    queryKey: ['staff-reports', 'overview', range.fromDate, range.toDate, effectiveBranchId ?? 'all'],
+    queryFn: async () =>
+      (
+        await api.staffReports.overview({
+          fromDate: range.fromDate,
+          toDate: range.toDate,
+          branchId: effectiveBranchId
+        })
+      ).overview
   });
 
   const cutluyUsageQuery = useQuery({
@@ -60,133 +85,30 @@ export function StaffDashboardPage() {
     staleTime: 30_000
   });
 
-  const orders = ordersQuery.data ?? [];
-  const store = storeQuery.data;
-
-  const metrics = useMemo(() => {
-    const verifiedRealOrders = orders.filter(
-      (o) =>
-        PAID_OR_DONE.has(o.status) &&
-        o.paymentClassification === 'real_external' &&
-        o.verificationStatus === 'staff_verified'
-    );
-    const awaitingVerificationOrders = orders.filter(
-      (o) =>
-        PAID_OR_DONE.has(o.status) &&
-        o.paymentClassification !== 'simulated_sandbox' &&
-        o.verificationStatus !== 'staff_verified' &&
-        o.verificationStatus !== 'rejected' &&
-        o.verificationStatus !== 'reversed'
-    );
-    const sandboxOrders = orders.filter((o) => o.paymentClassification === 'simulated_sandbox');
-
-    const totalRevenueCents = verifiedRealOrders.reduce((sum, o) => sum + o.totalCents, 0);
-    const awaitingVerificationCents = awaitingVerificationOrders.reduce(
-      (sum, o) => sum + o.totalCents,
-      0
-    );
-    const sandboxTotalCents = sandboxOrders.reduce((sum, o) => sum + o.totalCents, 0);
-    const activeCount = orders.filter((o) => ACTIVE_QUEUE.has(o.status)).length;
-    const completedCount = orders.filter((o) => o.status === 'completed').length;
-    const canceledCount = orders.filter((o) => o.status === 'canceled').length;
-    const avgOrderCents =
-      verifiedRealOrders.length > 0
-        ? Math.round(totalRevenueCents / verifiedRealOrders.length)
-        : 0;
-
-    // Today's metrics (Verified real revenue only)
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayPaid = verifiedRealOrders.filter((o) => new Date(o.createdAt) >= todayStart);
-    const todayRevenueCents = todayPaid.reduce((sum, o) => sum + o.totalCents, 0);
-
-    // 7-day trend buckets
-    const buckets: DayBucket[] = [];
-    const bucketByKey = new Map<string, DayBucket>();
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date();
-      d.setHours(0, 0, 0, 0);
-      d.setDate(d.getDate() - i);
-      const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-      const label = d.toLocaleDateString(undefined, { weekday: 'short' });
-      const dateLabel = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-      const bucket: DayBucket = {
-        key,
-        label,
-        dateLabel,
-        isToday: i === 0,
-        revenueCents: 0,
-        orderCount: 0
-      };
-      buckets.push(bucket);
-      bucketByKey.set(key, bucket);
-    }
-
-    for (const order of verifiedRealOrders) {
-      const d = new Date(order.createdAt);
-      const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-      const bucket = bucketByKey.get(key);
-      if (bucket) {
-        bucket.revenueCents += order.totalCents;
-        bucket.orderCount += 1;
-      }
-    }
-
-    // Channel split
-    const telegramCount = orders.filter((o) => o.sourcePlatform === 'telegram').length;
-    const webCount = orders.length - telegramCount;
-
-    // Status breakdown
-    const breakdown = {
-      paid: orders.filter((o) => o.status === 'paid').length,
-      preparing: orders.filter((o) => o.status === 'preparing').length,
-      ready_for_pickup: orders.filter((o) => o.status === 'ready_for_pickup').length,
-      completed: completedCount,
-      canceled: canceledCount
-    };
-
-    // Top selling drinks (verified real orders only)
-    const drinkCounts = new Map<string, { name: string; cups: number; revenueCents: number }>();
-    for (const order of verifiedRealOrders) {
-      for (const item of order.items) {
-        const key = item.productName;
-        const current = drinkCounts.get(key) ?? { name: key, cups: 0, revenueCents: 0 };
-        current.cups += item.quantity;
-        current.revenueCents += item.lineTotalCents;
-        drinkCounts.set(key, current);
-      }
-    }
-    const topDrinks = Array.from(drinkCounts.values())
-      .sort((a, b) => b.cups - a.cups)
-      .slice(0, 5);
-
-    return {
-      totalOrders: orders.length,
-      totalRevenueCents,
-      todayRevenueCents,
-      todayOrdersCount: todayPaid.length,
-      awaitingVerificationCount: awaitingVerificationOrders.length,
-      awaitingVerificationCents,
-      sandboxCount: sandboxOrders.length,
-      sandboxTotalCents,
-      activeCount,
-      completedCount,
-      canceledCount,
-      avgOrderCents,
-      buckets,
-      telegramCount,
-      webCount,
-      breakdown,
-      topDrinks
-    };
-  }, [orders]);
-
-  const totalProducts = menuQuery.data?.products.length ?? 0;
-  const soldOutProducts = menuQuery.data?.products.filter((p) => !p.isAvailable).length ?? 0;
-
-  if (ordersQuery.isLoading) {
+  if (overviewQuery.isLoading) {
     return <StaffDashboardSkeleton />;
   }
+
+  const overview = overviewQuery.data;
+  const store = storeQuery.data?.store;
+  const merchantSlug = getActiveMerchantSlug();
+  const canViewFinancials = overview?.canViewFinancials ?? false;
+  const netDual = formatDualAmount(overview?.kpis.netSales);
+  const grossDual = formatDualAmount(overview?.kpis.verifiedSales);
+  const aovDual = formatDualAmount(overview?.kpis.averageOrderValue);
+  const pendingDual = formatDualAmount(overview?.kpis.pendingVerificationAmount);
+  const sandboxDual = formatDualAmount(overview?.kpis.sandboxAmount);
+
+  const activeChartMetric = canViewFinancials ? chartMetric : 'orders';
+  const netDelta = formatDeltaLabel(overview?.deltas.netSalesUsdCents, 'usd');
+  const ordersDelta = formatDeltaLabel(overview?.deltas.verifiedOrdersCount, 'count');
+  const aovDelta = formatDeltaLabel(overview?.deltas.averageOrderValueUsdCents, 'usd');
+
+  const buckets = overview?.dailyTrend ?? [];
+  const totalOrders = overview?.channelSplit.total ?? 0;
+  const telegramCount = overview?.channelSplit.telegram ?? 0;
+  const webCount = overview?.channelSplit.web ?? 0;
+  const posCount = overview?.channelSplit.pos ?? 0;
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6">
@@ -194,33 +116,123 @@ export function StaffDashboardPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-[1.625rem] font-extrabold tracking-tight">
-            Dashboard
+            {locale === 'km' ? 'ផ្ទាំងគ្រប់គ្រងសង្ខេប' : 'Dashboard'}
           </h1>
           <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-            Welcome back, {staff?.displayName}. Live revenue, order trends, and bar performance.
+            {t('reports.dashboard_subtitle')} · {staff?.displayName}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           {store ? <StoreOpenBadge isOpen={store.isOpen} /> : null}
+          {canStaffAccessReports(staff) ? (
+            <Link
+              to={buildMerchantPath('/staff/reports', merchantSlug)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-[0.875rem] font-semibold transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+            >
+              <BarChart3 className="h-4 w-4" aria-hidden="true" />
+              <span>{t('reports.open_reports')}</span>
+            </Link>
+          ) : null}
           <Link
-            to={buildMerchantPath('/staff/orders', getActiveMerchantSlug())}
+            to={buildMerchantPath('/staff/orders', merchantSlug)}
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-4 py-1.5 text-[0.875rem] font-semibold transition-opacity hover:opacity-95"
             style={{
               backgroundColor: 'var(--accent-primary)',
               color: 'var(--on-accent)'
             }}
           >
-            <span>Open Live Queue</span>
+            <span>{locale === 'km' ? 'បើកជួរកម្ម៉ង់ផ្ទាល់' : 'Open Live Queue'}</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Link>
         </div>
       </div>
 
-      {ordersQuery.isError ? (
+      {/* ICT Date Preset & Branch Filter Strip */}
+      <div
+        className="surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className="rounded-full px-2.5 py-1 text-[0.75rem] font-semibold"
+            style={{ backgroundColor: 'var(--accent-tint)', color: 'var(--accent-primary)' }}
+          >
+            {t('reports.timezone_badge')}
+          </span>
+          <div
+            className="inline-flex rounded-full p-1"
+            style={{ backgroundColor: 'var(--bg-subtle)' }}
+            role="group"
+            aria-label="Business date range"
+          >
+            {(
+              [
+                { id: 'today', label: t('reports.filter.preset_today') },
+                { id: '7d', label: t('reports.filter.preset_7d') },
+                { id: '30d', label: t('reports.filter.preset_30d') }
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={preset === opt.id}
+                onClick={() => setPreset(opt.id)}
+                className="min-h-[30px] cursor-pointer rounded-full px-3 text-[0.75rem] font-semibold transition-all"
+                style={{
+                  backgroundColor: preset === opt.id ? 'var(--bg-surface)' : 'transparent',
+                  color: preset === opt.id ? 'var(--text-primary)' : 'var(--text-secondary)'
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          {overview ? (
+            <span className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+              {overview.period.fromDate} → {overview.period.toDate}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <label
+            htmlFor="dashboard-branch-select"
+            className="text-[0.75rem] font-semibold"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {t('reports.filter.branch')}
+          </label>
+          <select
+            id="dashboard-branch-select"
+            value={effectiveBranchId ?? ''}
+            onChange={(e) => setSelectedBranchId(e.target.value)}
+            className="min-h-[34px] rounded-xl border px-3 text-[0.8125rem] font-medium"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)'
+            }}
+          >
+            {staff?.branchScopeMode !== 'selected_branches' ? (
+              <option value="">{t('reports.filter.all_branches')}</option>
+            ) : null}
+            {accessibleBranches.map((loc) => (
+              <option key={loc.id} value={loc.id}>
+                {loc.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {overviewQuery.isError ? (
         <ErrorBanner
           title="Unable to load dashboard metrics"
-          message={ordersQuery.error instanceof Error ? ordersQuery.error.message : 'Please retry.'}
+          message={
+            overviewQuery.error instanceof Error ? overviewQuery.error.message : 'Please retry.'
+          }
         />
       ) : null}
 
@@ -228,33 +240,42 @@ export function StaffDashboardPage() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
           index={0}
-          label="Verified Real Revenue"
-          value={formatUsdCents(metrics.totalRevenueCents)}
-          sublabel={`Today: ${formatUsdCents(metrics.todayRevenueCents)} (${metrics.todayOrdersCount} verified)`}
+          label={t('reports.net_sales')}
+          value={canViewFinancials ? netDual.primary : 'Restricted'}
+          secondaryValue={canViewFinancials ? netDual.secondary : null}
+          sublabel={
+            canViewFinancials
+              ? `${t('reports.verified_sales')}: ${grossDual.primary}`
+              : 'Requires reports.revenue.read'
+          }
+          delta={netDelta}
           icon={DollarSign}
           accent="var(--accent-primary)"
         />
         <KpiCard
           index={1}
-          label="Active Queue"
-          value={String(metrics.activeCount)}
-          sublabel={`${metrics.breakdown.paid} confirmed · ${metrics.breakdown.preparing} preparing`}
+          label={t('reports.order_count')}
+          value={String(overview?.kpis.verifiedOrdersCount ?? 0)}
+          sublabel={`${overview?.kpis.activeQueueBreakdown.paid ?? 0} paid · ${overview?.kpis.activeQueueBreakdown.preparing ?? 0} preparing · ${overview?.kpis.activeQueueBreakdown.readyForPickup ?? 0} ready`}
+          delta={ordersDelta}
           icon={ClipboardList}
           accent="var(--price-accent)"
         />
         <KpiCard
           index={2}
-          label="Completed Pickups"
-          value={String(metrics.completedCount)}
-          sublabel={`${metrics.canceledCount} canceled overall`}
+          label={locale === 'km' ? 'បានបញ្ចប់ & បោះបង់' : 'Completed Pickups'}
+          value={String(overview?.kpis.completedPickupsCount ?? 0)}
+          sublabel={`${overview?.kpis.canceledCount ?? 0} canceled · ${overview?.kpis.noShowCount ?? 0} no-show`}
           icon={CheckCircle2}
           accent="var(--accent-primary)"
         />
         <KpiCard
           index={3}
-          label="Avg Verified Order"
-          value={formatUsdCents(metrics.avgOrderCents)}
-          sublabel={`${totalProducts} drinks · ${soldOutProducts} sold out`}
+          label={t('reports.aov')}
+          value={canViewFinancials ? aovDual.primary : 'Restricted'}
+          secondaryValue={canViewFinancials ? aovDual.secondary : null}
+          sublabel={`${overview?.catalogAvailability.totalProducts ?? 0} items · ${overview?.catalogAvailability.soldOutProducts ?? 0} sold out`}
+          delta={aovDelta}
           icon={TrendingUp}
         />
       </div>
@@ -265,21 +286,26 @@ export function StaffDashboardPage() {
           className="surface-card rounded-2xl border px-4 py-3 text-[0.8125rem]"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <div className="font-semibold">Awaiting Staff Verification</div>
+          <div className="font-semibold">{t('reports.pending_verification')}</div>
           <div className="tabular-nums mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-            {metrics.awaitingVerificationCount} order(s) ·{' '}
-            {formatUsdCents(metrics.awaitingVerificationCents)} (excluded from real revenue until
-            verified)
+            {overview?.kpis.pendingVerificationCount ?? 0} item(s) ·{' '}
+            {canViewFinancials
+              ? `${pendingDual.primary}${pendingDual.secondary ? ` (${pendingDual.secondary})` : ''}`
+              : 'Restricted'}{' '}
+            — excluded from verified revenue until staff-verified
           </div>
         </div>
         <div
           className="surface-card rounded-2xl border px-4 py-3 text-[0.8125rem]"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <div className="font-semibold">Stripe Sandbox Test Orders</div>
+          <div className="font-semibold">{t('reports.sandbox_excluded')}</div>
           <div className="tabular-nums mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-            {metrics.sandboxCount} test order(s) · {formatUsdCents(metrics.sandboxTotalCents)}{' '}
-            simulated (permanently excluded from real revenue)
+            {overview?.kpis.sandboxOrdersCount ?? 0} test order(s) ·{' '}
+            {canViewFinancials
+              ? `${sandboxDual.primary}${sandboxDual.secondary ? ` (${sandboxDual.secondary})` : ''}`
+              : 'Restricted'}{' '}
+            — permanently excluded from real revenue
           </div>
         </div>
       </div>
@@ -321,7 +347,7 @@ export function StaffDashboardPage() {
           </div>
           {staff?.role === 'admin' ? (
             <Link
-              to={buildMerchantPath('/staff/settings', getActiveMerchantSlug())}
+              to={buildMerchantPath('/staff/settings', merchantSlug)}
               className="text-[0.8125rem] font-semibold hover:underline"
               style={{ color: 'var(--accent-primary)' }}
             >
@@ -331,22 +357,23 @@ export function StaffDashboardPage() {
         </section>
       ) : null}
 
-      {/* Charts Row: 7-Day Trend Chart + Order Status Donut */}
+      {/* Charts Row: ICT Trend Chart + Order Status / Channel Split */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* 7-Day Revenue / Orders Chart */}
         <section className="animate-section-reveal surface-card flex flex-col justify-between gap-5 rounded-3xl p-5 lg:col-span-8">
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-[1rem] font-bold tracking-tight">7-Day Performance</h2>
+                <h2 className="text-[1rem] font-bold tracking-tight">
+                  {overview?.period.daysCount ?? 7}-Day ICT Performance
+                </h2>
                 <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                  {hoveredDayIdx !== null && metrics.buckets[hoveredDayIdx]
-                    ? `${metrics.buckets[hoveredDayIdx]!.dateLabel}: ${formatUsdCents(
-                        metrics.buckets[hoveredDayIdx]!.revenueCents
-                      )} · ${metrics.buckets[hoveredDayIdx]!.orderCount} ${
-                        metrics.buckets[hoveredDayIdx]!.orderCount === 1 ? 'order' : 'orders'
-                      }`
-                    : 'Hover or tap any column to inspect daily volume'}
+                  {hoveredDayIdx !== null && buckets[hoveredDayIdx]
+                    ? `${buckets[hoveredDayIdx]!.localDate}: ${
+                        canViewFinancials
+                          ? `${formatUsdCents(buckets[hoveredDayIdx]!.netSalesUsdCents ?? 0)} (${formatKhrRiel(buckets[hoveredDayIdx]!.netSalesKhrRiel ?? 0)})`
+                          : 'Restricted'
+                      } · ${buckets[hoveredDayIdx]!.verifiedOrdersCount} verified`
+                    : 'Hover or focus a column to inspect ICT business-day totals'}
                 </p>
               </div>
 
@@ -358,24 +385,25 @@ export function StaffDashboardPage() {
               >
                 <button
                   type="button"
-                  aria-pressed={chartMetric === 'revenue'}
+                  aria-pressed={activeChartMetric === 'revenue'}
                   onClick={() => setChartMetric('revenue')}
-                  className="min-h-[30px] rounded-full px-3 text-[0.75rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
+                  disabled={!canViewFinancials}
+                  className="min-h-[30px] cursor-pointer rounded-full px-3 text-[0.75rem] font-semibold transition-all disabled:opacity-50"
                   style={{
-                    backgroundColor: chartMetric === 'revenue' ? 'var(--bg-surface)' : 'transparent',
-                    color: chartMetric === 'revenue' ? 'var(--text-primary)' : 'var(--text-secondary)'
+                    backgroundColor: activeChartMetric === 'revenue' ? 'var(--bg-surface)' : 'transparent',
+                    color: activeChartMetric === 'revenue' ? 'var(--text-primary)' : 'var(--text-secondary)'
                   }}
                 >
-                  Revenue
+                  Net Sales
                 </button>
                 <button
                   type="button"
-                  aria-pressed={chartMetric === 'orders'}
+                  aria-pressed={activeChartMetric === 'orders'}
                   onClick={() => setChartMetric('orders')}
-                  className="min-h-[30px] rounded-full px-3 text-[0.75rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
+                  className="min-h-[30px] cursor-pointer rounded-full px-3 text-[0.75rem] font-semibold transition-all"
                   style={{
-                    backgroundColor: chartMetric === 'orders' ? 'var(--bg-surface)' : 'transparent',
-                    color: chartMetric === 'orders' ? 'var(--text-primary)' : 'var(--text-secondary)'
+                    backgroundColor: activeChartMetric === 'orders' ? 'var(--bg-surface)' : 'transparent',
+                    color: activeChartMetric === 'orders' ? 'var(--text-primary)' : 'var(--text-secondary)'
                   }}
                 >
                   Orders
@@ -383,12 +411,15 @@ export function StaffDashboardPage() {
               </div>
             </div>
 
-            <SevenDaySummaryStrip buckets={metrics.buckets} metric={chartMetric} />
+            <PeriodSummaryStrip
+              buckets={buckets}
+              metric={activeChartMetric}
+            />
           </div>
 
-          <SevenDayBarChart
-            buckets={metrics.buckets}
-            metric={chartMetric}
+          <PeriodBarChart
+            buckets={buckets.slice(-14)}
+            metric={activeChartMetric}
             hoveredIdx={hoveredDayIdx}
             onHover={setHoveredDayIdx}
           />
@@ -399,21 +430,20 @@ export function StaffDashboardPage() {
           <div className="space-y-4">
             <h2 className="text-[1rem] font-bold tracking-tight">Order Status Mix</h2>
             <StatusDonutChart
-              completed={metrics.completedCount}
-              active={metrics.activeCount}
-              canceled={metrics.canceledCount}
+              completed={overview?.kpis.completedPickupsCount ?? 0}
+              active={overview?.kpis.activeQueueCount ?? 0}
+              canceled={overview?.kpis.canceledCount ?? 0}
             />
           </div>
 
-          {/* Channel Split */}
           <div
             className="space-y-2.5 border-t pt-4"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
             <div className="flex items-center justify-between text-[0.8125rem] font-semibold">
-              <span>Order Channels</span>
+              <span>Order Channels (Non-Sandbox)</span>
               <span className="tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                {metrics.totalOrders} total
+                {totalOrders} total
               </span>
             </div>
             <div
@@ -421,70 +451,69 @@ export function StaffDashboardPage() {
               style={{ backgroundColor: 'var(--bg-subtle)' }}
             >
               <div
-                className="transition-all duration-500 ease-out"
                 style={{
-                  width: `${
-                    metrics.totalOrders > 0
-                      ? Math.round((metrics.telegramCount / metrics.totalOrders) * 100)
-                      : 50
-                  }%`,
+                  width: `${totalOrders > 0 ? Math.round((telegramCount / totalOrders) * 100) : 34}%`,
                   backgroundColor: 'var(--accent-primary)'
                 }}
               />
               <div
-                className="transition-all duration-500 ease-out"
                 style={{
-                  width: `${
-                    metrics.totalOrders > 0
-                      ? Math.round((metrics.webCount / metrics.totalOrders) * 100)
-                      : 50
-                  }%`,
+                  width: `${totalOrders > 0 ? Math.round((webCount / totalOrders) * 100) : 33}%`,
                   backgroundColor: 'var(--price-accent)'
                 }}
               />
+              <div
+                style={{
+                  width: `${totalOrders > 0 ? Math.round((posCount / totalOrders) * 100) : 33}%`,
+                  backgroundColor: 'var(--text-secondary)'
+                }}
+              />
             </div>
-            <div className="flex items-center justify-between text-[0.75rem]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[0.75rem]">
               <span className="inline-flex items-center gap-1.5 font-medium">
                 <Send className="h-3 w-3" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
-                Telegram ({metrics.telegramCount})
+                Telegram ({telegramCount})
               </span>
               <span className="inline-flex items-center gap-1.5 font-medium">
                 <Globe className="h-3 w-3" style={{ color: 'var(--price-accent)' }} aria-hidden="true" />
-                Web ({metrics.webCount})
+                Web ({webCount})
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Store className="h-3 w-3" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                POS ({posCount})
               </span>
             </div>
           </div>
         </section>
       </div>
 
-      {/* Bottom Row: Top Selling Drinks + Recent Orders */}
+      {/* Bottom Row: Top Selling Products + Branch Summary */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Top Selling Drinks */}
         <section className="animate-section-reveal surface-card space-y-4 rounded-3xl p-5 lg:col-span-6">
           <div className="flex items-center justify-between">
-            <h2 className="text-[1rem] font-bold tracking-tight">Top Selling Drinks</h2>
-            {staff?.role === 'admin' ? (
+            <h2 className="text-[1rem] font-bold tracking-tight">Top Selling Items</h2>
+            {canStaffViewReportTab(staff, 'sales') ? (
               <Link
-                to={buildMerchantPath('/staff/menu', getActiveMerchantSlug())}
+                to={buildMerchantPath('/staff/reports', merchantSlug)}
                 className="text-[0.8125rem] font-semibold hover:underline"
                 style={{ color: 'var(--accent-primary)' }}
               >
-                Manage Menu
+                Product Breakdown
               </Link>
             ) : null}
           </div>
 
-          {metrics.topDrinks.length === 0 ? (
+          {(overview?.topProducts.length ?? 0) === 0 ? (
             <p className="py-6 text-center text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-              Drink sales will appear here once paid orders come in.
+              Verified product sales will appear here once orders are verified.
             </p>
           ) : (
             <div className="space-y-3.5">
-              {metrics.topDrinks.map((drink, idx) => {
-                const maxCups = metrics.topDrinks[0]?.cups ?? 1;
-                const pct = Math.max(8, Math.round((drink.cups / maxCups) * 100));
+              {overview!.topProducts.map((prod, idx) => {
+                const maxUnits = overview!.topProducts[0]?.unitsSold ?? 1;
+                const pct = Math.max(8, Math.round((prod.unitsSold / Math.max(1, maxUnits)) * 100));
                 return (
-                  <div key={drink.name} className="space-y-1.5">
+                  <div key={`${prod.productName}-${idx}`} className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-[0.875rem]">
                       <div className="flex items-center gap-2 font-semibold">
                         <span
@@ -496,33 +525,23 @@ export function StaffDashboardPage() {
                         >
                           {idx + 1}
                         </span>
-                        <span>{drink.name}</span>
+                        <span>{prod.productName}</span>
                       </div>
                       <div className="flex items-center gap-3">
-                        <span
-                          className="tabular-nums text-[0.8125rem]"
-                          style={{ color: 'var(--text-secondary)' }}
-                        >
-                          {drink.cups} {drink.cups === 1 ? 'cup' : 'cups'}
+                        <span className="tabular-nums text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                          {prod.unitsSold} sold
                         </span>
-                        <span
-                          className="tabular-nums font-bold"
-                          style={{ color: 'var(--price-accent)' }}
-                        >
-                          {formatUsdCents(drink.revenueCents)}
-                        </span>
+                        {canViewFinancials && prod.revenue ? (
+                          <span className="tabular-nums font-bold" style={{ color: 'var(--price-accent)' }}>
+                            {formatUsdCents(prod.revenue.usdCents)}
+                          </span>
+                        ) : null}
                       </div>
                     </div>
-                    <div
-                      className="h-2 w-full overflow-hidden rounded-full"
-                      style={{ backgroundColor: 'var(--bg-subtle)' }}
-                    >
+                    <div className="h-2 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-subtle)' }}>
                       <div
-                        className="h-full rounded-full transition-all duration-500 ease-out"
-                        style={{
-                          width: `${pct}%`,
-                          backgroundColor: 'var(--accent-primary)'
-                        }}
+                        className="h-full rounded-full"
+                        style={{ width: `${pct}%`, backgroundColor: 'var(--accent-primary)' }}
                       />
                     </div>
                   </div>
@@ -532,61 +551,51 @@ export function StaffDashboardPage() {
           )}
         </section>
 
-        {/* Recent Orders Feed */}
         <section className="animate-section-reveal surface-card overflow-hidden rounded-3xl lg:col-span-6">
           <div
             className="flex items-center justify-between border-b px-5 py-4"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            <h2 className="text-[1rem] font-bold tracking-tight">Recent Orders</h2>
-            <Link
-              to={buildMerchantPath('/staff/orders', getActiveMerchantSlug())}
-              className="text-[0.8125rem] font-semibold hover:underline"
-              style={{ color: 'var(--accent-primary)' }}
-            >
-              View All
-            </Link>
+            <h2 className="text-[1rem] font-bold tracking-tight">Branch Performance Summary</h2>
+            {canStaffAccessReports(staff) ? (
+              <Link
+                to={buildMerchantPath('/staff/reports', merchantSlug)}
+                className="text-[0.8125rem] font-semibold hover:underline"
+                style={{ color: 'var(--accent-primary)' }}
+              >
+                Drilldown & CSV
+              </Link>
+            ) : null}
           </div>
 
-          {orders.length === 0 ? (
-            <div
-              className="p-6 text-center text-[0.875rem]"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              No orders recorded yet.
+          {!canViewFinancials || (overview?.branchBreakdown.length ?? 0) === 0 ? (
+            <div className="p-6 text-center text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
+              {canViewFinancials
+                ? 'No branch activity recorded in this ICT period.'
+                : 'Financial branch totals require reports.revenue.read permission.'}
             </div>
           ) : (
             <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-              {orders.slice(0, 5).map((order) => (
+              {overview!.branchBreakdown.slice(0, 6).map((b) => (
                 <div
-                  key={order.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"
+                  key={b.branchId}
+                  className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5"
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono-ticket text-[0.875rem] font-bold">
-                        {order.orderNumber}
-                      </span>
-                      <span className="truncate text-[0.875rem] font-medium">
-                        {order.pickupName}
-                      </span>
-                    </div>
-                    <div
-                      className="truncate text-[0.75rem]"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      {order.items.map((i) => `${i.quantity}× ${i.productName}`).join(', ')}
+                  <div>
+                    <div className="text-[0.875rem] font-semibold">{b.branchName}</div>
+                    <div className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                      {b.verifiedOrdersCount} verified · {b.activeQueueCount} in queue ·{' '}
+                      {b.pendingVerificationCount} pending
                     </div>
                   </div>
-                  <div className="flex items-center gap-2.5">
-                    <OrderStatusBadge status={order.status} />
-                    <span
-                      className="tabular-nums text-[0.875rem] font-bold"
-                      style={{ color: 'var(--price-accent)' }}
-                    >
-                      {formatUsdCents(order.totalCents)}
-                    </span>
+                  <div className="text-right">
+                    <div className="tabular-nums text-[0.875rem] font-bold" style={{ color: 'var(--price-accent)' }}>
+                      {formatUsdCents(b.netSales.usdCents)}
+                    </div>
+                    <div className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                      {formatKhrRiel(b.netSales.khrRiel)}
+                    </div>
                   </div>
                 </div>
               ))}
@@ -598,14 +607,16 @@ export function StaffDashboardPage() {
   );
 }
 
-function SevenDaySummaryStrip({
+function PeriodSummaryStrip({
   buckets,
   metric
 }: {
-  buckets: DayBucket[];
+  buckets: ReportingOverviewDayBucketDto[];
   metric: 'revenue' | 'orders';
 }) {
-  const values = buckets.map((b) => (metric === 'revenue' ? b.revenueCents : b.orderCount));
+  const values = buckets.map((b) =>
+    metric === 'revenue' ? (b.netSalesUsdCents ?? 0) : b.verifiedOrdersCount
+  );
   const total = values.reduce((sum, v) => sum + v, 0);
   const avg = Math.round(total / Math.max(1, buckets.length));
 
@@ -617,21 +628,17 @@ function SevenDaySummaryStrip({
   }
   const peakVal = values[peakIdx] ?? 0;
   const peakBucket = buckets[peakIdx];
-
   const formatMetric = (v: number) =>
     metric === 'revenue' ? formatUsdCents(v) : `${v} ${v === 1 ? 'order' : 'orders'}`;
 
   return (
     <div
       className="grid grid-cols-3 gap-2 rounded-2xl border px-3.5 py-2.5"
-      style={{
-        backgroundColor: 'var(--bg-canvas)',
-        borderColor: 'var(--border-subtle)'
-      }}
+      style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
     >
       <div>
         <div className="text-[0.6875rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
-          7-Day Total
+          Period Total
         </div>
         <div className="tabular-nums text-[0.9375rem] font-bold">{formatMetric(total)}</div>
       </div>
@@ -643,11 +650,11 @@ function SevenDaySummaryStrip({
       </div>
       <div>
         <div className="text-[0.6875rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
-          Peak Day
+          Peak ICT Day
         </div>
         <div className="tabular-nums truncate text-[0.9375rem] font-bold">
           {peakVal > 0 && peakBucket
-            ? `${peakBucket.label} (${metric === 'revenue' ? formatUsdCents(peakVal) : peakVal})`
+            ? `${peakBucket.localDate.slice(5)} (${metric === 'revenue' ? formatUsdCents(peakVal) : peakVal})`
             : '—'}
         </div>
       </div>
@@ -655,144 +662,84 @@ function SevenDaySummaryStrip({
   );
 }
 
-function computeNiceMaxTick(maxVal: number, metric: 'revenue' | 'orders'): number {
-  if (metric === 'orders') {
-    if (maxVal <= 4) return 4;
-    return Math.ceil(maxVal / 4) * 4;
-  }
-  const dollars = maxVal / 100;
-  if (dollars <= 20) return 2000;
-  const stepDollars = Math.ceil(dollars / 4 / 5) * 5;
-  return stepDollars * 4 * 100;
-}
-
-function SevenDayBarChart({
+function PeriodBarChart({
   buckets,
   metric,
   hoveredIdx,
   onHover
 }: {
-  buckets: DayBucket[];
+  buckets: ReportingOverviewDayBucketDto[];
   metric: 'revenue' | 'orders';
   hoveredIdx: number | null;
   onHover: (idx: number | null) => void;
 }) {
-  const values = buckets.map((b) => (metric === 'revenue' ? b.revenueCents : b.orderCount));
+  const values = buckets.map((b) =>
+    metric === 'revenue' ? Math.max(0, b.netSalesUsdCents ?? 0) : b.verifiedOrdersCount
+  );
   const rawMax = Math.max(0, ...values);
-  const maxTick = computeNiceMaxTick(rawMax, metric);
-  const ticks = [maxTick, maxTick * 0.75, maxTick * 0.5, maxTick * 0.25, 0];
-
-  const formatAxisTick = (v: number) =>
-    metric === 'revenue' ? `$${Math.round(v / 100)}` : String(Math.round(v));
+  const maxTick =
+    metric === 'orders'
+      ? Math.max(4, Math.ceil(rawMax / 4) * 4)
+      : Math.max(2000, Math.ceil(rawMax / 100 / 4 / 5) * 5 * 4 * 100);
+  const cols = Math.max(1, buckets.length);
 
   return (
-    <div
-      className="flex flex-1 flex-col justify-end pt-1"
-      role="img"
-      aria-label={`7-day ${metric} bar chart`}
-    >
-      <div className="flex items-stretch gap-2.5 sm:gap-3">
-        {/* Y-Axis Labels */}
-        <div
-          className="tabular-nums flex flex-col justify-between pb-8 pt-6 text-right text-[0.6875rem] font-medium"
-          style={{ color: 'var(--text-secondary)' }}
-          aria-hidden="true"
-        >
-          {ticks.map((tick) => (
-            <span key={tick} className="leading-none">
-              {formatAxisTick(tick)}
-            </span>
-          ))}
-        </div>
+    <div className="pt-1" role="img" aria-label={`ICT ${metric} trend bar chart`}>
+      <div
+        className="grid h-[210px] gap-1.5"
+        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+      >
+        {buckets.map((bucket, idx) => {
+          const val = values[idx] ?? 0;
+          const pct = maxTick > 0 && val > 0 ? Math.max(6, Math.round((val / maxTick) * 100)) : 0;
+          const isHovered = hoveredIdx === idx;
+          const displayVal =
+            metric === 'revenue' ? (val > 0 ? formatUsdCents(val) : '$0') : String(val);
 
-        {/* Full-Width Interactive 7-Column Plot */}
-        <div className="relative flex-1">
-          {/* Edge-to-edge Horizontal Guide Lines */}
-          <div
-            className="pointer-events-none absolute inset-x-0 bottom-8 top-6 flex flex-col justify-between"
-            aria-hidden="true"
-          >
-            {ticks.map((tick) => (
-              <div
-                key={tick}
-                className={tick === 0 ? 'w-full border-b' : 'w-full border-b border-dashed'}
-                style={{ borderColor: 'var(--border-subtle)' }}
-              />
-            ))}
-          </div>
-
-          <div className="relative z-10 grid h-[235px] grid-cols-7 gap-1.5 sm:gap-3">
-            {buckets.map((bucket, idx) => {
-              const val = values[idx] ?? 0;
-              const pct = maxTick > 0 && val > 0 ? Math.max(6, Math.round((val / maxTick) * 100)) : 0;
-              const isHovered = hoveredIdx === idx;
-              const dimmed = hoveredIdx !== null && !isHovered;
-              const barColor =
-                val === 0
-                  ? 'var(--border-subtle)'
-                  : metric === 'revenue'
-                    ? 'var(--accent-primary)'
-                    : 'var(--price-accent)';
-              const displayVal =
-                metric === 'revenue'
-                  ? val > 0
-                    ? formatUsdCents(val)
-                    : '$0'
-                  : String(val);
-
-              return (
-                <button
-                  key={bucket.key}
-                  type="button"
-                  onMouseEnter={() => onHover(idx)}
-                  onMouseLeave={() => onHover(null)}
-                  onFocus={() => onHover(idx)}
-                  onBlur={() => onHover(null)}
-                  onClick={() => onHover(isHovered ? null : idx)}
-                  className="group flex h-full flex-col justify-end rounded-2xl px-0.5 transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.03] cursor-pointer"
-                  aria-label={`${bucket.dateLabel}: ${displayVal}`}
+          return (
+            <button
+              key={bucket.localDate}
+              type="button"
+              onMouseEnter={() => onHover(idx)}
+              onMouseLeave={() => onHover(null)}
+              onFocus={() => onHover(idx)}
+              onBlur={() => onHover(null)}
+              onClick={() => onHover(isHovered ? null : idx)}
+              className="flex h-full cursor-pointer flex-col justify-end rounded-xl px-0.5 transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.03]"
+              aria-label={`${bucket.localDate}: ${displayVal}`}
+            >
+              <div className="flex w-full flex-1 flex-col items-center justify-end pt-4">
+                <span
+                  className="tabular-nums mb-1 truncate text-[0.65rem] font-semibold"
+                  style={{ color: val > 0 ? 'var(--text-primary)' : 'var(--text-secondary)' }}
                 >
-                  {/* Value & Bar Track */}
-                  <div className="flex w-full flex-1 flex-col items-center justify-end pb-0 pt-6">
-                    <div
-                      className="tabular-nums mb-1.5 text-[0.6875rem] font-semibold transition-colors sm:text-[0.75rem]"
-                      style={{
-                        color: isHovered || val > 0 ? 'var(--text-primary)' : 'var(--text-secondary)',
-                        opacity: dimmed ? 0.45 : 1
-                      }}
-                    >
-                      {displayVal}
-                    </div>
-                    <div className="flex w-full flex-1 items-end justify-center">
-                      <div
-                        className="w-full max-w-[44px] transition-all duration-500 ease-out"
-                        style={{
-                          height: pct > 0 ? `${pct}%` : '4px',
-                          borderRadius: pct > 0 ? '10px 10px 4px 4px' : '9999px',
-                          backgroundColor: barColor,
-                          opacity: dimmed ? 0.4 : 1
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* X-Axis Day Label */}
-                  <div className="flex h-8 flex-col items-center justify-center pt-1">
-                    <span
-                      className="text-[0.75rem] leading-tight"
-                      style={{
-                        fontWeight: bucket.isToday || isHovered ? 700 : 500,
-                        color: bucket.isToday || isHovered ? 'var(--text-primary)' : 'var(--text-secondary)'
-                      }}
-                    >
-                      {bucket.isToday ? 'Today' : bucket.label}
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+                  {buckets.length <= 10 || isHovered ? displayVal : ''}
+                </span>
+                <div className="flex w-full flex-1 items-end justify-center">
+                  <div
+                    className="w-full max-w-[38px] transition-all duration-300"
+                    style={{
+                      height: pct > 0 ? `${pct}%` : '4px',
+                      borderRadius: pct > 0 ? '8px 8px 3px 3px' : '9999px',
+                      backgroundColor:
+                        val === 0
+                          ? 'var(--border-subtle)'
+                          : metric === 'revenue'
+                            ? 'var(--accent-primary)'
+                            : 'var(--price-accent)'
+                    }}
+                  />
+                </div>
+              </div>
+              <span
+                className="mt-1.5 text-[0.6875rem] font-medium"
+                style={{ color: isHovered ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+              >
+                {bucket.localDate.slice(5)}
+              </span>
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -810,27 +757,18 @@ function StatusDonutChart({
   const total = completed + active + canceled;
   const radius = 52;
   const circumference = 2 * Math.PI * radius;
-
   const segments = [
     { label: 'Completed', count: completed, color: 'var(--accent-primary)' },
     { label: 'Active', count: active, color: 'var(--price-accent)' },
     { label: 'Canceled', count: canceled, color: 'var(--signal-danger)' }
   ];
-
   let offset = 0;
 
   return (
     <div className="flex flex-col items-center gap-4 sm:flex-row lg:flex-col">
       <div className="relative flex h-36 w-36 shrink-0 items-center justify-center">
         <svg viewBox="0 0 132 132" className="h-full w-full -rotate-90" role="img" aria-label="Order status donut chart">
-          <circle
-            cx="66"
-            cy="66"
-            r={radius}
-            fill="none"
-            stroke="var(--bg-subtle)"
-            strokeWidth="16"
-          />
+          <circle cx="66" cy="66" r={radius} fill="none" stroke="var(--bg-subtle)" strokeWidth="16" />
           {total > 0
             ? segments.map((seg) => {
                 if (seg.count === 0) return null;
@@ -848,8 +786,6 @@ function StatusDonutChart({
                     strokeWidth="16"
                     strokeDasharray={`${dash} ${circumference - dash}`}
                     strokeDashoffset={-currentOffset}
-                    strokeLinecap="butt"
-                    className="transition-all duration-500 ease-out"
                   />
                 );
               })
@@ -869,16 +805,11 @@ function StatusDonutChart({
           return (
             <div key={seg.label} className="flex items-center justify-between text-[0.8125rem]">
               <span className="inline-flex items-center gap-2 font-medium">
-                <span
-                  className="h-2.5 w-2.5 rounded-full"
-                  style={{ backgroundColor: seg.color }}
-                  aria-hidden="true"
-                />
+                <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: seg.color }} aria-hidden="true" />
                 {seg.label}
               </span>
               <span className="tabular-nums font-semibold">
-                {seg.count}{' '}
-                <span style={{ color: 'var(--text-secondary)' }}>({pct}%)</span>
+                {seg.count} <span style={{ color: 'var(--text-secondary)' }}>({pct}%)</span>
               </span>
             </div>
           );
@@ -892,17 +823,28 @@ function KpiCard({
   index = 0,
   label,
   value,
+  secondaryValue,
   sublabel,
+  delta,
   icon: Icon,
   accent
 }: {
   index?: number;
   label: string;
   value: string;
+  secondaryValue?: string | null;
   sublabel: string;
+  delta?: { text: string; direction: 'up' | 'down' | 'flat' } | null;
   icon: typeof DollarSign;
   accent?: string;
 }) {
+  const DeltaIcon =
+    delta?.direction === 'up'
+      ? ArrowUpRight
+      : delta?.direction === 'down'
+        ? ArrowDownRight
+        : Minus;
+
   return (
     <div
       className="animate-card-reveal surface-card rounded-3xl p-5 transition-transform duration-200 hover:-translate-y-0.5"
@@ -914,10 +856,7 @@ function KpiCard({
         </span>
         <span
           className="flex h-9 w-9 items-center justify-center rounded-full"
-          style={{
-            backgroundColor: 'var(--accent-tint)',
-            color: accent ?? 'var(--accent-primary)'
-          }}
+          style={{ backgroundColor: 'var(--accent-tint)', color: accent ?? 'var(--accent-primary)' }}
         >
           <Icon className="h-4 w-4" aria-hidden="true" />
         </span>
@@ -928,9 +867,23 @@ function KpiCard({
       >
         {value}
       </div>
-      <div className="mt-1 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+      {secondaryValue ? (
+        <div className="tabular-nums text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+          {secondaryValue}
+        </div>
+      ) : null}
+      <div className="mt-1.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
         {sublabel}
       </div>
+      {delta ? (
+        <div
+          className="tabular-nums mt-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+          style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
+        >
+          <DeltaIcon className="h-3 w-3" aria-hidden="true" />
+          <span>{delta.text}</span>
+        </div>
+      ) : null}
     </div>
   );
 }

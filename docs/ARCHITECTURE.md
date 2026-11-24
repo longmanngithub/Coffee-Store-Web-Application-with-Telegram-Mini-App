@@ -1,6 +1,6 @@
 # System Architecture — Kampot Coffee
 
-> Status: **Single-Business Kampot Coffee Release (Domains 1–5 Complete & Hardened; Migrations `0000`–`0017`; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding, Shared Marketplace, Live Statutory Tax & Unapproved Live Loyalty Accrual Deferred)**
+> Status: **Single-Business Kampot Coffee Release (Domains 1–7 Built & Hardened; Migrations `0000`–`0022` [shared/live DB `0018`–`0022` & live deploy pending separate approval]; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding, Shared Marketplace, Live Statutory Tax & Unapproved Live Loyalty Accrual Deferred)**
 > Scale target: Kampot Coffee (multi-branch Phnom Penh pickup network across 55 locations) across a unified **Telegram Mini App**, **Standalone Web Storefront** (`/`, `/m/kampot-coffee/*`), **Telegram Bot**, and **Staff & Roles Portal** (`/staff/*`, `/m/kampot-coffee/staff/*`).
 > Deployment lock: `ACTIVE_MERCHANT_SLUG=kampot-coffee` resolves all storefront and staff requests strictly to Kampot Coffee (`00000000-0000-4000-8000-000000000001`), blocks foreign merchant selectors across paths/headers/queries/hosts (`404`), bypasses SaaS plan/renewal gating, and deactivates `/api/platform/*` and `/api/discovery/*` (`404 ENDPOINT_DISABLED`).
 
@@ -31,6 +31,7 @@ flowchart TD
         LOY["Loyalty, Drink Passes & Settlements\n(Points/Stamps/Vouchers + Atomic Settlements &\nRefund Claims + POS Drawer Reconciliation)"]
         PAY["Payment & Verification Ledger\n(Stripe Sandbox [simulated_sandbox] +\nCutLuy Evidence + Staff Cash/KHQR Verification)"]
         SSE["Order & Branch Availability Streams\n(Merchant/Branch-Isolated SSE)"]
+        REP["Reporting & Intelligence Engine\n(ICT Windows, Reconciliation,\nFIFO Margin & Forecast)"]
         BOT["Telegram Bot & Notification Outbox\n(Editable Single Receipt · Barista Alerts · SMTP)"]
     end
 
@@ -43,8 +44,8 @@ flowchart TD
     end
 
     subgraph Data["Supabase / PostgreSQL 16"]
-        DB[("PostgreSQL 16\n(RLS-Enabled Schema +\nDrizzle Migrations 0000–0017 + pg_trgm)")]
-        STORAGE["Supabase Storage + sharp WebP\n(drink-images: drinks/, foods/, banners/)"]
+        DB[("PostgreSQL 16\n(RLS-Enabled Schema +\nDrizzle Migrations 0000–0022 + pg_trgm)")]
+        STORAGE["Supabase Storage + sharp WebP\n(drink-images: drinks/, foods/, banners/ +\nPrivate Evidence Storage)"]
     end
 
     TG --> SPA
@@ -126,7 +127,8 @@ telegram-bot/
 │   │       │   ├── domain3Schema.ts     # Capacity configs, KDS station tickets, packaging items, pickup PIN/QR credentials, POS register sessions & cash movements, receipts/invoices, exceptions, refunds
 │   │       │   ├── domain4Schema.ts     # Inventory items/locations/lots/movements, persisted FIFO cost layers, POs/receipts, transfers, batch prep, counts/waste, equipment telemetry
 │   │       │   ├── domain5Schema.ts     # Loyalty program configs/wallets/txns/stamps/vouchers/reservations, drink pass plans/purchases/redemptions, payment_settlements & pass_refund_claims
-│   │       │   ├── migrations/          # SQL migrations 0000 through 0017
+│   │       │   ├── domain6Schema.ts     # Schedules, leave, swaps, kiosks/credentials, immutable punches/corrections, timesheets/exports, tip pools, training/reviews, SOP checklists, maintenance lockouts
+│   │       │   ├── migrations/          # SQL migrations 0000 through 0022
 │   │       │   ├── backfillDomain1.ts   # Idempotent Kampot Coffee backfill + reconciliation checks
 │   │       │   ├── grantPlatformOperator.ts # Explicit CLI grant tool for Platform Operators
 │   │       │   ├── drinksCatalog.ts     # 13 categories, 3 promo banners, 160 drink & food items
@@ -161,6 +163,7 @@ telegram-bot/
 │   │       │   ├── platform/            # Deferred Platform Operator routes (disabled under single-business Kampot mode)
 │   │       │   ├── privacy/             # Consent tracking, verified export & PII anonymization
 │   │       │   ├── realtime/            # OrderRealtimeHub + tenant/branch-scoped SSE routes
+│   │       │   ├── reporting/           # Domain 7 (definitions.ts, forecast.ts, queries.ts, csv.ts, routes.ts)
 │   │       │   ├── staff/               # routes.ts, capacityAndKds.ts (capacity, KDS bumps, packaging), rbacRoutes.ts, customers.ts
 │   │       │   ├── staffOps/            # Domain 6 (scheduling.ts, attendance.ts, payrollAndTips.ts, trainingAndPerformance.ts, checklists.ts, maintenance.ts, helpers.ts, routes.ts)
 │   │       │   ├── store/               # /api/store, /api/locations, branch settings & exchange rates
@@ -190,7 +193,7 @@ telegram-bot/
 │           │   ├── orders/              # OrdersPage, ReorderAction, OrderDetailPage (tracker, map sheet, Pickup PIN/QR card, non-completing Slide ack, ReceiptPrinter)
 │           │   ├── map/                 # StoreMapPage (OpenFreeMap + MapLibre GL JS + Nominatim + geo.ts)
 │           │   ├── legal/               # LegalPage (/legal/terms, /legal/privacy, /legal/compliance)
-│           │   └── staff/               # StaffDashboardPage, StaffOperationsPage (/staff/operations), BranchKioskPage (/staff/kiosk), StaffOrdersPage, StaffKdsPage (/staff/kds), StaffPosPage (/staff/pos), StaffAvailabilityPage, StaffInventoryPage (/staff/inventory), StaffLoyaltyPage (/staff/loyalty), StaffMenuPage, StaffCatalogTools, StaffCommerceTools, StaffUsersPage, StaffRolesPage, StaffSettingsPage, ops/*
+│           │   └── staff/               # StaffDashboardPage, StaffReportsPage (/staff/reports), reportingUiHelpers.ts, StaffOperationsPage (/staff/operations), BranchKioskPage (/staff/kiosk), StaffOrdersPage, StaffKdsPage (/staff/kds), StaffPosPage (/staff/pos), StaffAvailabilityPage, StaffInventoryPage (/staff/inventory), StaffLoyaltyPage (/staff/loyalty), StaffMenuPage, StaffCatalogTools, StaffCommerceTools, StaffUsersPage, StaffRolesPage, StaffSettingsPage, ops/*
 │           ├── layouts/                 # CustomerShell & StaffShell (formatted role badge beside logo)
 │           └── router.tsx               # Lazy-loaded routes supporting Kampot Coffee, /rewards, /pages/:slug, /m/kampot-coffee/*, and deferred redirects
 ```
@@ -200,7 +203,7 @@ Only `apps/web/src/platform/telegram.ts` may access `window.Telegram.WebApp`. Al
 
 ---
 
-## 3. PostgreSQL Schema Specification (Migrations `0000`–`0021`, RLS Enabled)
+## 3. PostgreSQL Schema Specification (Migrations `0000`–`0022`, RLS Enabled)
 
 All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD` cents + converted `KHR` riel snapshots). All domain tables enable PostgreSQL Row-Level Security (`.enableRLS()`) to block unauthorized PostgREST/anon access on Supabase.
 
@@ -226,6 +229,8 @@ All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD
    - `loyalty_program_configs`, `customer_loyalty_wallets`, `loyalty_point_transactions`, `customer_stamp_cards`, `loyalty_reward_vouchers`, `loyalty_reservations`, `drink_pass_plans`, `customer_pass_purchases` (`terms_snapshot`, `settlement_key`, `settlement_review_status`, `refund_settlement_key`, `refund_review_status`), `customer_drink_passes`, `order_pass_redemptions`, `payment_settlements` (`0016` cross-path uniqueness across order & pass grants), and `pass_refund_claims` (`0017` atomic external refund reference claims).
 8. **Domain 6 Staff & Daily Operations (`0018`–`0021`):**
    - `staff_ops_policies`, `staff_shifts`, `staff_leave_requests`, `staff_shift_swap_requests`, `staff_kiosk_terminals`, `staff_kiosk_credentials`, `staff_time_entries`, `staff_time_punches`, `staff_time_entry_corrections`, `staff_timesheets`, `staff_timesheet_exports`, `staff_timesheet_export_items`, `tip_pools`, `tip_pool_allocations`, `tip_adjustments`, `tip_pool_source_orders`, `training_modules`, `staff_training_assignments`, `staff_skills`, `staff_goals`, `staff_performance_reviews`, `checklist_templates`, `checklist_template_versions`, `checklist_runs`, `checklist_run_items`, `checklist_run_reviews`, `staff_operational_alerts`, `staff_private_media_files`, `equipment_maintenance_schedules`, `equipment_repair_tickets`, and `equipment_inspection_logs` (31 Domain 6 RLS tables + additive maintenance lockout columns on `branch_equipment_status`).
+9. **Domain 7 Reporting Indexes (`0022`):**
+   - `0022_domain7_reporting_indexes.sql` adds non-destructive reporting composite indexes over orders, payment verifications, canonical settlements/pass purchases, inventory movements/FIFO consumptions, loyalty/pass redemptions, register sessions, checklist runs, and repair tickets (additive only; execution on shared/live DB pending approval).
 
 ---
 
@@ -308,12 +313,25 @@ stateDiagram-v2
   - Reconciles tip pools strictly from completed, `real_external` + `staff_verified` orders while excluding Stripe Sandbox, unverified webhooks, refunds, and `service_charge_cents`, supporting audited adjustments and approval.
 - **Training, Versioned Checklists & Equipment Maintenance Lockout (`trainingAndPerformance.ts`, `checklists.ts`, `maintenance.ts`):**
   - Tracks mandatory modules, expiry warnings (`certExpiryWarningDays`), skills, goals, shared coaching vs `manager_only_confidential` evaluations, and read-only operational context metrics.
-  - Generates idempotent recurring runs (`recurrence_slot_key` + ICT `dueTimeLocal`), exposes `CRON_SECRET`-authenticated `/api/internal/cron/staff-ops-checklists` (live cron timer inactive until approval), delivers deduplicated branch-manager alerts (`staff_operational_alerts`), enforces `completed -> reviewed_*` locks with audited `reopen` (`checklist_run_reviews`), and isolates evidence privately in PostgreSQL (`db_private`) or a verified non-public `SUPABASE_PRIVATE_EVIDENCE_BUCKET` (never `SUPABASE_STORAGE_BUCKET`) served only via branch-scoped `/api/staff/ops/checklists/evidence/:assetId`, with branch-scoped retry-safe migration that preserves shared catalog/variant URLs (`shared_reference_review_required`).
+  - Generates idempotent recurring runs (`recurrence_slot_key` + ICT `dueTimeLocal`), exposes `CRON_SECRET`-authenticated `/api/internal/cron/staff-ops-checklists` (live cron timer inactive until approval), delivers deduplicated branch-manager alerts (`staff_operational_alerts`), enforces `completed -> reviewed_*` locks with audited `reopen` (`checklist_run_reviews`), and isolates evidence privately in PostgreSQL (`db_private`) or a verified non-public `SUPABASE_PRIVATE_EVIDENCE_BUCKET` (never `SUPABASE_STORAGE_BUCKET`) served only via branch-scoped `/api/staff/ops/checklists/evidence/:assetId`, with branch-scoped retry-safe migration that preserves shared catalog, variant, and published CMS storefront (`storefront_pages.sections_json`, `seo_json`) URLs (`shared_reference_review_required`).
   - Connects out-of-service repair tickets to `branch_equipment_status` and `evaluateEquipmentReadinessState`, enforcing `maintenance_restriction > manual_override > stale > telemetry` across `/api/menu`, `/api/orders`, `/api/staff/pos/orders`, telemetry ingestion, and branch SSE updates.
 
 ---
 
-## 9. Security Controls & Production Operations
+## 9. Reporting & Intelligence (Domain 7)
+
+- **Shared Server-Side Reporting Engine (`modules/reporting/`, `packages/shared/src/schemas.ts`):**
+  - Replaces client-side `staffOrders.list('all')` aggregation with branch-scoped reporting endpoints (`/api/staff/reports/overview`, `sales`, `operations`, `inventory-margin`, `forecast`, `drilldown`, `definitions`, `export.csv`) grounded in canonical order and drink-pass settlements (`payment_settlements`, `order_refunds`, `pass_refund_claims`).
+  - Enforces real calendar-date validation (`isValidCalendarDate`, rejecting invalid dates such as `2026-13-01` or `2026-02-29` with `400` before window math) and exact `Asia/Phnom_Penh` (`+07:00`) ICT midnight boundaries across reports, equivalent previous-period comparisons, union drilldowns, and CSV exports.
+  - Excludes Stripe Sandbox (`simulated_sandbox`) orders uniformly from verified revenue, refund totals, and operational KPIs (`activeQueueCount`, `completedPickupsCount`, `canceledCount`, `noShowCount`, `branchBreakdown[].activeQueueCount`, `channelSplit`), while exposing separate Sandbox counters and keeping `pending_verification` items distinct.
+- **FIFO Cost-Coverage Margin, Forecasts & Permission-Matched UI (`StaffDashboardPage`, `StaffReportsPage`, `reportingUiHelpers.ts`):**
+  - Computes gross margin strictly from verified consumption allocations against `inventory_fifo_cost_layers`: returns `unavailable` when zero orders are fully costed, `costed_subset_only` computed over the exact costed order subset when partially covered (preserving resolved `$0.00` layers while warning on missing allocations and `unresolved_opening_cost`), and `complete` when 100% covered.
+  - Generates explainable comparable-weekday demand forecasts (`forecast.ts`) from trailing 8-week ICT history (explicitly entering `insufficient_history` when `< 3` active comparable days exist), serves DB-paginated PII-redacted drilldowns (`ORDER BY created_at DESC, source_id DESC`, filter reset to Page 1), and applies formula-neutralized audit-logged CSV exports (`reports.csv.exported`).
+  - Matches OPA effective permissions end-to-end across API responses and UI (`requireScopedStaff` requiring `reports.revenue.read` for monetary fields and `orders.export` + tab permission for CSV; `reportingUiHelpers.ts` evaluating `hasPermission` without legacy `'admin'` label bypasses). See [docs/REPORTING_METRICS.md](REPORTING_METRICS.md).
+
+---
+
+## 10. Security Controls & Production Operations
 
 - **Security Hardening:** Helmet CSP (`frame-ancestors` `'self'`, `https://web.telegram.org`, `https://*.telegram.org`), CORS + CSRF Origin checks, `pino` redaction, auth rate limiting & lockout, `sharp` EXIF stripping & WebP sanitization (`storage.ts`), `DOMPurify` banner sanitization, and PostgreSQL RLS on all application tables.
 - **Performance:** Gzip response compression (Node server), route-level code splitting (`React.lazy`), `Cache-Control: no-store` on `/api/auth/*`, and `pg_trgm` GIN indexes for fast EN/KM menu & branch filtering.

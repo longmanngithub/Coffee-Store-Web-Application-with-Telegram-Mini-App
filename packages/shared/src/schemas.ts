@@ -1872,3 +1872,83 @@ export const createEquipmentInspectionSchema = z.object({
   technicianNotes: z.string().trim().max(1000).nullable().optional(),
   serviceCostCents: z.number().int().min(0).max(50_000_000).optional().default(0)
 });
+
+// =============================================================================
+// Domain 7 — Reporting & Intelligence
+// =============================================================================
+
+const LOCAL_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function isValidCalendarDate(value: string): boolean {
+  if (!LOCAL_DATE_RE.test(value)) {
+    return false;
+  }
+  const [yStr, mStr, dStr] = value.split('-');
+  const year = Number.parseInt(yStr!, 10);
+  const month = Number.parseInt(mStr!, 10);
+  const day = Number.parseInt(dStr!, 10);
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const dt = new Date(0);
+  dt.setUTCFullYear(year, month - 1, day);
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+export const calendarDateSchema = z
+  .string()
+  .regex(LOCAL_DATE_RE, 'Expected YYYY-MM-DD')
+  .refine(isValidCalendarDate, 'Invalid calendar date');
+
+export const reportingFilterQuerySchema = z.object({
+  fromDate: calendarDateSchema.optional(),
+  toDate: calendarDateSchema.optional(),
+  branchId: z.string().uuid().optional()
+});
+
+export const reportingForecastQuerySchema = z.object({
+  branchId: z.string().uuid().optional(),
+  horizonDays: z.coerce.number().int().min(1).max(14).optional().default(7),
+  lookbackDays: z.coerce.number().int().min(7).max(90).optional().default(28),
+  targetStartDate: calendarDateSchema.optional()
+});
+
+export const REPORTING_DRILLDOWN_KINDS = [
+  'verified_orders',
+  'refunds',
+  'pending_verification',
+  'sandbox_orders',
+  'cancellations_noshows',
+  'register_discrepancies',
+  'checklists',
+  'equipment_downtime',
+  'inventory_movements',
+  'waste_records',
+  'unresolved_cost_layers',
+  'loyalty_ledger',
+  'pass_redemptions'
+] as const;
+
+export const reportingDrilldownQuerySchema = reportingFilterQuerySchema.extend({
+  kind: z.enum(REPORTING_DRILLDOWN_KINDS),
+  limit: z.coerce.number().int().min(1).max(200).optional().default(50),
+  offset: z.coerce.number().int().min(0).max(5000).optional().default(0)
+});
+
+export const REPORTING_CSV_TYPES = [
+  'overview',
+  'sales',
+  'operations',
+  'inventory_margin',
+  'forecast'
+] as const;
+
+export const reportingExportQuerySchema = reportingFilterQuerySchema.extend({
+  reportType: z.enum(REPORTING_CSV_TYPES),
+  horizonDays: z.coerce.number().int().min(1).max(14).optional().default(7),
+  lookbackDays: z.coerce.number().int().min(7).max(90).optional().default(28)
+});

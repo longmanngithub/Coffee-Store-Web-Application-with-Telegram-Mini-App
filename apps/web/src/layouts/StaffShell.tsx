@@ -1,5 +1,6 @@
 import {
   Award,
+  BarChart3,
   Boxes,
   Calculator,
   CalendarClock,
@@ -20,6 +21,7 @@ import { BrandMark } from '../design-system/BrandMark.js';
 import { Button } from '../design-system/Button.js';
 import { StaffShellSkeleton } from '../design-system/PageSkeletons.js';
 import { useStaffAuth } from '../features/staff/StaffAuthContext.js';
+import { canStaffAccessReports } from '../features/staff/reportingUiHelpers.js';
 import { setExplicitMerchantSlug } from '../lib/apiClient.js';
 import { useI18n } from '../lib/i18n.js';
 import { buildMerchantPath } from '../lib/tenantPath.js';
@@ -110,9 +112,13 @@ export function StaffShell() {
     hasPermission(staff.permissions, 'ops.training.manage', staff.roleKey) ||
     hasPermission(staff.permissions, 'ops.checklists.manage', staff.roleKey) ||
     hasPermission(staff.permissions, 'ops.maintenance.manage', staff.roleKey);
+  const canViewReports = canStaffAccessReports(staff);
 
   const navItems = [
     { to: toStaff('/dashboard'), label: 'Dashboard', icon: LayoutDashboard },
+    ...(canViewReports
+      ? [{ to: toStaff('/reports'), label: t('staff.reports'), icon: BarChart3 }]
+      : []),
     { to: toStaff('/orders'), label: 'Live Orders', icon: ClipboardList },
     { to: toStaff('/kds'), label: 'Barista KDS', icon: Flame },
     { to: toStaff('/pos'), label: 'Counter POS', icon: Calculator },

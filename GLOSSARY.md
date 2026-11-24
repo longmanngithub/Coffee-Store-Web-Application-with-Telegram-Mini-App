@@ -247,7 +247,7 @@ Single-period payroll attendance and approved-tip ledger row claiming payable `s
 _Avoid_: Double-Counting Overlapping Tip Pools Or Treating Repeat CSV Downloads As Second Payouts
 
 **Versioned SOP Checklist, Reopen Audit & Private Evidence (`checklist_templates`, `checklist_runs`, `checklist_run_reviews`, `staff_operational_alerts`, `staff_private_media_files`)**:
-Recurring branch operating procedure (`daily_open`, `daily_close`, `per_shift`, `weekly` in `Asia/Phnom_Penh`) preserving the completed template version snapshot, locking reviewed runs unless explicitly reopened via audited `checklist_run_reviews`, delivering deduplicated missed alerts to authorized branch managers, storing staff evidence privately in PostgreSQL (`db_private`) or a verified non-public `SUPABASE_PRIVATE_EVIDENCE_BUCKET` served per branch via `/api/staff/ops/checklists/evidence/:assetId`, and flagging shared catalog/variant public objects (`shared_reference_review_required`) rather than deleting them during legacy cleanup.
+Recurring branch operating procedure (`daily_open`, `daily_close`, `per_shift`, `weekly` in `Asia/Phnom_Penh`) preserving the completed template version snapshot, locking reviewed runs unless explicitly reopened via audited `checklist_run_reviews`, delivering deduplicated missed alerts to authorized branch managers, storing staff evidence privately in PostgreSQL (`db_private`) or a verified non-public `SUPABASE_PRIVATE_EVIDENCE_BUCKET` served per branch via `/api/staff/ops/checklists/evidence/:assetId`, and inspecting shared catalog, variant, and published storefront CMS (`storefront_pages.sections_json`, `seo_json`) references (`shared_reference_review_required`) before revoking legacy public objects.
 _Avoid_: Publishing Staff Evidence On Public Bucket URLs Or Overwriting Concurrent Completions
 
 **Confidential Performance Evaluation (`staff_performance_reviews`)**:
@@ -257,3 +257,23 @@ _Avoid_: Exposing Confidential Manager Evaluations In Self-Service Endpoints
 **Equipment Maintenance Lockout Precedence (`evaluateEquipmentReadinessState`, `equipment_repair_tickets`)**:
 Deterministic 4-tier readiness hierarchy where an open repair ticket with `takes_equipment_out_of_service = true` locks `out_of_service_maintenance` (`is_operational = false`), outranking healthy telemetry signals, stale checks, and staff manual overrides (`409 MAINTENANCE_RESTRICTION_ACTIVE`) until the repair ticket is explicitly closed.
 _Avoid_: Allowing Automated Telemetry Recovery Or Optimistic Toggles To Clear Confirmed Out-of-Service Repairs
+
+---
+
+## Reporting & Intelligence (Domain 7)
+
+**Verified Net Sales & Settlement Reconciliation (`payment_settlements`, `order_refunds`, `pass_refund_claims`)**:
+Server-computed revenue metric (`verifiedRealSales - completedRealRefunds`) grounded in canonical single-counted order and drink-pass settlements and completed refunds in `Asia/Phnom_Penh` ICT, separating verified `real_external` payments from `pending_verification` items and keeping `simulated_sandbox` (Stripe Sandbox) orders excluded from both financial totals and non-Sandbox operational KPIs (`activeQueueCount`, `completedPickupsCount`, `canceledCount`, `noShowCount`).
+_Avoid_: Aggregating Client-Side `orders.list('all')`, Mixing Pass Refunds Out Of Drilldowns, Or Counting Stripe Sandbox In Operational Pickups
+
+**FIFO Cost Coverage & Costed-Subset Margin (`costCoveragePct`, `marginBasis`, `inventory_fifo_consumptions`)**:
+Inventory accounting completeness gate checking consumed quantities against persisted FIFO layer allocations (`inventory_fifo_cost_layers`) before reporting gross margin: `unavailable` when zero orders are fully costed, `costed_subset_only` when partial coverage exists (computing revenue and COGS strictly over the same fully costed order subset, preserving legitimate `$0.00` resolved layers while flagging missing allocations and `unresolved_opening_cost`), and `complete` when every consumed unit is backed by resolved layers.
+_Avoid_: Returning Unqualified Margin Numbers On Missing FIFO Layers Or Mixing Uncosted Revenue With Costed COGS
+
+**Reporting Business Day & Calendar Validation (`Asia/Phnom_Penh`, `isValidCalendarDate`)**:
+Date boundary (`00:00:00` to `23:59:59.999` UTC+7) enforced uniformly across report windows, equivalent prior-period comparisons, paginated drilldowns, CSV exports, and demand forecast start dates, validating real calendar dates (rejecting impossible dates such as `2026-13-01` or `2026-02-29` with `400 VALIDATION_ERROR`) prior to window math or database queries.
+_Avoid_: Silent Date Rollover Or Passing Invalid `YYYY-MM-DD` Strings To Timestamp Construction
+
+**Explainable Comparable-Weekday Demand Forecast (`forecast.ts`, `insufficient_history`)**:
+Advisory non-auto-ordering staffing and prep projection calculated over the trailing `8` weeks of matching ICT weekdays for verified `real_external` demand; emits `insufficient_history` until at least `3` comparable active days exist, and respects effective OPA permission redaction and audit-logged CSV safety (`=`, `+`, `-`, `@`, `\t`, `\r` neutralization).
+_Avoid_: Opaque Black-Box Forecasts, Automated Purchasing Triggers, Or Legacy Role-Label UI Bypasses
