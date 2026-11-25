@@ -273,7 +273,13 @@ jobs:
   deploy:
     name: CD — Deploy to Vercel Production
     needs: [verify, build_prod]
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.verify.result == 'success' &&
+      needs.build_prod.result == 'success' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main'
     concurrency:
       group: vercel-prod-deploy
       cancel-in-progress: false
