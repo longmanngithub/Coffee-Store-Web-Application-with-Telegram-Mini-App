@@ -49,10 +49,21 @@ import {
   storeSettings
 } from './schema.js';
 
+export interface SeedDatabaseOptions {
+  seedRealisticInventory?: boolean;
+  maxInventoryBranches?: number;
+  maxBranches?: number;
+  productSlugs?: string[];
+  skipSeedImages?: boolean;
+  inventoryItemCodes?: string[];
+}
+
+const testPasswordHashCache = new Map<string, string>();
+
 export async function seedDatabase(
   db: AppDb,
   env: AppEnv,
-  options: { seedRealisticInventory?: boolean; maxInventoryBranches?: number } = {}
+  options: SeedDatabaseOptions = {}
 ): Promise<void> {
   await ensureKampotMerchant(db);
 
@@ -803,9 +814,14 @@ export async function seedDatabase(
     }
   ];
 
+  const locationsToSeed =
+    options.maxBranches && options.maxBranches > 0
+      ? locationSeeds.slice(0, options.maxBranches)
+      : locationSeeds;
+
   await db
     .insert(pickupLocations)
-    .values(locationSeeds)
+    .values(locationsToSeed)
     .onConflictDoNothing({ target: [pickupLocations.merchantId, pickupLocations.slug] });
 
   // 2. Categories
@@ -826,7 +842,8 @@ export async function seedDatabase(
   for (const banner of BANNER_SEEDS) {
     const existing = existingBannerBySlug.get(banner.slug);
     const needsSeedImage =
-      !existing || !existing.imagePath || existing.imagePath.startsWith('/assets/');
+      !options.skipSeedImages &&
+      (!existing || !existing.imagePath || existing.imagePath.startsWith('/assets/'));
     let resolvedImagePath: string | null = existing?.imagePath ?? null;
 
     if (needsSeedImage) {
@@ -1010,7 +1027,7 @@ export async function seedDatabase(
     }
     groupIdByCode.set(grp.code, existingGroup.id);
 
-    for (const val of grp.values) {
+    const optionValueRowsToInsert = grp.values.map((val) => {
       const seededAllergens =
         val.code === 'whole' ||
         val.code === 'skim' ||
@@ -1028,33 +1045,45 @@ export async function seedDatabase(
           ? (['vegan', 'dairy_free'] as const)
           : [];
 
+      return {
+        optionGroupId: existingGroup.id,
+        code: val.code,
+        label: val.label,
+        priceDeltaCents: val.priceDeltaCents,
+        onlyWhenIced: val.onlyWhenIced,
+        sortOrder: val.sortOrder,
+        maxQuantity: val.code === 'extra_shot' ? 4 : 1,
+        allergensJson: [...seededAllergens],
+        dietaryTagsJson: [...seededDietary]
+      };
+    });
+
+    if (optionValueRowsToInsert.length > 0) {
       await db
         .insert(optionValues)
-        .values({
-          optionGroupId: existingGroup.id,
-          code: val.code,
-          label: val.label,
-          priceDeltaCents: val.priceDeltaCents,
-          onlyWhenIced: val.onlyWhenIced,
-          sortOrder: val.sortOrder,
-          maxQuantity: val.code === 'extra_shot' ? 4 : 1,
-          allergensJson: [...seededAllergens],
-          dietaryTagsJson: [...seededDietary]
-        })
+        .values(optionValueRowsToInsert)
         .onConflictDoNothing({ target: [optionValues.optionGroupId, optionValues.code] });
+    }
 
-      const allVals = await db
-        .select({ id: optionValues.id, code: optionValues.code })
-        .from(optionValues)
-        .where(eq(optionValues.optionGroupId, existingGroup.id));
+    const allVals = await db
+      .select({ id: optionValues.id, code: optionValues.code })
+      .from(optionValues)
+      .where(eq(optionValues.optionGroupId, existingGroup.id));
 
-      for (const row of allVals) {
-        valueIdByKey.set(`${grp.code}:${row.code}`, row.id);
-      }
+    for (const row of allVals) {
+      valueIdByKey.set(`${grp.code}:${row.code}`, row.id);
     }
   }
 
   // 4. Prepared Coffee, Beverage & Food Catalog (160 items across 13 categories)
+  const drinksToSeed =
+    options.productSlugs && options.productSlugs.length > 0
+      ? (() => {
+          const allowed = new Set(options.productSlugs);
+          return DRINK_SEEDS.filter((d) => allowed.has(d.slug));
+        })()
+      : DRINK_SEEDS;
+
   const existingProducts = await db
     .select({ id: products.id, slug: products.slug, imagePath: products.imagePath })
     .from(products);
@@ -1063,7 +1092,7 @@ export async function seedDatabase(
   const productsToInsert: Array<typeof products.$inferInsert> = [];
   const legacyImageUpdates: Array<{ id: string; imagePath: string }> = [];
 
-  for (const drink of DRINK_SEEDS) {
+  for (const drink of drinksToSeed) {
     const categoryId = categoryIdBySlug.get(drink.categorySlug);
     if (!categoryId) {
       throw new Error(`Missing category ${drink.categorySlug}`);
@@ -1071,7 +1100,8 @@ export async function seedDatabase(
 
     const existing = existingProductBySlug.get(drink.slug);
     const needsSeedImage =
-      !existing || !existing.imagePath || existing.imagePath.startsWith('/assets/');
+      !options.skipSeedImages &&
+      (!existing || !existing.imagePath || existing.imagePath.startsWith('/assets/'));
     let resolvedImagePath: string | null = existing?.imagePath ?? null;
 
     if (needsSeedImage) {
@@ -1137,7 +1167,7 @@ export async function seedDatabase(
   const productIdBySlug = new Map(allProductRows.map((p) => [p.slug, p.id]));
 
   const bindingsToInsert: Array<typeof productOptionGroups.$inferInsert> = [];
-  for (const drink of DRINK_SEEDS) {
+  for (const drink of drinksToSeed) {
     const productId = productIdBySlug.get(drink.slug);
     if (!productId) {
       throw new Error(`Failed to resolve product ${drink.slug}`);
@@ -1172,9 +1202,19 @@ export async function seedDatabase(
 
   // 5. Initial Admin & Barista Staff accounts (Better Auth auth_users + credential auth_accounts)
   const betterAuth = createBetterAuth(db, env, noopEmailSender);
+  const hashForSeed = async (password: string): Promise<string> => {
+    if (env.NODE_ENV === 'test') {
+      const cached = testPasswordHashCache.get(password);
+      if (cached) return cached;
+      const computed = await hashBetterAuthPassword(betterAuth, password);
+      testPasswordHashCache.set(password, computed);
+      return computed;
+    }
+    return hashBetterAuthPassword(betterAuth, password);
+  };
   const [adminHash, staffHash] = await Promise.all([
-    hashBetterAuthPassword(betterAuth, env.SEED_ADMIN_PASSWORD),
-    hashBetterAuthPassword(betterAuth, env.SEED_STAFF_PASSWORD)
+    hashForSeed(env.SEED_ADMIN_PASSWORD),
+    hashForSeed(env.SEED_STAFF_PASSWORD)
   ]);
 
   const staffSeeds = [
@@ -1274,7 +1314,8 @@ export async function seedDatabase(
       : env.NODE_ENV !== 'test';
   if (shouldSeedLedger) {
     await seedRealisticBranchInventoryLedger(db, {
-      maxBranches: options.maxInventoryBranches
+      maxBranches: options.maxInventoryBranches,
+      itemCodes: options.inventoryItemCodes
     });
   }
   if (env.NODE_ENV !== 'test') {
@@ -1314,37 +1355,41 @@ async function seedDeliveryDefaultsAndBranches(db: AppDb): Promise<void> {
   const branchesWithZones = new Set(existingZones.map((z) => z.branchId));
 
   const now = new Date();
-  for (const branch of branches) {
-    await db
-      .insert(branchDeliveryConfigs)
-      .values({
+  await db
+    .insert(branchDeliveryConfigs)
+    .values(
+      branches.map((branch) => ({
         merchantId: KAMPOT_MERCHANT_ID,
         branchId: branch.id,
         deliveryEnabled: true,
         hoursOverrideJson: null,
         readinessHandoffCheckedAt: now,
         readinessHandoffCheckedByUserId: 'seed-admin'
-      })
-      .onConflictDoUpdate({
-        target: branchDeliveryConfigs.branchId,
-        set: {
-          deliveryEnabled: true,
-          readinessHandoffCheckedAt: now,
-          updatedAt: now
-        }
-      });
+      }))
+    )
+    .onConflictDoUpdate({
+      target: branchDeliveryConfigs.branchId,
+      set: {
+        deliveryEnabled: true,
+        readinessHandoffCheckedAt: now,
+        updatedAt: now
+      }
+    });
 
-    if (!branchesWithZones.has(branch.id)) {
-      await db.insert(branchDeliveryZones).values({
-        merchantId: KAMPOT_MERCHANT_ID,
-        branchId: branch.id,
-        name: 'Central 5km',
-        zoneType: 'radius_km',
-        radiusKm: 5,
-        priority: 1,
-        isActive: true
-      });
-    }
+  const zonesToInsert = branches
+    .filter((branch) => !branchesWithZones.has(branch.id))
+    .map((branch) => ({
+      merchantId: KAMPOT_MERCHANT_ID,
+      branchId: branch.id,
+      name: 'Central 5km',
+      zoneType: 'radius_km' as const,
+      radiusKm: 5,
+      priority: 1,
+      isActive: true
+    }));
+
+  if (zonesToInsert.length > 0) {
+    await db.insert(branchDeliveryZones).values(zonesToInsert);
   }
 }
 

@@ -36,7 +36,7 @@ import {
 import { KAMPOT_MERCHANT_ID } from '../src/db/merchantsSchema.js';
 import { MIGRATIONS_DIR, runMigrations } from '../src/db/migrate.js';
 import { orders, payments } from '../src/db/schema.js';
-import { seedDatabase } from '../src/db/seed.js';
+import { seedDatabase, type SeedDatabaseOptions } from '../src/db/seed.js';
 import type { EmailSender } from '../src/lib/email.js';
 import type {
   CreateCutluyPaymentInput,
@@ -296,6 +296,27 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       await pool?.end();
     });
 
+    const LOYALTY_SMALL_FIXTURE: SeedDatabaseOptions = {
+      maxBranches: 2,
+      productSlugs: ['caffe-latte', 'americano'],
+      skipSeedImages: true,
+      seedRealisticInventory: true,
+      maxInventoryBranches: 2,
+      inventoryItemCodes: [
+        'espresso_beans',
+        'whole_milk',
+        'skim_milk',
+        'soy_milk',
+        'oat_milk',
+        'almond_milk',
+        'vanilla_syrup',
+        'caramel_syrup',
+        'filtered_ice_cubes',
+        'hot_cup_sleeve',
+        'cold_cup_lid'
+      ]
+    };
+
     beforeEach(async () => {
       const tableRows = await db.execute<{ tablename: string }>(
         sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '__drizzle_migrations'`
@@ -304,7 +325,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       if (tableList) {
         await db.execute(sql.raw(`TRUNCATE TABLE ${tableList} RESTART IDENTITY CASCADE`));
       }
-      await seedDatabase(db, env, { seedRealisticInventory: true, maxInventoryBranches: 2 });
+      await seedDatabase(db, env, LOYALTY_SMALL_FIXTURE);
     }, 30_000);
 
     async function setupActorsBranchesAndProduct() {

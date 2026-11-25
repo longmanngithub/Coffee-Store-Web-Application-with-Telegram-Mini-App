@@ -915,8 +915,7 @@ export function CheckoutPage() {
         {webhookSlow ? (
           <div className="space-y-3 pt-2">
             <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-              Webhook delivery is taking slightly longer than usual (in local dev, confirm{' '}
-              <code>stripe listen --forward-to localhost:3001/api/webhooks/stripe</code> is running).
+              Webhook delivery is taking slightly longer than usual.
             </p>
             <Button
               variant="secondary"

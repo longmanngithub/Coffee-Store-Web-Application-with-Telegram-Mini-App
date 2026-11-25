@@ -26,7 +26,7 @@ import {
 import { KAMPOT_MERCHANT_ID } from '../src/db/merchantsSchema.js';
 import { MIGRATIONS_DIR, runMigrations } from '../src/db/migrate.js';
 import { customers, orders, pickupLocations, products } from '../src/db/schema.js';
-import { seedDatabase } from '../src/db/seed.js';
+import { seedDatabase, type SeedDatabaseOptions } from '../src/db/seed.js';
 import type { EmailSender } from '../src/lib/email.js';
 import {
   ingestOwnTracksLocation,
@@ -227,6 +227,22 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       await pool?.end();
     });
 
+    const DELIVERY_SMALL_FIXTURE: SeedDatabaseOptions = {
+      maxBranches: 2,
+      productSlugs: ['americano'],
+      skipSeedImages: true,
+      seedRealisticInventory: true,
+      maxInventoryBranches: 2,
+      inventoryItemCodes: [
+        'espresso_beans',
+        'vanilla_syrup',
+        'caramel_syrup',
+        'filtered_ice_cubes',
+        'hot_cup_sleeve',
+        'cold_cup_lid'
+      ]
+    };
+
     beforeEach(async () => {
       const tableRows = await db.execute<{ tablename: string }>(
         sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '__drizzle_migrations'`
@@ -235,7 +251,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       if (tableList) {
         await db.execute(sql.raw(`TRUNCATE TABLE ${tableList} RESTART IDENTITY CASCADE`));
       }
-      await seedDatabase(db, env, { seedRealisticInventory: true, maxInventoryBranches: 3 });
+      await seedDatabase(db, env, DELIVERY_SMALL_FIXTURE);
       // Isolate delivery fixture tests from the 55 pre-seeded active branches so tests control which branches serve delivery
       await db
         .update(branchDeliveryConfigs)
@@ -2949,6 +2965,9 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       await expect(
         runDeliveryLoadRehearsal('postgresql://coffee:coffee@localhost:5432/coffee_dev')
       ).rejects.toThrow(/TEST_DATABASE_URL/i);
+
+      // Expand from the 2-branch fixture to all 55 seeded branches for the full-network load rehearsal
+      await seedDatabase(db, env, { seedRealisticInventory: false, skipSeedImages: true });
 
       // Remove pre-existing customers to prove rehearsal creates its own guest session cleanly
       await db.delete(customers);

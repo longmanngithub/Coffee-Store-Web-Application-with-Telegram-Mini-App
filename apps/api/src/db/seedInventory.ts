@@ -1232,10 +1232,17 @@ const BRANCH_EQUIPMENT_SEEDS = [
  */
 export async function seedRealisticBranchInventoryLedger(
   db: AppDb,
-  options: { maxBranches?: number; now?: Date } = {}
+  options: { maxBranches?: number; itemCodes?: string[]; now?: Date } = {}
 ): Promise<void> {
   const now = options.now ?? new Date();
   const merchantId = KAMPOT_MERCHANT_ID;
+  const activeItemSeeds =
+    options.itemCodes && options.itemCodes.length > 0
+      ? (() => {
+          const allowed = new Set(options.itemCodes);
+          return INVENTORY_ITEM_SEEDS.filter((i) => allowed.has(i.itemCode));
+        })()
+      : INVENTORY_ITEM_SEEDS;
 
   await db
     .insert(merchantInventoryPolicies)
@@ -1340,7 +1347,7 @@ export async function seedRealisticBranchInventoryLedger(
   };
 
   // 1. Seed Central Warehouse lots
-  for (const item of INVENTORY_ITEM_SEEDS) {
+  for (const item of activeItemSeeds) {
     const exp =
       item.daysUntilExpiry !== null
         ? new Date(now.getTime() + (item.daysUntilExpiry + 14) * 86400_000)
@@ -1361,7 +1368,7 @@ export async function seedRealisticBranchInventoryLedger(
     const branchLoc = await ensureBranchStockroomLocation(db, merchantId, branch.id);
     const scale = branch.isDefault || bIdx === 0 ? 1 : 0.75;
 
-    for (const item of INVENTORY_ITEM_SEEDS) {
+    for (const item of activeItemSeeds) {
       const scaledQty =
         item.baseUnit === 'pc'
           ? Math.max(10, Math.round(item.branchOpeningQty * scale))
@@ -1411,30 +1418,33 @@ export async function seedRealisticBranchInventoryLedger(
       });
     }
 
-    for (const eqSeed of BRANCH_EQUIPMENT_SEEDS) {
-      await db
-        .insert(branchEquipmentStatus)
-        .values({
+    await db
+      .insert(branchEquipmentStatus)
+      .values(
+        BRANCH_EQUIPMENT_SEEDS.map((eqSeed) => ({
           merchantId,
           branchId: branch.id,
           equipmentCode: eqSeed.equipmentCode,
           equipmentName: eqSeed.equipmentName,
           isOperational: true,
-          operationalStatus: 'operational',
-          readinessSource: 'manual_override',
+          operationalStatus: 'operational' as const,
+          readinessSource: 'manual_override' as const,
           manualOverrideActive: false,
           staleAfterSeconds: 300,
           updatedAt: now
-        })
-        .onConflictDoNothing({
-          target: [branchEquipmentStatus.branchId, branchEquipmentStatus.equipmentCode]
-        });
-    }
+        }))
+      )
+      .onConflictDoNothing({
+        target: [branchEquipmentStatus.branchId, branchEquipmentStatus.equipmentCode]
+      });
   }
 
   // Recompute weighted avg cost across seeded lots
-  for (const itemId of itemIdByCode.values()) {
-    await recomputeItemWeightedAverageCost(db, merchantId, itemId);
+  for (const item of activeItemSeeds) {
+    const itemId = itemIdByCode.get(item.itemCode);
+    if (itemId) {
+      await recomputeItemWeightedAverageCost(db, merchantId, itemId);
+    }
   }
 
   // 3. Seed realistic local suppliers & price history
@@ -1481,7 +1491,7 @@ export async function seedRealisticBranchInventoryLedger(
     const roasterId = supByCode.get('SUP-KAMPOT-ROASTERS');
     const dairyId = supByCode.get('SUP-PHNOM-PENH-DAIRY');
     const priceInserts: Array<typeof inventorySupplierPriceHistory.$inferInsert> = [];
-    for (const item of INVENTORY_ITEM_SEEDS) {
+    for (const item of activeItemSeeds) {
       const itemId = itemIdByCode.get(item.itemCode);
       const supplierId =
         item.itemCode.includes('beans') || item.itemCode.includes('tea') || item.itemCode.includes('matcha')
