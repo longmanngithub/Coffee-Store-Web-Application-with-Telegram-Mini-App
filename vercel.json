@@ -8,6 +8,7 @@
   "installCommand": "pnpm install",
   "buildCommand": "pnpm build",
   "outputDirectory": "apps/web/dist",
+  "regions": ["sin1"],
   "headers": [
     {
       "source": "/(.*)",

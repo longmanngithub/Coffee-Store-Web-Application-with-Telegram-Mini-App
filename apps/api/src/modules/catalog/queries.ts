@@ -179,17 +179,8 @@ export async function loadStoreSettings(
   merchantId = KAMPOT_MERCHANT_ID,
   locale: SupportedLocale = 'en'
 ): Promise<StoreSettingsDto> {
-  const [row] = await db
-    .select()
-    .from(storeSettings)
-    .where(eq(storeSettings.merchantId, merchantId))
-    .limit(1);
-
-  if (!row) {
-    throw new Error(`store_settings row is missing for merchant ${merchantId}.`);
-  }
-
-  const [[merchant], [sub], rateInfo] = await Promise.all([
+  const [[row], [merchant], [sub], rateInfo] = await Promise.all([
+    db.select().from(storeSettings).where(eq(storeSettings.merchantId, merchantId)).limit(1),
     db.select().from(merchants).where(eq(merchants.id, merchantId)).limit(1),
     db
       .select({ status: merchantSubscriptions.status })
@@ -199,6 +190,10 @@ export async function loadStoreSettings(
       .limit(1),
     loadLatestMerchantExchangeRate(db, merchantId)
   ]);
+
+  if (!row) {
+    throw new Error(`store_settings row is missing for merchant ${merchantId}.`);
+  }
 
   const checkoutCurrencies = Array.isArray(row.checkoutCurrencies)
     ? (row.checkoutCurrencies.filter((c) => c === 'USD' || c === 'KHR') as SupportedCurrency[])
