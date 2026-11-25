@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import type { InventoryItemType, RecipeRuleType, RecipeUnit } from '@coffee/shared';
 import type { AppDb } from './client.js';
 import { DRINK_SEEDS, type DrinkSeed } from './drinksCatalog.js';
@@ -1263,12 +1263,12 @@ export async function seedRealisticBranchInventoryLedger(
     .where(eq(inventoryItems.merchantId, merchantId));
   const itemIdByCode = new Map(itemRows.map((i) => [i.itemCode, i.id]));
 
-  const branches = await db
+  const orderedBranches = await db
     .select({ id: pickupLocations.id, slug: pickupLocations.slug, isDefault: pickupLocations.isDefault })
     .from(pickupLocations)
-    .where(eq(pickupLocations.merchantId, merchantId));
+    .where(eq(pickupLocations.merchantId, merchantId))
+    .orderBy(desc(pickupLocations.isDefault), asc(pickupLocations.sortOrder), asc(pickupLocations.slug));
 
-  const orderedBranches = [...branches].sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
   const activeBranches =
     options.maxBranches && options.maxBranches > 0
       ? orderedBranches.slice(0, options.maxBranches)
