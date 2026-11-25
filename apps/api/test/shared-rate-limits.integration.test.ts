@@ -412,4 +412,229 @@ describeIfDb('Shared Redis Rate-Limit, Lockout & Replay Protection Across Instan
       brokenClient.disconnect();
     }
   });
+
+  it('handles immediate cold-start requests across two brand-new API instances sharing healthy Redis and fails closed cleanly against unavailable Redis', async () => {
+    const coldPrefix = `${keyPrefix}:cold:${Date.now().toString(36)}`;
+    const coldEnv: AppEnv = {
+      ...env,
+      NODE_ENV: 'production',
+      COOKIE_SECURE: true,
+      REDIS_URL: redisUrl,
+      REDIS_KEY_PREFIX: coldPrefix
+    };
+
+    // Build two cold instances directly from REDIS_URL with zero pre-connect ping wait
+    const coldAppA = await buildApp({
+      env: coldEnv,
+      db,
+      emailSender: noopEmailSender,
+      telegramNotifier: noopTelegramNotifier,
+      enableRateLimit: true,
+      logger: false
+    });
+    const coldAppB = await buildApp({
+      env: coldEnv,
+      db,
+      emailSender: noopEmailSender,
+      telegramNotifier: noopTelegramNotifier,
+      enableRateLimit: true,
+      logger: false
+    });
+
+    const coldEmail = `cold-lockout-${Date.now()}@example.com`;
+    const coldIp = '203.0.113.88';
+    const widgetPayload = signTelegramWidgetPayload(
+      {
+        id: 776655443,
+        first_name: 'ColdStart',
+        username: 'cold_start_user',
+        auth_date: Math.floor(Date.now() / 1000) - 3
+      },
+      coldEnv.TELEGRAM_BOT_TOKEN
+    );
+    const otSecret = 'cold-owntracks-secret-never-plaintext';
+    const otHeader = `Basic ${Buffer.from(`cold-dev:${otSecret}`).toString('base64')}`;
+
+    try {
+      // Fire immediate concurrent requests on cold Redis clients (same readiness wait shared per store)
+      const [warmLoginRes, warmMenuRes, replayFirstRes] = await Promise.all([
+        coldAppA.inject({
+          method: 'POST',
+          url: '/api/auth/sign-in/email',
+          headers: {
+            host: 'localhost:5173',
+            origin: 'http://localhost:5173',
+            'x-forwarded-for': coldIp
+          },
+          payload: { email: coldEmail, password: 'WrongPassword#1' }
+        }),
+        coldAppB.inject({
+          method: 'GET',
+          url: '/api/menu',
+          headers: { host: 'localhost:5173' }
+        }),
+        coldAppA.inject({
+          method: 'POST',
+          url: '/api/auth/telegram/widget',
+          headers: {
+            host: 'localhost:5173',
+            origin: 'http://localhost:5173',
+            'x-forwarded-for': '203.0.113.89'
+          },
+          payload: widgetPayload
+        })
+      ]);
+      expect([401, 403]).toContain(warmLoginRes.statusCode);
+      expect(warmMenuRes.statusCode).toBe(200);
+      expect(replayFirstRes.statusCode).toBe(200);
+
+      // Replay of same one-time Telegram payload on coldAppB is rejected
+      const replaySecondRes = await coldAppB.inject({
+        method: 'POST',
+        url: '/api/auth/telegram/widget',
+        headers: {
+          host: 'localhost:5173',
+          origin: 'http://localhost:5173',
+          'x-forwarded-for': '203.0.113.90'
+        },
+        payload: widgetPayload
+      });
+      expect(replaySecondRes.statusCode).toBe(401);
+      expect(replaySecondRes.json().error.code).toBe('REPLAYED_TELEGRAM_AUTH');
+
+      // Complete 4 more failed login attempts alternating B/A -> 6th attempt locked on B
+      for (let i = 0; i < 4; i++) {
+        const target = i % 2 === 0 ? coldAppB : coldAppA;
+        const r = await target.inject({
+          method: 'POST',
+          url: '/api/auth/sign-in/email',
+          headers: {
+            host: 'localhost:5173',
+            origin: 'http://localhost:5173',
+            'x-forwarded-for': coldIp
+          },
+          payload: { email: coldEmail, password: `WrongPassword#${i + 2}` }
+        });
+        expect([401, 403]).toContain(r.statusCode);
+      }
+      const coldLockedRes = await coldAppB.inject({
+        method: 'POST',
+        url: '/api/auth/sign-in/email',
+        headers: {
+          host: 'localhost:5173',
+          origin: 'http://localhost:5173',
+          'x-forwarded-for': coldIp
+        },
+        payload: { email: coldEmail, password: 'WrongPassword#6' }
+      });
+      expect(coldLockedRes.statusCode).toBe(429);
+      expect(coldLockedRes.json().error.code).toBe('AUTH_RATE_LIMITED');
+
+      // Verify OwnTracks shared limit across both cold instances
+      for (let i = 0; i < 120; i++) {
+        const target = i % 2 === 0 ? coldAppA : coldAppB;
+        const res = await target.inject({
+          method: 'POST',
+          url: '/api/delivery/tracking/owntracks',
+          headers: {
+            authorization: otHeader,
+            'x-forwarded-for': `198.51.101.${(i % 200) + 1}`
+          },
+          payload: { _type: 'waypoint' }
+        });
+        expect(res.statusCode).not.toBe(429);
+      }
+      const otBlocked = await coldAppB.inject({
+        method: 'POST',
+        url: '/api/delivery/tracking/owntracks',
+        headers: {
+          authorization: otHeader,
+          'x-forwarded-for': '198.51.101.240'
+        },
+        payload: { _type: 'waypoint' }
+      });
+      expect(otBlocked.statusCode).toBe(429);
+      expect(otBlocked.json().error.code).toBe('RATE_LIMITED');
+    } finally {
+      await coldAppA.close();
+      await coldAppB.close();
+      const cleanup = new Redis(redisUrl);
+      try {
+        const keys = await cleanup.keys(`${coldPrefix}:*`);
+        if (keys.length > 0) await cleanup.del(...keys);
+      } finally {
+        await cleanup.quit().catch(() => cleanup.disconnect());
+      }
+    }
+
+    // Now test concurrent cold-start outage behavior against unavailable Redis
+    const unavailableClient = new Redis('redis://127.0.0.1:1', {
+      connectTimeout: 250,
+      commandTimeout: 250,
+      maxRetriesPerRequest: 0,
+      enableOfflineQueue: false,
+      lazyConnect: true
+    });
+    const unavailableStore = new RedisRateLimitStore({
+      client: unavailableClient,
+      keyPrefix: `${keyPrefix}:unavail`,
+      readyTimeoutMs: 300
+    });
+    const unavailableApp = await buildApp({
+      env: { ...coldEnv, REDIS_KEY_PREFIX: `${keyPrefix}:unavail` },
+      db,
+      rateLimitStore: unavailableStore,
+      emailSender: noopEmailSender,
+      telegramNotifier: noopTelegramNotifier,
+      enableRateLimit: true,
+      logger: false
+    });
+
+    try {
+      const t0 = performance.now();
+      // Launch 4 concurrent sensitive auth requests + 2 general requests sharing the same readiness timeout
+      const results = await Promise.all([
+        unavailableApp.inject({
+          method: 'POST',
+          url: '/api/auth/sign-in/email',
+          headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+          payload: { email: 'outage@example.com', password: 'StrongPassword#123' }
+        }),
+        unavailableApp.inject({
+          method: 'POST',
+          url: '/api/auth/otp/send',
+          headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+          payload: { email: 'outage@example.com', purpose: 'login' }
+        }),
+        unavailableApp.inject({
+          method: 'POST',
+          url: '/api/auth/telegram/widget',
+          headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+          payload: widgetPayload
+        }),
+        unavailableApp.inject({
+          method: 'GET',
+          url: '/api/menu',
+          headers: { host: 'localhost:5173' }
+        })
+      ]);
+      const elapsedMs = performance.now() - t0;
+
+      // Bounded shared wait: 4 concurrent requests finish around ~1x readyTimeoutMs rather than N*readyTimeoutMs
+      expect(elapsedMs).toBeLessThan(2500);
+      expect(results[0]!.statusCode).toBe(503);
+      expect(results[0]!.json().error.code).toBe('RATE_LIMIT_STORE_UNAVAILABLE');
+      expect(results[1]!.statusCode).toBe(503);
+      expect(results[1]!.json().error.code).toBe('RATE_LIMIT_STORE_UNAVAILABLE');
+      expect(results[2]!.statusCode).toBe(503);
+      expect(results[2]!.json().error.code).toBe('RATE_LIMIT_STORE_UNAVAILABLE');
+      // General storefront traffic still fails open cleanly
+      expect(results[3]!.statusCode).toBe(200);
+      expect(unavailableStore.getDiagnostics().storeErrorsTotal).toBeGreaterThanOrEqual(3);
+    } finally {
+      await unavailableApp.close();
+      await unavailableStore.close();
+      unavailableClient.disconnect();
+    }
+  });
 });

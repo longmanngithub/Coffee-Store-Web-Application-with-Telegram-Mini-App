@@ -50,6 +50,7 @@ export interface OrderNotificationPayload {
   cancelReason?: string | null;
   appBaseUrl?: string;
   throwOnError?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface TelegramNotificationResult {
@@ -68,6 +69,7 @@ export interface OrderIssueAlertPayload {
   message: string;
   appBaseUrl?: string;
   throwOnError?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface TelegramNotifier {
@@ -363,6 +365,7 @@ export class DefaultTelegramNotifier implements TelegramNotifier {
     replyMarkup?: { inline_keyboard: TelegramInlineButton[][] }
   ): Promise<TelegramNotificationResult> {
     try {
+      const timeoutSignal = AbortSignal.timeout(5000);
       const res = await fetch(`https://api.telegram.org/bot${this.botToken}/sendMessage`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -373,7 +376,7 @@ export class DefaultTelegramNotifier implements TelegramNotifier {
           disable_web_page_preview: true,
           ...(replyMarkup ? { reply_markup: replyMarkup } : {})
         }),
-        signal: AbortSignal.timeout(5000)
+        signal: payload.signal ? AbortSignal.any([timeoutSignal, payload.signal]) : timeoutSignal
       });
 
       const body = (await res.json().catch(() => null)) as TelegramApiResponse | null;
@@ -433,6 +436,7 @@ export class DefaultTelegramNotifier implements TelegramNotifier {
 
     if (typeof payload.existingMessageId === 'number' && payload.existingMessageId > 0) {
       try {
+        const timeoutSignal = AbortSignal.timeout(5000);
         const res = await fetch(`https://api.telegram.org/bot${this.botToken}/editMessageText`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -444,7 +448,7 @@ export class DefaultTelegramNotifier implements TelegramNotifier {
             disable_web_page_preview: true,
             ...(replyMarkup ? { reply_markup: replyMarkup } : {})
           }),
-          signal: AbortSignal.timeout(5000)
+          signal: payload.signal ? AbortSignal.any([timeoutSignal, payload.signal]) : timeoutSignal
         });
 
         const body = (await res.json().catch(() => null)) as TelegramApiResponse | null;
@@ -563,7 +567,8 @@ export class DefaultTelegramNotifier implements TelegramNotifier {
         allowsWriteToPm: payload.allowsWriteToPm,
         orderNumber: payload.orderNumber,
         status: 'paid',
-        throwOnError: payload.throwOnError
+        throwOnError: payload.throwOnError,
+        signal: payload.signal
       },
       lines.join('\n'),
       replyMarkup

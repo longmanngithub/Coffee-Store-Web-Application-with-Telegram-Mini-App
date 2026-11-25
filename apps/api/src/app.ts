@@ -177,6 +177,11 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       : new MemoryRateLimitStore());
 
   if (ownsRateLimitStore) {
+    if (rateLimitStore.waitUntilReady && env.NODE_ENV !== 'test') {
+      void rateLimitStore.waitUntilReady().catch((err) => {
+        rateLimitStore.recordStoreError('startup_ready', err);
+      });
+    }
     fastify.addHook('onClose', async () => {
       await rateLimitStore.close();
     });

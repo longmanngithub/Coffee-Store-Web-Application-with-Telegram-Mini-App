@@ -36,6 +36,7 @@ export interface OrderStatusEmailPayload {
   cancelReason?: string | null;
   orderUrl: string;
   throwOnError?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface OrderIssueAlertEmailPayload {
@@ -50,6 +51,7 @@ export interface OrderIssueAlertEmailPayload {
   message: string;
   orderUrl: string;
   throwOnError?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface EmailSender {

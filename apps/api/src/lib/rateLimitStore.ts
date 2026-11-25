@@ -37,6 +37,7 @@ export interface SharedRateLimitStore {
   ): Promise<{ locked: boolean; failures: number; retryAfterSeconds: number }>;
   clearFailures(scope: string, keyMaterial: string): Promise<void>;
   ping(): Promise<{ ok: boolean; latencyMs: number; errorCode?: string }>;
+  waitUntilReady?(timeoutMs?: number): Promise<void>;
   getDiagnostics(): RateLimitStoreDiagnostics;
   recordStoreError(scope: string, err: unknown): void;
   close(): Promise<void>;
@@ -103,6 +104,8 @@ export class RedisRateLimitStore implements SharedRateLimitStore {
   private readonly client: Redis;
   private readonly keyPrefix: string;
   private readonly ownsClient: boolean;
+  private readonly readyTimeoutMs: number;
+  private readyPromise: Promise<void> | null = null;
   private storeErrorsTotal = 0;
   private lastErrorAt: string | null = null;
   private lastErrorCode: string | null = null;
@@ -112,6 +115,7 @@ export class RedisRateLimitStore implements SharedRateLimitStore {
     redisUrl?: string;
     client?: Redis;
     keyPrefix?: string;
+    readyTimeoutMs?: number;
     logger?: { warn: (obj: unknown, msg?: string) => void };
   }) {
     this.keyPrefix = (options.keyPrefix ?? 'kampot:rl').replace(/:+$/, '');
@@ -133,10 +137,105 @@ export class RedisRateLimitStore implements SharedRateLimitStore {
       this.ownsClient = true;
     }
 
+    const clientConnectTimeout = Number(
+      (this.client.options as { connectTimeout?: number } | undefined)?.connectTimeout ?? 2000
+    );
+    const defaultReadyTimeout = Number.isFinite(clientConnectTimeout) && clientConnectTimeout > 0
+      ? Math.min(3000, Math.max(250, clientConnectTimeout + 100))
+      : 2000;
+    this.readyTimeoutMs =
+      options.readyTimeoutMs !== undefined
+        ? Math.min(Math.max(100, Math.floor(options.readyTimeoutMs)), 15_000)
+        : defaultReadyTimeout;
+
     this.client.on('error', (err) => {
       this.recordStoreError('redis_client', err);
       options.logger?.warn({ code: sanitizeErrorCode(err) }, 'Redis rate-limit client error');
     });
+  }
+
+  /**
+   * Shared single-flight readiness wait so concurrent cold-start requests wait
+   * together within a bounded timeout instead of failing immediately with
+   * "Stream isn't writeable" while ioredis finishes its initial handshake.
+   */
+  async waitUntilReady(timeoutMs = this.readyTimeoutMs): Promise<void> {
+    if (this.client.status === 'ready') {
+      return;
+    }
+    if (this.client.status === 'end') {
+      const err = new Error('Redis rate-limit store connection is closed');
+      (err as { code?: string }).code = 'REDIS_CLOSED';
+      throw err;
+    }
+    if (this.readyPromise) {
+      return this.readyPromise;
+    }
+
+    const boundedMs = Math.min(Math.max(50, Math.floor(timeoutMs)), 15_000);
+    const pending = new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        this.client.off('ready', onReady);
+        this.client.off('end', onEnd);
+      };
+
+      const finishOk = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      };
+
+      const finishErr = (code: string, message: string) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const err = new Error(message);
+        (err as { code?: string }).code = code;
+        reject(err);
+      };
+
+      const onReady = () => finishOk();
+      const onEnd = () => finishErr('REDIS_CLOSED', 'Redis connection closed before becoming ready');
+
+      this.client.on('ready', onReady);
+      this.client.on('end', onEnd);
+
+      timer = setTimeout(() => {
+        finishErr('REDIS_READY_TIMEOUT', `Redis client did not become ready within ${boundedMs}ms`);
+      }, boundedMs);
+      if (typeof timer.unref === 'function') {
+        timer.unref();
+      }
+
+      if (this.client.status === 'ready') {
+        finishOk();
+        return;
+      }
+      if (this.client.status === 'end') {
+        finishErr('REDIS_CLOSED', 'Redis rate-limit store connection is closed');
+        return;
+      }
+      if (this.client.status === 'wait') {
+        void this.client.connect().catch(() => {
+          // Connection failures surface via 'error'/'end' or bounded timeout
+        });
+      }
+    }).finally(() => {
+      if (this.readyPromise === pending) {
+        this.readyPromise = null;
+      }
+    });
+
+    this.readyPromise = pending;
+    return pending;
   }
 
   private buildKey(kind: string, scope: string, material: string): string {
@@ -166,6 +265,7 @@ export class RedisRateLimitStore implements SharedRateLimitStore {
     keyMaterial: string,
     windowMs: number
   ): Promise<{ current: number; ttlMs: number }> {
+    await this.waitUntilReady();
     const safeWindowMs = Math.max(1000, Math.floor(windowMs));
     const key = this.buildKey('win', scope, keyMaterial);
     const result = (await this.client.eval(INCR_WINDOW_LUA, 1, key, String(safeWindowMs))) as [
@@ -179,6 +279,7 @@ export class RedisRateLimitStore implements SharedRateLimitStore {
   }
 
   async consumeOneTime(scope: string, tokenMaterial: string, ttlMs: number): Promise<boolean> {
+    await this.waitUntilReady();
     const safeTtlMs = Math.max(60_000, Math.floor(ttlMs));
     const key = this.buildKey('once', scope, tokenMaterial);
     const result = await this.client.set(key, '1', 'PX', safeTtlMs, 'NX');
@@ -189,6 +290,7 @@ export class RedisRateLimitStore implements SharedRateLimitStore {
     scope: string,
     keyMaterial: string
   ): Promise<{ locked: false } | { locked: true; retryAfterSeconds: number }> {
+    await this.waitUntilReady();
     const lockKey = this.buildKey('lock', scope, keyMaterial);
     const pttl = await this.client.pttl(lockKey);
     if (pttl > 0) {
@@ -205,6 +307,7 @@ export class RedisRateLimitStore implements SharedRateLimitStore {
     keyMaterial: string,
     config: { maxFailures: number; windowMs: number; lockoutDurationMs: number }
   ): Promise<{ locked: boolean; failures: number; retryAfterSeconds: number }> {
+    await this.waitUntilReady();
     const failKey = this.buildKey('fail', scope, keyMaterial);
     const lockKey = this.buildKey('lock', scope, keyMaterial);
     const safeWindowMs = Math.max(1000, Math.floor(config.windowMs));
@@ -230,6 +333,7 @@ export class RedisRateLimitStore implements SharedRateLimitStore {
   }
 
   async clearFailures(scope: string, keyMaterial: string): Promise<void> {
+    await this.waitUntilReady();
     const failKey = this.buildKey('fail', scope, keyMaterial);
     const lockKey = this.buildKey('lock', scope, keyMaterial);
     await this.client.del(failKey, lockKey);
@@ -238,6 +342,7 @@ export class RedisRateLimitStore implements SharedRateLimitStore {
   async ping(): Promise<{ ok: boolean; latencyMs: number; errorCode?: string }> {
     const t0 = performance.now();
     try {
+      await this.waitUntilReady();
       const pong = await this.client.ping();
       return {
         ok: pong === 'PONG',

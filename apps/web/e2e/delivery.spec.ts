@@ -30,7 +30,7 @@ test.describe('Modules 27-29 — Delivery & Logistics Browser Walkthrough', () =
     await page.locator('aside').getByRole('link', { name: 'Delivery & Dispatch' }).click();
     await expect(page).toHaveURL(/\/staff\/delivery$/);
     await expect(page.getByRole('heading', { name: /Delivery & Logistics/i })).toBeVisible();
-    await expect(page.getByText(/Live Fleet Map/i)).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Map' }).first()).toBeVisible({ timeout: 15_000 });
 
     // Switch to Zones, Fees & 55-Branch Readiness tab
     await page.getByRole('button', { name: /Zones, Fees & 55-Branch Readiness/i }).click();
@@ -269,11 +269,18 @@ test.describe('Modules 27-29 — Delivery & Logistics Browser Walkthrough', () =
     }
     await expect(driverPage.getByRole('heading', { name: /Driver Workspace/i })).toBeVisible();
     await driverPage.getByRole('button', { name: 'Submit Pre-Shift Check' }).click();
-    await driverPage.getByRole('button', { name: 'available', exact: true }).click();
+    const availabilityGroup = driverPage.getByRole('radiogroup', { name: /Duty Availability/i });
+    await expect(availabilityGroup).toBeVisible();
+    const availableRadio = availabilityGroup.getByRole('radio', { name: 'available', exact: true });
+    await availableRadio.click();
+    await expect(availableRadio).toHaveAttribute('aria-checked', 'true');
     await expect(driverPage.getByText('Passed Today')).toBeVisible();
 
     // 3) Customer adds item, gets eligible delivery quote, creates delivery order in browser
     const customerContext = await browser.newContext({ viewport: { width: 430, height: 860 } });
+    await customerContext.addInitScript((branchId: string) => {
+      window.localStorage.setItem('kampot_pickup_location_id:kampot-coffee', branchId);
+    }, centralBranch.id);
     const custPage = await customerContext.newPage();
     const custErrors: string[] = [];
     custPage.on('pageerror', (e) => custErrors.push(e.message));
@@ -281,12 +288,14 @@ test.describe('Modules 27-29 — Delivery & Logistics Browser Walkthrough', () =
     await custPage.goto('/');
     await custPage.locator('a[href*="/drink/"]').first().click();
     await custPage.getByRole('button', { name: /Add to Cart/i }).click();
+    await custPage.waitForURL(/\/cart/, { timeout: 10_000 });
     await custPage.goto('/checkout');
     const guestBtn = custPage.getByRole('button', { name: 'Continue as Guest' });
     if (await guestBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
       await guestBtn.click();
     }
 
+    await custPage.locator('#pickup-name').waitFor({ state: 'visible', timeout: 10_000 });
     await custPage.locator('#pickup-name').fill('Sokha Customer');
     await custPage.locator('#contact-phone').fill('+855 12 345 678');
     await custPage.getByRole('radio', { name: /Delivery/i }).click();
@@ -335,7 +344,10 @@ test.describe('Modules 27-29 — Delivery & Logistics Browser Walkthrough', () =
     const rowCard = adminPage.locator('div.rounded-2xl', {
       has: adminPage.getByText(`#${targetOrder.orderNumber}`, { exact: true })
     }).first();
-    await rowCard.locator('select').selectOption(driverMemberId);
+    await rowCard.getByRole('combobox', { name: 'Assign or reassign driver' }).click();
+    const driverListbox = adminPage.getByRole('listbox', { name: 'Assign or reassign driver' });
+    await expect(driverListbox).toBeVisible();
+    await driverListbox.getByRole('option', { name: new RegExp(driverDisplay) }).click();
     await rowCard.getByRole('button', { name: 'Assign Driver' }).click();
     await expect(rowCard.getByRole('button', { name: 'Reassign Driver' })).toBeVisible({ timeout: 8000 });
 
@@ -364,8 +376,13 @@ test.describe('Modules 27-29 — Delivery & Logistics Browser Walkthrough', () =
 
     // 6) Customer visits /orders/:id, sees Live badge + Delivery PIN + tests Khmer (EN/KM) UI switch
     await custPage.goto(`/orders/${createdOrderId}`);
-    await expect(custPage.getByTestId('delivery-handoff-pin')).toBeVisible({ timeout: 20_000 });
-    const pinCode = (await custPage.getByTestId('delivery-handoff-pin').textContent())?.trim() ?? '';
+    const pullUpDetailsBtn = custPage.getByRole('button', { name: /Pull up for order details/i });
+    if (await pullUpDetailsBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
+      await pullUpDetailsBtn.click();
+    }
+    const visiblePin = custPage.locator('[data-testid="delivery-handoff-pin"]:visible').first();
+    await expect(visiblePin).toBeVisible({ timeout: 20_000 });
+    const pinCode = (await visiblePin.textContent())?.trim() ?? '';
     expect(pinCode).toMatch(/^\d{6}$/);
     await expect(custPage.getByText('Last updated', { exact: false }).first()).toBeVisible({ timeout: 8000 });
 
@@ -378,7 +395,7 @@ test.describe('Modules 27-29 — Delivery & Logistics Browser Walkthrough', () =
 
     // 7) Driver completes arrival + PIN handoff in UI -> customer order becomes completed & tracking ends
     await driverPage.getByRole('button', { name: 'arrived', exact: true }).click();
-    await driverPage.getByPlaceholder('6-digit PIN').fill(pinCode);
+    await driverPage.getByPlaceholder('000000').fill(pinCode);
     await driverPage.getByRole('button', { name: 'Verify PIN' }).click();
     await expect(driverPage.getByText('delivered', { exact: false }).first()).toBeVisible({ timeout: 10000 });
 

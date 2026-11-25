@@ -330,6 +330,7 @@ export const notificationDeliveries = pgTable(
     availableAt: timestamp('available_at', { withTimezone: true }).defaultNow().notNull(),
     lockedAt: timestamp('locked_at', { withTimezone: true }),
     lockedBy: text('locked_by'),
+    claimToken: text('claim_token'),
     leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }),
     providerMessageId: text('provider_message_id'),
     providerStatus: text('provider_status'),

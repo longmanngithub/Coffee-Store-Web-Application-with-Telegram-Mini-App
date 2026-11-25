@@ -1,6 +1,6 @@
 # System Architecture — Kampot Coffee
 
-> Status: **Single-Business Kampot Coffee Release (Domains 1–7, Delivery & Logistics Modules 27–29, and Production Concurrency Hardening Built & Verified Locally; Migrations `0000`–`0027` [shared/live DB `0018`–`0027`, Redis provisioning, worker runtime & live deploy/delivery activation pending separate approval]; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding, Shared Marketplace, Live Statutory Tax & Unapproved Live Loyalty Accrual Deferred)**
+> Status: **Single-Business Kampot Coffee Release (Domains 1–7, Delivery & Logistics Modules 27–29, and Production Concurrency Hardening Built & Verified Locally; Migrations `0000`–`0028` [shared/live DB `0018`–`0028`, Redis provisioning, worker runtime & live deploy/delivery activation pending separate approval]; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding, Shared Marketplace, Live Statutory Tax & Unapproved Live Loyalty Accrual Deferred)**
 > Scale target: Kampot Coffee (multi-branch Phnom Penh pickup network across 55 locations) across a unified **Telegram Mini App**, **Standalone Web Storefront** (`/`, `/m/kampot-coffee/*`), **Telegram Bot**, and **Staff & Roles Portal** (`/staff/*`, `/m/kampot-coffee/staff/*`).
 > Deployment lock: `ACTIVE_MERCHANT_SLUG=kampot-coffee` resolves all storefront and staff requests strictly to Kampot Coffee (`00000000-0000-4000-8000-000000000001`), blocks foreign merchant selectors across paths/headers/queries/hosts (`404`), bypasses SaaS plan/renewal gating, and deactivates `/api/platform/*` and `/api/discovery/*` (`404 ENDPOINT_DISABLED`).
 
@@ -44,7 +44,7 @@ flowchart TD
     end
 
     subgraph Data["Supabase / PostgreSQL 16 + Redis 7 / Valkey"]
-        DB[("PostgreSQL 16\n(RLS-Enabled Schema +\nDrizzle Migrations 0000–0027 + pg_trgm +\nnotification_deliveries Outbox)")]
+        DB[("PostgreSQL 16\n(RLS-Enabled Schema +\nDrizzle Migrations 0000–0028 + pg_trgm +\nnotification_deliveries Outbox)")]
         REDIS[("Redis 7 / Valkey\n(Shared Rate Limits, Lockouts &\nOne-Time Replay Guards)")]
         STORAGE["Supabase Storage + sharp WebP\n(drink-images: drinks/, foods/, banners/ +\nPrivate Evidence Storage)"]
     end
@@ -133,7 +133,7 @@ telegram-bot/
 │   │       │   ├── loyaltyPassesSchema.ts # Loyalty program configs/wallets/txns/stamps/vouchers/reservations, drink pass plans/purchases/redemptions, payment_settlements & pass_refund_claims
 │   │       │   ├── staffOpsSchema.ts    # Schedules, leave, swaps, kiosks/credentials, immutable punches/corrections, timesheets/exports, tip pools, training/reviews, SOP checklists, maintenance lockouts
 │   │       │   ├── deliveryLogisticsSchema.ts # Delivery defaults, 55-branch configs/zones, addresses, assignments/events, PIN handoff credentials, fleet, OwnTracks devices/latest GPS, expenses
-│   │       │   ├── migrations/          # SQL migrations 0000 through 0027 (incl. durable notification outbox & scheduler_runs)
+│   │       │   ├── migrations/          # SQL migrations 0000 through 0028 (incl. durable notification outbox, worker fencing & scheduler_runs)
 │   │       │   ├── backfillPlatformTenancy.ts # Idempotent Kampot Coffee backfill + reconciliation checks
 │   │       │   ├── grantPlatformOperator.ts # Explicit CLI grant tool for Platform Operators
 │   │       │   ├── drinksCatalog.ts     # 13 categories, 3 promo banners, 160 drink & food items
@@ -214,7 +214,7 @@ Only `apps/web/src/platform/telegram.ts` may access `window.Telegram.WebApp`. Al
 
 ---
 
-## 3. PostgreSQL Schema Specification (Migrations `0000`–`0027`, RLS Enabled)
+## 3. PostgreSQL Schema Specification (Migrations `0000`–`0028`, RLS Enabled)
 
 All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD` cents + converted `KHR` riel snapshots). All domain tables enable PostgreSQL Row-Level Security (`.enableRLS()`) to block unauthorized PostgREST/anon access on Supabase.
 
@@ -244,8 +244,9 @@ All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD
    - `0022_domain7_reporting_indexes.sql` adds non-destructive reporting composite indexes over orders, payment verifications, canonical settlements/pass purchases, inventory movements/FIFO consumptions, loyalty/pass redemptions, register sessions, checklist runs, and repair tickets (additive only; execution on shared/live DB pending approval).
 10. **Delivery & Logistics Schema (`0023`–`0026`):**
    - `0023_delivery_and_logistics.sql`, `0024_delivery_audit_hardening.sql`, `0025_delivery_location_cleanup.sql`, and `0026_delivery_primary_tracking_window.sql` add 14 RLS-enabled tables (`merchant_delivery_defaults`, `branch_delivery_configs`, `branch_delivery_zones`, `customer_delivery_addresses`, `delivery_vehicles`, `driver_profiles`, `delivery_assignments`, `delivery_assignment_events`, `delivery_handoff_credentials`, `driver_tracking_devices`, `driver_latest_locations`, `driver_documents`, `driver_safety_checks`, `driver_expenses`) plus additive delivery snapshot columns on `orders`, retaining `last_accepted_fix_at` on tracking devices, indexing `driver_latest_locations(expires_at)`, and adding `primary_tracking_started_at` on `delivery_assignments`.
-11. **Durable Notification Outbox & Scheduler Telemetry (`0027`):**
+11. **Durable Notification Outbox, Worker Fencing & Scheduler Telemetry (`0027`–`0028`):**
    - `0027_durable_notification_outbox.sql` adds `notification_event_seq`, `orders.telegram_receipt_sequence`, additive durable queue/retry/lease/dedupe columns and `notification_deliveries_dedupe_key_uq` on `notification_deliveries`, plus the RLS-enabled `scheduler_runs` table recording cleanup, expiry, checklist, and notification sweep runs.
+   - `0028_worker_fencing_and_receipt_lock.sql` adds `notification_deliveries.claim_token` for fencing expired worker lease updates and `orders.telegram_receipt_lock_token`, `telegram_receipt_lock_expires_at`, and `telegram_receipt_ambiguous_at` for cross-worker per-order Telegram receipt ordering and ambiguous-timeout reconciliation.
 
 ---
 
@@ -360,6 +361,6 @@ stateDiagram-v2
 ## 11. Security Controls & Production Operations
 
 - **Security Hardening:** Helmet CSP (`frame-ancestors` `'self'`, `https://web.telegram.org`, `https://*.telegram.org`), CORS + CSRF Origin checks, `pino` redaction, Redis/Valkey shared auth rate limiting, lockout & replay protection (failing closed `503 RATE_LIMIT_STORE_UNAVAILABLE` on auth/OTP/Telegram/linking routes when Redis is down in production), `sharp` EXIF stripping & WebP sanitization (`storage.ts`), `DOMPurify` banner sanitization, and PostgreSQL RLS on all application tables.
-- **Durable Notifications & Diagnostics:** Transactionally enqueued PostgreSQL `notification_deliveries` outbox processed by the bounded worker (`apps/api/src/worker.ts` using `FOR UPDATE SKIP LOCKED`, exponential backoff, `dead_letter`, and monotonic `telegram_receipt_sequence` stale-edit guards) alongside PII/credential-free `GET /api/staff/ops/diagnostics` and `POST /api/staff/notifications/:deliveryId/retry`. See [docs/OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md).
+- **Durable Notifications & Diagnostics:** Transactionally enqueued PostgreSQL `notification_deliveries` outbox processed by the bounded worker (`apps/api/src/worker.ts` using `FOR UPDATE SKIP LOCKED`, `claim_token` worker fencing, per-order Telegram receipt lease coordination, exponential backoff, `dead_letter`, sequence-bound ambiguous-timeout & terminal-recovery repairs without advancing `telegram_receipt_sequence`, and monotonic stale-edit guards) alongside PII/credential-free `GET /api/staff/ops/diagnostics` and `POST /api/staff/notifications/:deliveryId/retry`. See [docs/OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md).
 - **Performance:** Gzip response compression (Node server), route-level code splitting (`React.lazy`), `Cache-Control: no-store` on `/api/auth/*`, and `pg_trgm` GIN indexes for fast EN/KM menu & branch filtering.
 - **CI/CD:** GitHub Actions (`.github/workflows/ci.yml`) runs `pnpm typecheck`, `pnpm build`, and `pnpm test` against PostgreSQL 16 on every push/PR to `main`, gating Vercel production deployments.
