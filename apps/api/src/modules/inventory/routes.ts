@@ -278,7 +278,7 @@ export function registerDomain4InventoryRoutes(
     };
   });
 
-  fastify.put('/api/staff/inventory/items', async (request, reply) => {
+  fastify.put('/api/staff/inventory/items', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
       permission: ['catalog.write', 'catalog.availability.toggle', 'merchant.branches.manage']
     });

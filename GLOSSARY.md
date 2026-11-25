@@ -1,8 +1,10 @@
 # Platform & Coffee Ordering Domain
 
-Ubiquitous language for the multi-merchant specialty coffee and bistro pickup platform, anchored in Cambodia-first operations and preserving Kampot Coffee's existing order and branch history.
+Ubiquitous language for the **Kampot Coffee** specialty coffee, bistro, counter pickup, and branch delivery platform anchored in Cambodia-first operations (with multi-tenant schema preserved and `/api/platform/*` / `/api/discovery/*` deactivated in single-business Kampot Coffee mode via `ACTIVE_MERCHANT_SLUG=kampot-coffee`).
 
 ## Tenancy & Platform Administration
+
+> **Deployment Lock Note:** Under the active single-business `kampot-coffee` deployment, `Platform Operator`, `Merchant Application`, `SaaS Plan`, and `Entitlement` remain schema-retained in PostgreSQL (`0000_unified_baseline.sql`) while `/api/platform/*` and `/api/discovery/*` return `404 ENDPOINT_DISABLED` and SaaS plan limits are bypassed.
 
 **Platform Operator**:
 An operator authorized at the global SaaS level to review merchant applications, manage business activation and suspension, and assign SaaS subscriptions.

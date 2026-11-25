@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { and, asc, desc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
 import {
+  ADMIN_TIER_PERMISSIONS,
   DEFAULT_BRANCH_TIMEZONE,
   toBranchLocalDate,
   type BranchDeliveryConfigDto,
@@ -393,33 +394,215 @@ export async function listBranchDriversWithEligibility(
     return m.roleKey === 'driver' || perms.has('delivery.driver.access');
   });
 
-  const results: DriverAvailabilitySummaryDto[] = [];
-  for (const m of driverCandidates) {
-    const evalRes = await evaluateDriverEligibility(db, {
-      merchantId: params.merchantId,
-      membershipId: m.membership.id,
-      branchId: params.branchId,
-      now
-    });
-    results.push({
+  if (driverCandidates.length === 0) {
+    return [];
+  }
+
+  const candidateIds = driverCandidates.map((m) => m.membership.id);
+  const localShiftDate = toBranchLocalDate(now, DEFAULT_BRANCH_TIMEZONE);
+
+  const [
+    defaults,
+    profileRows,
+    scopeRows,
+    shiftRows,
+    activeJobsRows,
+    vehicleRows,
+    docRows,
+    safetyRows
+  ] = await Promise.all([
+    getOrDefaultMerchantDeliveryDefaults(db, params.merchantId),
+    db
+      .select()
+      .from(driverProfiles)
+      .where(
+        and(
+          eq(driverProfiles.merchantId, params.merchantId),
+          inArray(driverProfiles.membershipId, candidateIds)
+        )
+      ),
+    db
+      .select()
+      .from(membershipBranchScopes)
+      .where(inArray(membershipBranchScopes.membershipId, candidateIds)),
+    db
+      .select()
+      .from(staffShifts)
+      .where(
+        and(
+          eq(staffShifts.merchantId, params.merchantId),
+          inArray(staffShifts.membershipId, candidateIds),
+          eq(staffShifts.branchId, params.branchId),
+          eq(staffShifts.status, 'published'),
+          lte(staffShifts.startsAt, now),
+          gte(staffShifts.endsAt, now)
+        )
+      ),
+    db
+      .select({ assignedMembershipId: deliveryAssignments.assignedMembershipId })
+      .from(deliveryAssignments)
+      .where(
+        and(
+          eq(deliveryAssignments.merchantId, params.merchantId),
+          inArray(deliveryAssignments.assignedMembershipId, candidateIds),
+          inArray(deliveryAssignments.status, [...ACTIVE_ASSIGNMENT_STATUSES])
+        )
+      ),
+    db
+      .select()
+      .from(deliveryVehicles)
+      .where(
+        and(
+          eq(deliveryVehicles.merchantId, params.merchantId),
+          eq(deliveryVehicles.status, 'active')
+        )
+      ),
+    db
+      .select()
+      .from(driverDocuments)
+      .where(
+        and(
+          eq(driverDocuments.merchantId, params.merchantId),
+          inArray(driverDocuments.membershipId, candidateIds)
+        )
+      ),
+    db
+      .select()
+      .from(driverSafetyChecks)
+      .where(
+        and(
+          eq(driverSafetyChecks.merchantId, params.merchantId),
+          inArray(driverSafetyChecks.membershipId, candidateIds),
+          eq(driverSafetyChecks.localShiftDate, localShiftDate)
+        )
+      )
+      .orderBy(desc(driverSafetyChecks.checkedAt))
+  ]);
+
+  const profileByMember = new Map(profileRows.map((p) => [p.membershipId, p]));
+  const scopesByMember = new Map<string, Set<string>>();
+  for (const s of scopeRows) {
+    let set = scopesByMember.get(s.membershipId);
+    if (!set) {
+      set = new Set<string>();
+      scopesByMember.set(s.membershipId, set);
+    }
+    set.add(s.branchId);
+  }
+  const activeShiftMembers = new Set(shiftRows.map((s) => s.membershipId));
+  const activeJobsCountByMember = new Map<string, number>();
+  for (const j of activeJobsRows) {
+    if (j.assignedMembershipId) {
+      activeJobsCountByMember.set(
+        j.assignedMembershipId,
+        (activeJobsCountByMember.get(j.assignedMembershipId) ?? 0) + 1
+      );
+    }
+  }
+  const vehicleById = new Map(vehicleRows.map((v) => [v.id, v]));
+  const vehiclesByMember = new Map<string, Array<typeof deliveryVehicles.$inferSelect>>();
+  for (const v of vehicleRows) {
+    if (v.assignedMembershipId) {
+      const list = vehiclesByMember.get(v.assignedMembershipId) ?? [];
+      list.push(v);
+      vehiclesByMember.set(v.assignedMembershipId, list);
+    }
+  }
+  const docsByMember = new Map<string, Array<typeof driverDocuments.$inferSelect>>();
+  for (const d of docRows) {
+    const list = docsByMember.get(d.membershipId) ?? [];
+    list.push(d);
+    docsByMember.set(d.membershipId, list);
+  }
+  const latestSafetyByMember = new Map<string, typeof driverSafetyChecks.$inferSelect>();
+  for (const s of safetyRows) {
+    if (!latestSafetyByMember.has(s.membershipId)) {
+      latestSafetyByMember.set(s.membershipId, s);
+    }
+  }
+
+  return driverCandidates.map((m) => {
+    const reasons: string[] = [];
+    const memberPerms = resolveEffectivePermissionsWithOpa(
+      Array.isArray(m.permissionsJson) ? m.permissionsJson : [],
+      m.roleKey ?? undefined,
+      { stripPlatform: true }
+    );
+    if (!memberPerms.has('delivery.driver.access')) {
+      reasons.push('Staff role lacks delivery.driver.access permission.');
+    }
+    if (
+      m.membership.branchScopeMode === 'selected_branches' &&
+      !scopesByMember.get(m.membership.id)?.has(params.branchId)
+    ) {
+      reasons.push('Driver is not assigned to this branch.');
+    }
+
+    const profile = profileByMember.get(m.membership.id);
+    const availabilityStatus: DriverAvailabilityStatus = profile?.availabilityStatus ?? 'offline';
+    const maxActiveJobs = profile?.maxActiveJobs ?? 2;
+    const activeJobsCount = activeJobsCountByMember.get(m.membership.id) ?? 0;
+
+    if (profile && !profile.isDeliveryEligible) {
+      reasons.push('Driver profile is marked ineligible for delivery.');
+    }
+    if (availabilityStatus !== 'available') {
+      reasons.push(`Driver availability is "${availabilityStatus}" (must be available).`);
+    }
+    if (activeJobsCount >= maxActiveJobs) {
+      reasons.push(`Active job capacity reached (${activeJobsCount}/${maxActiveJobs}).`);
+    }
+
+    const hasActiveShift = activeShiftMembers.has(m.membership.id);
+    if (!hasActiveShift) {
+      reasons.push('No active published shift at this branch right now.');
+    }
+
+    const memberVehicles = vehiclesByMember.get(m.membership.id) ?? [];
+    const selectedVehicle =
+      (profile?.defaultVehicleId ? vehicleById.get(profile.defaultVehicleId) : undefined) ??
+      memberVehicles[0];
+    if (defaults.requireVehicle && !selectedVehicle) {
+      reasons.push('No active assigned vehicle.');
+    }
+
+    const memberDocs = docsByMember.get(m.membership.id) ?? [];
+    const hasExpiredDocuments = memberDocs.some(
+      (d) => d.expiresAt !== null && d.expiresAt.getTime() <= now.getTime()
+    );
+    if (defaults.requireValidDocuments) {
+      if (memberDocs.length === 0) {
+        reasons.push('Missing required driver compliance documents.');
+      } else if (hasExpiredDocuments) {
+        reasons.push('One or more driver compliance documents are expired.');
+      }
+    }
+
+    const latestSafety = latestSafetyByMember.get(m.membership.id);
+    const hasValidSafetyCheck = Boolean(latestSafety?.passed);
+    if (defaults.requirePreshiftSafetyCheck && !hasValidSafetyCheck) {
+      reasons.push('Today’s pre-shift safety check has not been passed.');
+    }
+
+    return {
       membershipId: m.membership.id,
       displayName: m.membership.displayName,
       email: m.membership.email,
-      availabilityStatus: evalRes.availabilityStatus,
-      maxActiveJobs: evalRes.maxActiveJobs,
-      activeJobsCount: evalRes.activeJobsCount,
-      eligible: evalRes.eligible,
-      unavailabilityReasons: evalRes.reasons,
-      hasActiveShift: evalRes.hasActiveShift,
-      hasValidSafetyCheck: evalRes.hasValidSafetyCheck,
-      hasExpiredDocuments: evalRes.hasExpiredDocuments,
-      defaultVehicleId: evalRes.defaultVehicleId,
-      defaultVehicleLabel: evalRes.defaultVehicleLabel,
+      availabilityStatus,
+      maxActiveJobs,
+      activeJobsCount,
+      eligible: reasons.length === 0,
+      unavailabilityReasons: reasons,
+      hasActiveShift,
+      hasValidSafetyCheck,
+      hasExpiredDocuments,
+      defaultVehicleId: selectedVehicle?.id ?? null,
+      defaultVehicleLabel: selectedVehicle
+        ? `${selectedVehicle.makeModel} (${selectedVehicle.plateNumber})`
+        : null,
       pairedDeviceCount: deviceCountByMember.get(m.membership.id) ?? 0
-    });
-  }
-
-  return results;
+    };
+  });
 }
 
 export async function pairDriverTrackingDevice(
@@ -949,6 +1132,86 @@ export async function reviewDriverExpense(
   };
 }
 
+async function assertEligibleDriverTargetForOnboarding(
+  db: DbOrTx,
+  merchantId: string,
+  membershipId: string,
+  roleId: string | null,
+  actorAccess?: ResolvedMerchantAccess
+): Promise<void> {
+  const [targetRole] = roleId
+    ? await db
+        .select({
+          roleKey: merchantRoles.roleKey,
+          permissionsJson: merchantRoles.permissionsJson
+        })
+        .from(merchantRoles)
+        .where(eq(merchantRoles.id, roleId))
+        .limit(1)
+    : [undefined];
+
+  if (
+    targetRole &&
+    (targetRole.roleKey === 'merchant_owner' || targetRole.roleKey === 'branch_manager')
+  ) {
+    throw forbidden(
+      'DRIVER_ONBOARD_ROLE_FORBIDDEN',
+      'Driver onboarding QR cannot be used for owner or manager accounts.'
+    );
+  }
+
+  const targetEffectivePerms = resolveEffectivePermissionsWithOpa(
+    Array.isArray(targetRole?.permissionsJson) ? targetRole.permissionsJson : [],
+    targetRole?.roleKey,
+    { stripPlatform: true }
+  );
+
+  for (const adminPerm of ADMIN_TIER_PERMISSIONS) {
+    if (targetEffectivePerms.has(adminPerm)) {
+      throw forbidden(
+        'DRIVER_ONBOARD_ROLE_FORBIDDEN',
+        'Driver onboarding QR cannot be used for accounts with admin-tier permissions.'
+      );
+    }
+  }
+
+  if (actorAccess && actorAccess.roleKey !== 'merchant_owner') {
+    for (const perm of targetEffectivePerms) {
+      if (!actorAccess.permissions.has(perm)) {
+        throw forbidden(
+          'ROLE_HIERARCHY_DENIED',
+          'You cannot issue a driver onboarding QR for a role with permissions exceeding your own.'
+        );
+      }
+    }
+  }
+
+  const [driverProfile] = await db
+    .select({ id: driverProfiles.id, isDeliveryEligible: driverProfiles.isDeliveryEligible })
+    .from(driverProfiles)
+    .where(
+      and(
+        eq(driverProfiles.merchantId, merchantId),
+        eq(driverProfiles.membershipId, membershipId)
+      )
+    )
+    .limit(1);
+
+  if (driverProfile && !driverProfile.isDeliveryEligible) {
+    throw forbidden(
+      'DRIVER_PROFILE_REQUIRED',
+      'Onboarding QR codes cannot be issued for delivery-ineligible driver profiles.'
+    );
+  }
+
+  if (targetRole?.roleKey !== 'driver' && !driverProfile?.isDeliveryEligible) {
+    throw forbidden(
+      'DRIVER_PROFILE_REQUIRED',
+      'Onboarding QR codes can only be issued for driver role accounts or active driver profiles.'
+    );
+  }
+}
+
 export async function generateDriverOnboardingQr(
   db: AppDb,
   params: {
@@ -963,14 +1226,22 @@ export async function generateDriverOnboardingQr(
     requireActive: true
   });
 
+  if (!member.authUserId) {
+    throw conflict('DRIVER_ACCOUNT_DISABLED', 'Driver membership does not have a linked login account.');
+  }
+
+  await assertEligibleDriverTargetForOnboarding(
+    db,
+    params.merchantId,
+    member.id,
+    member.roleId,
+    params.access
+  );
+
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 10 * 60_000);
   const rawToken = crypto.randomBytes(32).toString('hex');
   const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
-
-  if (!member.authUserId) {
-    throw conflict('DRIVER_ACCOUNT_DISABLED', 'Driver membership does not have a linked login account.');
-  }
 
   await db.transaction(async (tx) => {
     await tx
@@ -1056,6 +1327,13 @@ export async function redeemDriverOnboardingToken(
         'Driver membership or account is inactive.'
       );
     }
+
+    await assertEligibleDriverTargetForOnboarding(
+      tx,
+      tokenRow.merchantId,
+      member.id,
+      member.roleId
+    );
 
     await tx
       .update(driverOnboardingTokens)

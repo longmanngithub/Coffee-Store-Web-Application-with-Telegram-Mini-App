@@ -372,7 +372,7 @@ export function registerAuthRoutes(
     };
   });
 
-  fastify.patch('/api/auth/staff/me', async (request, reply) => {
+  fastify.patch('/api/auth/staff/me', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     setNoStoreHeaders(reply);
     const staffAuth = await authenticateStaff(request);
     const body = parseBody(updateStaffSelfProfileSchema, request.body);
@@ -755,7 +755,7 @@ export function registerAuthRoutes(
     return { ok: true };
   });
 
-  fastify.patch('/api/auth/profile', async (request) => {
+  fastify.patch('/api/auth/profile', { bodyLimit: 4 * 1024 * 1024 }, async (request) => {
     const auth = await authenticateCustomer(request);
     const body = parseBody(updateCustomerProfileSchema, request.body);
     const now = new Date();

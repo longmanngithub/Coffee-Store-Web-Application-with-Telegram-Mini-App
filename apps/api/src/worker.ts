@@ -63,8 +63,16 @@ async function main() {
   });
 
   let shuttingDown = false;
+  let sleepTimer: ReturnType<typeof setTimeout> | null = null;
+  let resolveSleep: (() => void) | null = null;
   const shutdown = (signal: string) => {
     shuttingDown = true;
+    if (sleepTimer) {
+      clearTimeout(sleepTimer);
+      sleepTimer = null;
+    }
+    resolveSleep?.();
+    resolveSleep = null;
     logger.info({ signal }, 'Stopping durable notification worker');
   };
   process.on('SIGINT', () => shutdown('SIGINT'));
@@ -112,9 +120,17 @@ async function main() {
 
       if (shuttingDown) break;
       const sleepMs = claimed >= batchSize ? 100 : pollMs;
-      await new Promise((resolve) => setTimeout(resolve, sleepMs));
+      await new Promise<void>((resolve) => {
+        resolveSleep = resolve;
+        sleepTimer = setTimeout(() => {
+          sleepTimer = null;
+          resolveSleep = null;
+          resolve();
+        }, sleepMs);
+      });
     }
   } finally {
+    emailSender.close();
     await pool.end();
   }
 }

@@ -60,6 +60,7 @@ export interface EmailSender {
   sendOrderStatusEmail(params: OrderStatusEmailPayload): Promise<void>;
   sendOrderIssueAlertEmail(params: OrderIssueAlertEmailPayload): Promise<void>;
   sendGenericEmail?(params: { to: string; subject: string; text: string }): Promise<void>;
+  close?(): void;
 }
 
 function escapeHtml(value: string): string {
@@ -400,7 +401,19 @@ export class DefaultEmailSender implements EmailSender {
     actionUrl: string;
     kind: string;
     throwOnError?: boolean;
+    signal?: AbortSignal;
   }): Promise<void> {
+    if (payload.signal?.aborted) {
+      const reason =
+        payload.signal.reason instanceof Error
+          ? payload.signal.reason
+          : new Error('Email dispatch aborted');
+      if (payload.throwOnError) {
+        throw reason;
+      }
+      return;
+    }
+
     if (!this.transporter) {
       this.logger.info(
         { to: payload.to, subject: payload.subject, url: payload.actionUrl, kind: payload.kind },
@@ -493,7 +506,8 @@ export class DefaultEmailSender implements EmailSender {
       html: content.html,
       actionUrl: params.orderUrl,
       kind: `order_status_${params.status}`,
-      throwOnError: params.throwOnError
+      throwOnError: params.throwOnError,
+      signal: params.signal
     });
   }
 
@@ -506,8 +520,13 @@ export class DefaultEmailSender implements EmailSender {
       html: content.html,
       actionUrl: params.orderUrl,
       kind: 'order_issue_alert',
-      throwOnError: params.throwOnError
+      throwOnError: params.throwOnError,
+      signal: params.signal
     });
+  }
+
+  close(): void {
+    this.transporter?.close();
   }
 }
 

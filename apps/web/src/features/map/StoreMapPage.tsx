@@ -14,6 +14,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { StoreOpenBadge } from '../../design-system/StatusBadge.js';
 import { api } from '../../lib/apiClient.js';
+import { useI18n } from '../../lib/i18n.js';
+import { getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { formatDistanceLabel, haversineKm, type LatLngPoint } from './geo.js';
 import {
   createBranchPopupHtml,
@@ -80,8 +82,9 @@ export function StoreMapPage() {
   const [searching, setSearching] = useState(false);
   const [searchFeedback, setSearchFeedback] = useState<string | null>(null);
 
+  const { locale } = useI18n();
   const storeQuery = useQuery({
-    queryKey: ['store'],
+    queryKey: ['store', getActiveMerchantSlug() ?? 'kampot-coffee', locale],
     queryFn: () => api.store.get(),
     staleTime: 30_000
   });

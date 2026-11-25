@@ -63,5 +63,5 @@ Automated integration tests verify OwnTracks HTTP auth, timestamp-window filteri
 | --- | --- | --- | --- |
 | 1 | Android phone locked in pocket for 3 minutes during active delivery | Location points arrive at `/api/delivery/tracking/owntracks`; measure observed median & max interval (`s`). | _Pending physical Android check_ |
 | 2 | iOS phone with screen locked and Turn-by-Turn navigation open in foreground | Verify OwnTracks keeps posting coordinates every ~15–30s without iOS suspending background HTTP POSTs. | _Pending physical iOS check_ |
-| 3 | Underground parking / 4G signal drop for 2 minutes | Verify OwnTracks pauses/buffers cleanly; stale timestamps beyond `MAX_STALE_INGEST_SECONDS` (600s) or prior completed assignments are safely ignored; 6-digit PIN handoff succeeds cleanly once connectivity resumes. | _Pending field connectivity check_ |
+| 3 | Underground parking / 4G signal drop for 2 minutes | Verify OwnTracks pauses/buffers cleanly; stale timestamps beyond `MAX_STALE_INGEST_SECONDS` (900s) or prior completed assignments are safely ignored; 6-digit PIN handoff succeeds cleanly once connectivity resumes. | _Pending field connectivity check_ |
 | 4 | End-of-shift toggle OFF (`Quiet` / `Offline`) | Verify zero location POSTs arrive once driver switches OwnTracks off-duty. | _Pending end-of-shift device check_ |

@@ -12,6 +12,7 @@ import {
 import type { PickupLocationDto } from '@coffee/shared';
 import { useLocation } from 'react-router';
 import { api } from '../../lib/apiClient.js';
+import { useI18n } from '../../lib/i18n.js';
 import { getMerchantSlugFromPathname } from '../../lib/tenantPath.js';
 import { findNearestBranch, haversineKm, type LatLngPoint } from './geo.js';
 
@@ -56,6 +57,7 @@ function writeStoredLocationId(slug: string, id: string): void {
 
 export function PickupLocationProvider({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
+  const { locale } = useI18n();
   const activeSlug = getMerchantSlugFromPathname(pathname) ?? 'kampot-coffee';
   const initialStoredId = useRef<string | null>(readStoredLocationId(activeSlug));
   const [selectedId, setSelectedId] = useState<string | null>(() => initialStoredId.current);
@@ -71,7 +73,7 @@ export function PickupLocationProvider({ children }: { children: ReactNode }) {
   }, [activeSlug]);
 
   const storeQuery = useQuery({
-    queryKey: ['store', activeSlug],
+    queryKey: ['store', activeSlug, locale],
     queryFn: () => api.store.get(),
     staleTime: 30_000
   });

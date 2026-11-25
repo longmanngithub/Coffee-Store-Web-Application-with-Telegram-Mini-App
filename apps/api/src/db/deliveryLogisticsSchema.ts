@@ -292,6 +292,7 @@ export const deliveryAssignments = pgTable(
       ),
     index('delivery_assignments_branch_status_idx').on(t.merchantId, t.branchId, t.status, t.createdAt),
     index('delivery_assignments_driver_status_idx').on(t.merchantId, t.assignedMembershipId, t.status),
+    index('delivery_assignments_order_created_idx').on(t.orderId, t.createdAt),
     check(
       'delivery_assignments_status_check',
       sql`${t.status} IN ('pending_dispatch', 'assigned', 'collected', 'en_route', 'arrived', 'delivered', 'failed_attempt', 'redelivery_scheduled', 'returning_to_branch', 'returned_to_branch', 'canceled')`

@@ -13,7 +13,7 @@ import {
   RotateCcw,
   Trash2
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CHECKLIST_RECURRENCE_RULES,
   CHECKLIST_TYPES,
@@ -41,6 +41,14 @@ function PrivateEvidencePreview({
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [showPreview, setShowPreview] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -57,9 +65,15 @@ function PrivateEvidencePreview({
     if (!objectUrl) {
       try {
         const blobUrl = await api.staffOps.fetchChecklistEvidenceObjectUrl(evidenceUrl);
+        if (!mountedRef.current) {
+          URL.revokeObjectURL(blobUrl);
+          return;
+        }
         setObjectUrl(blobUrl);
       } catch (err) {
-        setLoadError(formatOpsError(err));
+        if (mountedRef.current) {
+          setLoadError(formatOpsError(err));
+        }
         return;
       }
     }

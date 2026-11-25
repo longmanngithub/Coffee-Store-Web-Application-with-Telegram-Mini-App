@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   hasCoarseAccess,
@@ -26,6 +26,7 @@ import {
   platformRoleAssignments
 } from '../../db/platformTenancySchema.js';
 import { merchants } from '../../db/merchantsSchema.js';
+import { pickupLocations } from '../../db/schema.js';
 import { createAuthMiddleware, type StaffAuthContext } from '../../middleware/auth.js';
 import { requireActiveMerchant, type ResolvedMerchantContext } from '../tenancy/resolver.js';
 
@@ -167,7 +168,13 @@ export async function resolveMerchantAccessForPrincipal(
   }
 ): Promise<ResolvedMerchantAccess | null> {
   const emailLower = params.email.toLowerCase();
-  const candidates = await db
+  const principalPredicates = [
+    sql`lower(${merchantMemberships.email}) = ${emailLower}`,
+    ...(params.authUserId ? [eq(merchantMemberships.authUserId, params.authUserId)] : []),
+    ...(params.staffUserId ? [eq(merchantMemberships.staffUserId, params.staffUserId)] : [])
+  ];
+
+  const [match] = await db
     .select({
       membership: merchantMemberships,
       role: merchantRoles
@@ -177,16 +184,11 @@ export async function resolveMerchantAccessForPrincipal(
     .where(
       and(
         eq(merchantMemberships.merchantId, params.merchantId),
-        eq(merchantMemberships.isActive, true)
+        eq(merchantMemberships.isActive, true),
+        or(...principalPredicates)
       )
-    );
-
-  const match = candidates.find(
-    (c) =>
-      (params.authUserId && c.membership.authUserId === params.authUserId) ||
-      (params.staffUserId && c.membership.staffUserId === params.staffUserId) ||
-      c.membership.email.toLowerCase() === emailLower
-  );
+    )
+    .limit(1);
 
   if (!match) {
     return null;
@@ -390,6 +392,147 @@ export function assertBranchAccess(
 ): void {
   if (!canAccessBranch(access, branchId)) {
     throw new AppError(403, 'BRANCH_ACCESS_DENIED', 'Your role is not scoped to this branch.');
+  }
+}
+
+export function assertCanManageRoleAssignment(
+  actorAccess: ResolvedMerchantAccess,
+  params: {
+    targetRoleKey?: string | null;
+    targetRolePermissions?: Iterable<string>;
+    nextRoleKey?: string | null;
+    nextRolePermissions?: Iterable<string>;
+    isSelfTarget: boolean;
+    roleChanged?: boolean;
+    branchScopeExpanding?: boolean;
+  }
+): void {
+  if (params.isSelfTarget && params.roleChanged) {
+    throw new AppError(400, 'CANNOT_SELF_DEMOTE_OR_DISABLE', 'You cannot change your own role.');
+  }
+  if (params.isSelfTarget && params.branchScopeExpanding) {
+    throw new AppError(403, 'BRANCH_ACCESS_DENIED', 'You cannot expand your own branch scope.');
+  }
+
+  const involvesOwner =
+    params.targetRoleKey === 'merchant_owner' || params.nextRoleKey === 'merchant_owner';
+  if (involvesOwner && actorAccess.roleKey !== 'merchant_owner') {
+    throw new AppError(
+      403,
+      'ROLE_HIERARCHY_DENIED',
+      'Only a merchant owner can assign or manage the merchant_owner role.'
+    );
+  }
+
+  if (actorAccess.roleKey !== 'merchant_owner') {
+    if (params.targetRolePermissions !== undefined) {
+      const targetPerms = resolveEffectivePermissionsWithOpa(
+        params.targetRolePermissions,
+        params.targetRoleKey ?? undefined,
+        { stripPlatform: true }
+      );
+      for (const perm of targetPerms) {
+        if (!actorAccess.permissions.has(perm)) {
+          throw new AppError(
+            403,
+            'ROLE_HIERARCHY_DENIED',
+            'You cannot manage a member whose role holds permissions exceeding your own.'
+          );
+        }
+      }
+    }
+    if (params.nextRolePermissions !== undefined) {
+      const nextPerms = resolveEffectivePermissionsWithOpa(
+        params.nextRolePermissions,
+        params.nextRoleKey ?? undefined,
+        { stripPlatform: true }
+      );
+      for (const perm of nextPerms) {
+        if (!actorAccess.permissions.has(perm)) {
+          throw new AppError(
+            403,
+            'ROLE_HIERARCHY_DENIED',
+            'You cannot assign a role whose permissions exceed your own.'
+          );
+        }
+      }
+    }
+  }
+}
+
+export async function assertValidBranchAssignments(
+  db: AppDb,
+  actorAccess: ResolvedMerchantAccess,
+  branchScopeMode: BranchScopeMode,
+  branchIds: readonly string[] | undefined
+): Promise<void> {
+  if (branchScopeMode === 'all_branches' && actorAccess.branchScopeMode === 'selected_branches') {
+    throw new AppError(
+      403,
+      'BRANCH_ACCESS_DENIED',
+      'Branch-scoped staff cannot assign merchant-wide branch access.'
+    );
+  }
+  if (!branchIds || branchIds.length === 0) {
+    return;
+  }
+  const uniqueBranchIds = Array.from(new Set(branchIds));
+  const validRows = await db
+    .select({ id: pickupLocations.id })
+    .from(pickupLocations)
+    .where(
+      and(
+        eq(pickupLocations.merchantId, actorAccess.merchantId),
+        inArray(pickupLocations.id, uniqueBranchIds)
+      )
+    );
+  if (validRows.length !== uniqueBranchIds.length) {
+    throw new AppError(
+      400,
+      'INVALID_BRANCH_SCOPE',
+      'One or more assigned branches do not belong to this merchant.'
+    );
+  }
+  if (actorAccess.branchScopeMode === 'selected_branches') {
+    const allowed = new Set(actorAccess.allowedBranchIds);
+    for (const branchId of uniqueBranchIds) {
+      if (!allowed.has(branchId)) {
+        throw new AppError(
+          403,
+          'BRANCH_ACCESS_DENIED',
+          'You cannot assign branches outside your own authorized scope.'
+        );
+      }
+    }
+  }
+}
+
+export async function assertActorCanManageMembershipScope(
+  db: AppDb,
+  actorAccess: ResolvedMerchantAccess,
+  targetMembership: { id: string; branchScopeMode: string }
+): Promise<void> {
+  if (actorAccess.branchScopeMode === 'all_branches') {
+    return;
+  }
+  if (targetMembership.branchScopeMode !== 'selected_branches') {
+    throw new AppError(
+      403,
+      'BRANCH_ACCESS_DENIED',
+      'Branch-scoped staff cannot manage merchant-wide members.'
+    );
+  }
+  const scopes = await db
+    .select({ branchId: membershipBranchScopes.branchId })
+    .from(membershipBranchScopes)
+    .where(eq(membershipBranchScopes.membershipId, targetMembership.id));
+  const allowedSet = new Set(actorAccess.allowedBranchIds);
+  if (!scopes.some((s) => allowedSet.has(s.branchId))) {
+    throw new AppError(
+      403,
+      'BRANCH_ACCESS_DENIED',
+      'Target staff member is outside your managed branches.'
+    );
   }
 }
 

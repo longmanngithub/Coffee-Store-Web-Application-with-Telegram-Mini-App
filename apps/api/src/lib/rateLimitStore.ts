@@ -131,8 +131,8 @@ export class RedisRateLimitStore implements SharedRateLimitStore {
         commandTimeout: 2000,
         maxRetriesPerRequest: 1,
         enableOfflineQueue: false,
-        lazyConnect: false,
-        retryStrategy: (times) => Math.min(times * 250, 2000)
+        lazyConnect: Boolean(process.env.VERCEL),
+        retryStrategy: (times) => Math.min(times * 250, 30_000)
       });
       this.ownsClient = true;
     }
@@ -375,7 +375,19 @@ interface MemoryWindowEntry {
 interface MemoryFailureEntry {
   failures: number;
   firstFailureAt: number;
+  windowExpiresAt: number;
   lockedUntil: number | null;
+}
+
+const MEMORY_PRUNE_INTERVAL_MS = 10_000;
+const MEMORY_MAX_ENTRIES = 10_000;
+
+function evictOldestIfOverCap<V>(map: Map<string, V>, maxEntries: number): void {
+  while (map.size > maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
 }
 
 export class MemoryRateLimitStore implements SharedRateLimitStore {
@@ -383,29 +395,39 @@ export class MemoryRateLimitStore implements SharedRateLimitStore {
   private readonly windows = new Map<string, MemoryWindowEntry>();
   private readonly failures = new Map<string, MemoryFailureEntry>();
   private readonly consumed = new Map<string, number>();
+  private lastPruneAt = 0;
   private storeErrorsTotal = 0;
   private lastErrorAt: string | null = null;
   private lastErrorCode: string | null = null;
   private lastErrorScope: string | null = null;
 
   private prune(now: number): void {
-    if (this.windows.size > 5000) {
-      for (const [k, v] of this.windows) {
-        if (v.resetAt <= now) this.windows.delete(k);
+    const dueByTime = now - this.lastPruneAt >= MEMORY_PRUNE_INTERVAL_MS;
+    const overSoftLimit =
+      this.windows.size > 5000 || this.failures.size > 5000 || this.consumed.size > 5000;
+    if (!dueByTime && !overSoftLimit) {
+      return;
+    }
+    this.lastPruneAt = now;
+
+    for (const [k, v] of this.windows) {
+      if (v.resetAt <= now) this.windows.delete(k);
+    }
+    for (const [k, v] of this.failures) {
+      if (
+        (v.lockedUntil !== null && v.lockedUntil <= now) ||
+        (v.lockedUntil === null && v.windowExpiresAt <= now)
+      ) {
+        this.failures.delete(k);
       }
     }
-    if (this.failures.size > 5000) {
-      for (const [k, v] of this.failures) {
-        if (v.lockedUntil !== null && v.lockedUntil <= now) {
-          this.failures.delete(k);
-        }
-      }
+    for (const [k, expiresAt] of this.consumed) {
+      if (expiresAt <= now) this.consumed.delete(k);
     }
-    if (this.consumed.size > 5000) {
-      for (const [k, expiresAt] of this.consumed) {
-        if (expiresAt <= now) this.consumed.delete(k);
-      }
-    }
+
+    evictOldestIfOverCap(this.windows, MEMORY_MAX_ENTRIES);
+    evictOldestIfOverCap(this.failures, MEMORY_MAX_ENTRIES);
+    evictOldestIfOverCap(this.consumed, MEMORY_MAX_ENTRIES);
   }
 
   recordStoreError(scope: string, err: unknown): void {
@@ -492,6 +514,7 @@ export class MemoryRateLimitStore implements SharedRateLimitStore {
     options?: { nowMs?: number }
   ): Promise<{ locked: boolean; failures: number; retryAfterSeconds: number }> {
     const now = options?.nowMs ?? Date.now();
+    this.prune(now);
     const key = `${scope}:${hashScopeKey(keyMaterial)}`;
     const existing = this.failures.get(key);
     if (!existing || now - existing.firstFailureAt > config.windowMs) {
@@ -499,8 +522,10 @@ export class MemoryRateLimitStore implements SharedRateLimitStore {
       this.failures.set(key, {
         failures: 1,
         firstFailureAt: now,
+        windowExpiresAt: now + config.windowMs,
         lockedUntil: locked ? now + config.lockoutDurationMs : null
       });
+      evictOldestIfOverCap(this.failures, MEMORY_MAX_ENTRIES);
       return {
         failures: 1,
         locked,
@@ -509,6 +534,7 @@ export class MemoryRateLimitStore implements SharedRateLimitStore {
     }
 
     existing.failures += 1;
+    existing.windowExpiresAt = Math.max(existing.windowExpiresAt, now + config.windowMs);
     if (existing.failures >= config.maxFailures) {
       existing.lockedUntil = now + config.lockoutDurationMs;
       return {

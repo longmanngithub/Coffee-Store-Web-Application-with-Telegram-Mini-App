@@ -222,7 +222,6 @@ role_mutation_deny_code := "SYSTEM_ROLE_IMMUTABLE" if {
 	input.operation == "assign_member"
 	is_self_target == true
 	role_changed == true
-	target_role_key != "merchant_owner"
 } else := "CANNOT_SELF_DEMOTE_OR_DISABLE" if {
 	input.operation == "remove_member"
 	is_self_target == true

@@ -127,6 +127,9 @@ export const promoBanners = pgTable(
   (t) => [
     uniqueIndex('promo_banners_merchant_slug_uq').on(t.merchantId, t.slug),
     index('promo_banners_sort_idx').on(t.sortOrder),
+    index('promo_banners_merchant_image_path_idx')
+      .on(t.merchantId, t.imagePath)
+      .where(sql`${t.imagePath} IS NOT NULL AND octet_length(${t.imagePath}) <= 2048`),
     check('promo_banners_theme_check', sql`${t.theme} IN ('espresso', 'cream')`),
     check('promo_banners_action_type_check', sql`${t.actionType} IN ('category', 'link')`)
   ]
@@ -404,6 +407,9 @@ export const products = pgTable(
     uniqueIndex('products_merchant_slug_uq').on(t.merchantId, t.slug),
     index('products_merchant_idx').on(t.merchantId),
     index('products_category_sort_idx').on(t.categoryId, t.sortOrder),
+    index('products_merchant_image_path_idx')
+      .on(t.merchantId, t.imagePath)
+      .where(sql`${t.imagePath} IS NOT NULL AND octet_length(${t.imagePath}) <= 2048`),
     check('products_price_non_neg_check', sql`${t.basePriceCents} >= 0`),
     check(
       'products_temperature_mode_check',
@@ -674,6 +680,7 @@ export const orders = pgTable(
   },
   (t) => [
     uniqueIndex('orders_merchant_order_number_uq').on(t.merchantId, t.orderNumber),
+    index('orders_merchant_created_idx').on(t.merchantId, t.createdAt),
     index('orders_merchant_status_idx').on(t.merchantId, t.status, t.createdAt),
     index('orders_merchant_fulfillment_created_idx').on(t.merchantId, t.fulfillmentMode, t.createdAt),
     index('orders_status_created_idx').on(t.status, t.createdAt),

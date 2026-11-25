@@ -18,6 +18,8 @@ export default defineConfig({
     '@fastify/cors',
     '@fastify/helmet',
     '@fastify/rate-limit',
+    '@open-policy-agent/opa-wasm',
+    'sharp',
     /^better-auth/
   ]
 });

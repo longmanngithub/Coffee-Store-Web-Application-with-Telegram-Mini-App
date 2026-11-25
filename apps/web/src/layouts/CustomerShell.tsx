@@ -39,13 +39,18 @@ export function CustomerShell() {
   const isFullBleedRoute = isMapRoute || isOrderDetailRoute;
   const activeMobileTab = getActiveMobileTab(location.pathname);
 
+  const prevMerchantSlugRef = useRef<string | null | undefined>(undefined);
+
   useEffect(() => {
     if (isForeignMerchant) return;
     setExplicitMerchantSlug(merchantSlug);
-    void queryClient.invalidateQueries({ queryKey: ['store'] });
-    void queryClient.invalidateQueries({ queryKey: ['menu'] });
-    void queryClient.invalidateQueries({ queryKey: ['cart'] });
-    void queryClient.invalidateQueries({ queryKey: ['orders'] });
+    if (prevMerchantSlugRef.current !== undefined && prevMerchantSlugRef.current !== merchantSlug) {
+      void queryClient.invalidateQueries({ queryKey: ['store'] });
+      void queryClient.invalidateQueries({ queryKey: ['menu'] });
+      void queryClient.invalidateQueries({ queryKey: ['cart'] });
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
+    }
+    prevMerchantSlugRef.current = merchantSlug;
   }, [merchantSlug, isForeignMerchant, queryClient]);
 
   const toTenant = (p: string) => buildMerchantPath(p, merchantSlug);

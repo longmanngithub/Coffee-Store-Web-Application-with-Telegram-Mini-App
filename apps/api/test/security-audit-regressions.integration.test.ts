@@ -9,12 +9,16 @@ import { reconcileDomain1State } from '../src/db/backfillPlatformTenancy.js';
 import { createDb, type AppDb } from '../src/db/client.js';
 import { runMigrations } from '../src/db/migrate.js';
 import { mediaAssets } from '../src/db/catalogRecipesSchema.js';
+import { driverDocuments } from '../src/db/deliveryLogisticsSchema.js';
 import { KAMPOT_MERCHANT_ID } from '../src/db/merchantsSchema.js';
-import { staffPrivateMediaFiles } from '../src/db/staffOpsSchema.js';
+import { merchantMemberships, merchantRoles } from '../src/db/platformTenancySchema.js';
+import { checklistRunItems, checklistRuns, checklistTemplates, checklistTemplateVersions, staffPrivateMediaFiles } from '../src/db/staffOpsSchema.js';
 import { pickupLocations, products } from '../src/db/schema.js';
 import { seedDatabase } from '../src/db/seed.js';
 import type { EmailSender } from '../src/lib/email.js';
+import { evaluateRoleMutationWithOpa } from '../src/modules/access/opaEngine.js';
 import { generateTotpCode } from '../src/modules/auth/sessionAndMfa.js';
+import { resolveSelfPunchOccurredAt } from '../src/modules/staffOps/attendance.js';
 import {
   parseCutluyWebhookPayload,
   type CutluyGateway,
@@ -193,6 +197,31 @@ describe('CutLuy signed webhook parser regression', () => {
     );
     const parsed = parseCutluyWebhookPayload(rawBody);
     expect(parsed.type).toBe('payment.scanned');
+  });
+});
+
+describe('Security hardening unit regressions', () => {
+  it('rejects forged self-punch timestamps in production while allowing test fixtures in test env', () => {
+    const now = new Date('2026-11-25T10:00:00.000Z');
+    const pastIso = '2026-11-25T05:00:00.000Z';
+
+    expect(() => resolveSelfPunchOccurredAt(pastIso, now, 'production')).toThrow(
+      /current server time/i
+    );
+    expect(resolveSelfPunchOccurredAt(undefined, now, 'production')).toEqual(now);
+    expect(resolveSelfPunchOccurredAt('2026-11-25T10:00:30.000Z', now, 'production')).toEqual(now);
+    expect(resolveSelfPunchOccurredAt(pastIso, now, 'test').toISOString()).toBe(pastIso);
+  });
+
+  it('OPA policy blocks self-promotion to merchant_owner via assign_member', async () => {
+    const decision = await evaluateRoleMutationWithOpa({
+      operation: 'assign_member',
+      isSelfTarget: true,
+      roleChanged: true,
+      targetRoleKey: 'merchant_owner'
+    });
+    expect(decision.allow).toBe(false);
+    expect(decision.denyCode).toBe('CANNOT_SELF_DEMOTE_OR_DISABLE');
   });
 });
 
@@ -456,6 +485,246 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         payload: { email: 'concurrent-otp@coffee.local', code: realCode }
       });
       expect(afterLockout.statusCode).toBe(401);
+    });
+
+    it('blocks privilege escalation, driver onboarding QR takeover, cross-domain media leaks, and unscoped equipment overview', async () => {
+      const adminCookie = await signInWeb(app, env.SEED_ADMIN_EMAIL, env.SEED_ADMIN_PASSWORD);
+      const branches = await db
+        .select()
+        .from(pickupLocations)
+        .where(eq(pickupLocations.merchantId, KAMPOT_MERCHANT_ID));
+      expect(branches.length).toBeGreaterThanOrEqual(2);
+      const branchA = branches[0]!;
+      const branchB = branches[1]!;
+
+      const [ownerRole] = await db
+        .select()
+        .from(merchantRoles)
+        .where(eq(merchantRoles.roleKey, 'merchant_owner'))
+        .limit(1);
+      const [ownerMembership] = await db
+        .select()
+        .from(merchantMemberships)
+        .where(eq(merchantMemberships.email, env.SEED_ADMIN_EMAIL))
+        .limit(1);
+
+      // Owner creates a branch-scoped HR/fleet manager with merchant.team.manage + delivery.fleet.manage on branchA only
+      const hrRoleRes = await app.inject({
+        method: 'POST',
+        url: '/api/staff/roles',
+        headers: { cookie: adminCookie, origin: 'http://localhost:5173' },
+        payload: {
+          name: 'Branch HR & Fleet',
+          permissions: ['merchant.team.manage', 'delivery.fleet.manage', 'catalog.read']
+        }
+      });
+      expect(hrRoleRes.statusCode).toBe(201);
+      const hrRoleId = hrRoleRes.json().role.id as string;
+
+      const hrCreateRes = await app.inject({
+        method: 'POST',
+        url: '/api/staff/users',
+        headers: { cookie: adminCookie, origin: 'http://localhost:5173' },
+        payload: {
+          email: 'branch-hr@coffee.local',
+          displayName: 'Branch HR',
+          password: 'HrPassword#2026!',
+          role: 'staff',
+          roleKey: hrRoleRes.json().role.roleKey,
+          branchScopeMode: 'selected_branches',
+          branchIds: [branchA.id],
+          isActive: true
+        }
+      });
+      expect(hrCreateRes.statusCode).toBe(201);
+      const hrUserId = hrCreateRes.json().user.id as string;
+      const hrCookie = await signInWeb(app, 'branch-hr@coffee.local', 'HrPassword#2026!');
+
+      // 1. Self-promotion to merchant_owner must be rejected on PATCH /api/staff/users/:userId & POST /api/staff/roles/:roleId/members
+      const selfPromoteUserRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/staff/users/${hrUserId}`,
+        headers: { cookie: hrCookie, origin: 'http://localhost:5173' },
+        payload: { roleKey: 'merchant_owner', branchScopeMode: 'all_branches' }
+      });
+      expect([400, 403]).toContain(selfPromoteUserRes.statusCode);
+
+      const selfPromoteRoleRes = await app.inject({
+        method: 'POST',
+        url: `/api/staff/roles/${ownerRole!.id}/members`,
+        headers: { cookie: hrCookie, origin: 'http://localhost:5173' },
+        payload: { userId: hrUserId }
+      });
+      expect([400, 403]).toContain(selfPromoteRoleRes.statusCode);
+
+      // 2. Branch-scoped HR manager cannot reset merchant_owner password or assign another branch
+      const ownerPasswordHijack = await app.inject({
+        method: 'PATCH',
+        url: `/api/staff/users/${ownerMembership!.authUserId}`,
+        headers: { cookie: hrCookie, origin: 'http://localhost:5173' },
+        payload: { password: 'HijackedPassword#2026!' }
+      });
+      expect(ownerPasswordHijack.statusCode).toBe(403);
+
+      const crossBranchCreate = await app.inject({
+        method: 'POST',
+        url: '/api/staff/users',
+        headers: { cookie: hrCookie, origin: 'http://localhost:5173' },
+        payload: {
+          email: 'cross-branch@coffee.local',
+          displayName: 'Cross Branch',
+          password: 'UserPass#2026!',
+          role: 'staff',
+          roleKey: 'barista',
+          branchScopeMode: 'selected_branches',
+          branchIds: [branchB.id],
+          isActive: true
+        }
+      });
+      expect(crossBranchCreate.statusCode).toBe(403);
+
+      // 3. Driver onboarding QR must reject owner/non-driver targets
+      const qrForOwner = await app.inject({
+        method: 'POST',
+        url: `/api/staff/delivery/drivers/${ownerMembership!.id}/onboarding-qr`,
+        headers: { cookie: adminCookie, origin: 'http://localhost:5173' }
+      });
+      expect(qrForOwner.statusCode).toBe(403);
+
+      // 4. Equipment overview without ?branchId must respect selected_branches scope
+      const equipRes = await app.inject({
+        method: 'GET',
+        url: '/api/staff/equipment/overview',
+        headers: { cookie: hrCookie }
+      });
+      expect(equipRes.statusCode).toBe(200);
+      expect(equipRes.json().overview.branchId).toBe(branchA.id);
+
+      // 5. Cross-domain private media isolation (checklist linking driver document & delivery reading checklist media)
+      const [hrMembership] = await db
+        .select()
+        .from(merchantMemberships)
+        .where(eq(merchantMemberships.authUserId, hrUserId))
+        .limit(1);
+
+      const [driverAsset] = await db
+        .insert(mediaAssets)
+        .values({
+          merchantId: KAMPOT_MERCHANT_ID,
+          folder: 'checklists',
+          title: 'Driver License',
+          altText: 'Driver License',
+          mimeType: 'image/png',
+          byteSize: 10,
+          originalUrl: 'private://driver-license'
+        })
+        .returning();
+      const [driverPriv] = await db
+        .insert(staffPrivateMediaFiles)
+        .values({
+          merchantId: KAMPOT_MERCHANT_ID,
+          assetId: driverAsset!.id,
+          branchId: branchA.id,
+          branchOwnershipStatus: 'verified',
+          storageMode: 'db_private',
+          mimeType: 'image/png',
+          contentBase64:
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+        })
+        .returning();
+      await db.insert(driverDocuments).values({
+        merchantId: KAMPOT_MERCHANT_ID,
+        membershipId: hrMembership!.id,
+        branchId: branchA.id,
+        documentType: 'drivers_license',
+        documentNumberMasked: 'DL-***123',
+        privateMediaId: driverPriv!.id
+      });
+
+      const [tpl] = await db
+        .insert(checklistTemplates)
+        .values({
+          merchantId: KAMPOT_MERCHANT_ID,
+          code: 'OPEN-SEC-TEST',
+          title: 'Opening Check',
+          checklistType: 'opening'
+        })
+        .returning();
+      const [tplVer] = await db
+        .insert(checklistTemplateVersions)
+        .values({
+          merchantId: KAMPOT_MERCHANT_ID,
+          templateId: tpl!.id,
+          versionNumber: 1,
+          sopBodyEn: 'Verify counter',
+          itemsJson: [{ itemKey: 'step-1', label: 'Verify counter', requiresEvidence: true, sortOrder: 0 }]
+        })
+        .returning();
+      const [run] = await db
+        .insert(checklistRuns)
+        .values({
+          merchantId: KAMPOT_MERCHANT_ID,
+          branchId: branchA.id,
+          templateId: tpl!.id,
+          templateVersionId: tplVer!.id,
+          templateVersionNumber: 1,
+          sopBodyEnSnapshot: 'Verify counter',
+          localRunDate: '2026-11-25',
+          dueAt: new Date('2026-11-25T12:00:00.000Z')
+        })
+        .returning();
+      await db.insert(checklistRunItems).values({
+        merchantId: KAMPOT_MERCHANT_ID,
+        runId: run!.id,
+        itemKey: 'step-1',
+        labelSnapshot: 'Verify counter',
+        sortOrder: 0,
+        requiresEvidence: true
+      });
+
+      const crossLinkRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/staff/ops/checklists/runs/${run!.id}/items/step-1`,
+        headers: { cookie: adminCookie, origin: 'http://localhost:5173' },
+        payload: { isCompleted: true, evidenceMediaAssetId: driverAsset!.id }
+      });
+      expect(crossLinkRes.statusCode).toBe(403);
+      expect(crossLinkRes.json().error.code).toBe('MEDIA_DOMAIN_MISMATCH');
+
+      // Delivery private-media endpoint must reject an unlinked checklist private media ID
+      const [checklistOnlyAsset] = await db
+        .insert(mediaAssets)
+        .values({
+          merchantId: KAMPOT_MERCHANT_ID,
+          folder: 'checklists',
+          title: 'Checklist Only',
+          altText: 'Checklist Only',
+          mimeType: 'image/png',
+          byteSize: 10,
+          originalUrl: 'private://checklist-only'
+        })
+        .returning();
+      const [checklistOnlyPriv] = await db
+        .insert(staffPrivateMediaFiles)
+        .values({
+          merchantId: KAMPOT_MERCHANT_ID,
+          assetId: checklistOnlyAsset!.id,
+          branchId: branchA.id,
+          branchOwnershipStatus: 'verified',
+          storageMode: 'db_private',
+          mimeType: 'image/png',
+          contentBase64:
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+        })
+        .returning();
+
+      const deliveryReadChecklistRes = await app.inject({
+        method: 'GET',
+        url: `/api/staff/delivery/private-media/${checklistOnlyPriv!.id}`,
+        headers: { cookie: hrCookie }
+      });
+      expect(deliveryReadChecklistRes.statusCode).toBe(404);
+      expect(hrRoleId).toBeTruthy();
     });
   }
 );

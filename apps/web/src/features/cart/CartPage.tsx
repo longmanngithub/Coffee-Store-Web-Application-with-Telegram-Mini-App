@@ -33,7 +33,7 @@ export function CartPage() {
   const navigate = useNavigate();
   const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
   const toTenant = (p: string) => buildMerchantPath(p, merchantSlug);
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const qc = useQueryClient();
   const { isTelegram } = usePlatform();
   const { customer, isLoading: authLoading, continueAsGuest } = useCustomerAuth();
@@ -65,7 +65,7 @@ export function CartPage() {
   });
 
   const storeQuery = useQuery({
-    queryKey: ['store', activeSlug],
+    queryKey: ['store', activeSlug, locale],
     queryFn: () => api.store.get(),
     select: (data) => data.store
   });
@@ -133,7 +133,7 @@ export function CartPage() {
       api.cart.updateItem(itemId, { quantity, ...(branchId ? { branchId } : {}) }),
     onSuccess: (res) => {
       qc.setQueryData(['cart', activeSlug, branchId ?? null], res.cart);
-      void qc.invalidateQueries({ queryKey: ['cart'] });
+      void qc.invalidateQueries({ queryKey: ['cart'], refetchType: 'inactive' });
     },
     onError: (err) => {
       showToast(
@@ -147,7 +147,7 @@ export function CartPage() {
     mutationFn: (itemId: string) => api.cart.removeItem(itemId, branchId ? { branchId } : undefined),
     onSuccess: (res) => {
       qc.setQueryData(['cart', activeSlug, branchId ?? null], res.cart);
-      void qc.invalidateQueries({ queryKey: ['cart'] });
+      void qc.invalidateQueries({ queryKey: ['cart'], refetchType: 'inactive' });
       setRemoveTarget(null);
       showToast('Removed drink from bag');
     },
@@ -164,7 +164,7 @@ export function CartPage() {
       api.cart.removeBundle(bundleInstanceKey, branchId ? { branchId } : undefined),
     onSuccess: (res) => {
       qc.setQueryData(['cart', activeSlug, branchId ?? null], res.cart);
-      void qc.invalidateQueries({ queryKey: ['cart'] });
+      void qc.invalidateQueries({ queryKey: ['cart'], refetchType: 'inactive' });
       setRemoveBundleTarget(null);
       showToast('Removed combo from bag');
     },
@@ -198,7 +198,7 @@ export function CartPage() {
       }),
     onSuccess: (res) => {
       qc.setQueryData(['cart', activeSlug, branchId ?? null], res.cart);
-      void qc.invalidateQueries({ queryKey: ['cart'] });
+      void qc.invalidateQueries({ queryKey: ['cart'], refetchType: 'inactive' });
       setEditingCombo(null);
       setComboEditError(null);
       showToast('Combo updated');

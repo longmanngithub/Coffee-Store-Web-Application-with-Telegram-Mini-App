@@ -167,8 +167,8 @@ export function MyShiftAndKioskTab({ activeBranchId }: { activeBranchId: string 
 
   const buildKioskPairUrl = (token: string) =>
     typeof window !== 'undefined'
-      ? `${window.location.origin}/staff/kiosk?pair=${encodeURIComponent(token)}`
-      : `/staff/kiosk?pair=${encodeURIComponent(token)}`;
+      ? `${window.location.origin}/staff/kiosk#pair=${encodeURIComponent(token)}`
+      : `/staff/kiosk#pair=${encodeURIComponent(token)}`;
 
   const oneClickPairMutation = useMutation({
     mutationFn: async (openQrAfter: boolean) => {

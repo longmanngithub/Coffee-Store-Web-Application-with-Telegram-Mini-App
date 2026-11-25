@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, ne } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   createCustomDomainSchema,
@@ -135,7 +135,12 @@ export function registerStorefrontCmsRoutes(
         db
           .select()
           .from(storefrontPages)
-          .where(eq(storefrontPages.merchantId, merchant.merchantId))
+          .where(
+            and(
+              eq(storefrontPages.merchantId, merchant.merchantId),
+              ne(storefrontPages.status, 'draft')
+            )
+          )
           .orderBy(asc(storefrontPages.title))
       ]);
 

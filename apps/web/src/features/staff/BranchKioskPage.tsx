@@ -12,14 +12,28 @@ import { PAIRED_KIOSK_STORAGE_KEY } from './ops/SchedulesTab.js';
 function consumeInitialPairParam(): string | null {
   if (typeof window === 'undefined') return null;
   const url = new URL(window.location.href);
-  const raw = url.searchParams.get('pair')?.trim() ?? '';
+  let raw = '';
+  let fromHash = false;
+  if (url.hash && url.hash.includes('pair=')) {
+    const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''));
+    raw = hashParams.get('pair')?.trim() ?? '';
+    fromHash = Boolean(raw);
+    hashParams.delete('pair');
+    const nextHash = hashParams.toString();
+    url.hash = nextHash ? `#${nextHash}` : '';
+  }
+  if (!raw) {
+    raw = url.searchParams.get('pair')?.trim() ?? '';
+  }
   if (!raw) return null;
   try {
     window.localStorage.setItem(PAIRED_KIOSK_STORAGE_KEY, raw);
   } catch {
     // ignore storage quota errors
   }
-  url.searchParams.delete('pair');
+  if (!fromHash) {
+    url.searchParams.delete('pair');
+  }
   const nextUrl = `${url.pathname}${url.search ? url.search : ''}${url.hash}`;
   window.history.replaceState({}, '', nextUrl);
   return raw;

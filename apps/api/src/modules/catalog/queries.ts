@@ -720,26 +720,28 @@ export async function loadProductDetailBySlugOrId(
     return null;
   }
 
-  const [branch, overrideRows, scheduledMap, groupMap, recipeMap, availCtx] = await Promise.all([
-    lookup.branchId ? loadPickupLocationById(db, lookup.branchId, merchantId, locale) : null,
-    lookup.branchId
-      ? db
-          .select()
-          .from(branchProductOverrides)
-          .where(
-            and(
-              eq(branchProductOverrides.merchantId, merchantId),
-              eq(branchProductOverrides.branchId, lookup.branchId),
-              eq(branchProductOverrides.productId, row.product.id)
+  const [branch, overrideRows, scheduledMap, groupMap, recipeMap, availCtx, activeDiscountRules] =
+    await Promise.all([
+      lookup.branchId ? loadPickupLocationById(db, lookup.branchId, merchantId, locale) : null,
+      lookup.branchId
+        ? db
+            .select()
+            .from(branchProductOverrides)
+            .where(
+              and(
+                eq(branchProductOverrides.merchantId, merchantId),
+                eq(branchProductOverrides.branchId, lookup.branchId),
+                eq(branchProductOverrides.productId, row.product.id)
+              )
             )
-          )
-          .limit(1)
-      : Promise.resolve([]),
-    loadScheduledPriceChangesForProducts(db, merchantId, [row.product.id]),
-    loadOptionGroupsForProducts(db, [row.product.id], locale),
-    loadRecipeItemsForProducts(db, [row.product.id]),
-    loadBranchAvailabilityContext(db, merchantId, [row.product.id], lookup.branchId)
-  ]);
+            .limit(1)
+        : Promise.resolve([]),
+      loadScheduledPriceChangesForProducts(db, merchantId, [row.product.id]),
+      loadOptionGroupsForProducts(db, [row.product.id], locale),
+      loadRecipeItemsForProducts(db, [row.product.id]),
+      loadBranchAvailabilityContext(db, merchantId, [row.product.id], lookup.branchId),
+      loadActiveMerchantDiscountRules(db, merchantId)
+    ]);
 
   const ov = overrideRows[0];
   const hiddenAtBranch = Boolean(ov && ov.isAvailable === false);
@@ -788,7 +790,6 @@ export async function loadProductDetailBySlugOrId(
     now
   });
 
-  const activeDiscountRules = await loadActiveMerchantDiscountRules(db, merchantId);
   const detail: ProductDetailDto = {
     id: row.product.id,
     merchantId: row.product.merchantId,

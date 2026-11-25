@@ -122,6 +122,16 @@ describe('parseEnv sandbox guard', () => {
       })
     ).toThrow(/REDIS_URL/);
 
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        BETTER_AUTH_SECRET: 'a_very_secure_32_plus_char_secret_key_for_prod',
+        TELEGRAM_WEBHOOK_SECRET: 'prod_telegram_webhook_secret_32chars',
+        REDIS_URL: 'rediss://:secret@valkey.internal:6380'
+      })
+    ).toThrow(/BETTER_AUTH_URL/);
+
     const { COOKIE_SECURE: _omittedCookieSecure, ...prodSourceWithoutCookieSecure } = baseEnv;
     const prod = parseEnv({
       ...prodSourceWithoutCookieSecure,

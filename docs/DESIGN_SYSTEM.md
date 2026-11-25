@@ -1,19 +1,19 @@
 # Design System & UX Specification — Kampot Coffee
 
-> Status: **Implemented & Audited (Production UI)**
-> Audited against: `.agents/skills/apple-design/SKILL.md` and Apple Human Interface Guidelines
+> Status: **Production UI**
+> Grounded in: Apple Human Interface Guidelines & Kampot Coffee Botanical Design System
 > Brand direction: **`Kampot Coffee`** — Natural Kampot botanical emerald + crisp neutral canvas; Brand-first Light + Dark appearance
 
 ---
 
 ## 1. Design Thesis & Point of View
 
-- **Single Job:** Guide a customer from browsing 160 drinks & bistro foods across 55 Phnom Penh branches to a customized, paid pickup order in seconds, then track preparation live until counter pickup.
+- **Single Job:** Guide a customer from browsing 160 drinks & bistro foods across 55 Phnom Penh branches to a customized, paid pickup or delivery order in seconds, then track preparation or courier transit live until verified handoff.
 - **Material Vernacular:** Crisp botanical stone canvas (`#F9FAF8`), pure ceramic cards (`#FFFFFF`), muted foliage frames (`#EEF1EA`), deep espresso-charcoal ink (`#161E19`), and Kampot emerald cedar green (`#007A3D`) with warm roasted-amber price accents (`#D96B1B`). Dark mode shifts cleanly to deep kiln forest (`#0D120F` canvas, `#151C18` elevated cards, `#F2F6F3` crisp bone text, `#1FA362` accent, and `#F4974C` price accent).
 - **Signature Elements:**
-  - **Live Barista Cup Ticket (`CupTicket.tsx`):** Unified modifier stack carried consistently across Drink Configurator → Bag → Checkout → Order Tracker → Staff Pickup Queue.
+  - **Live Barista Cup Ticket (`CupTicket.tsx`):** Unified modifier stack carried consistently across Drink Configurator → Bag → Checkout → Order Tracker → Staff Pickup Queue / KDS.
   - **Concentric Floating Mobile Dock (`CustomerShell.tsx`):** Floating pill dock (`max-w-[344px]`) with sliding active pill indicator and a pop-out circular center **Map** button (`54×54px`).
-  - **Foodpanda-Style Order Tracker & Thermal Receipt Printer (`OrderDetailPage.tsx`, `ReceiptPrinter.tsx`):** Full-bleed interactive OpenFreeMap sheet with draggable detail card, animated SVG status ring (`OrderStatusArtwork.tsx`), **Slide to Confirm Pickup** (`SlideToConfirmPickup.tsx`), and serrated-edge animated thermal receipt popup with native `@media print` styling.
+  - **Order Tracker & Thermal Receipt Printer (`OrderDetailPage.tsx`, `ReceiptPrinter.tsx`):** Full-bleed interactive OpenFreeMap sheet (branch pickup map or live delivery tracking map) with draggable detail card, animated SVG status ring (`OrderStatusArtwork.tsx`), **Slide to Confirm Pickup** (`SlideToConfirmPickup.tsx`, recording non-completing customer acknowledgment alongside 6-digit staff PIN/QR verification), and serrated-edge animated thermal receipt popup with native `@media print` styling.
 - **Purposeful Motion (`global.css`):** Smooth GPU-accelerated transitions (`cardReveal`, `tabPanelEnter`, `dropdownOpen`, `fpProgressSweep`, `receiptPaperFeed`, `skeletonShimmer`) paired with full `@media (prefers-reduced-motion: reduce)` and `@media (prefers-reduced-transparency: reduce)` overrides.
 
 ---
@@ -82,28 +82,39 @@
 - **Mobile & TMA Dock (`<768px`, hidden on `/orders/:orderId`):** Concentric floating pill dock (`Home`, `Orders`, pop-out `Map`, `Bag`, `Account` / `Sign In`).
 
 ### Customer Routes
-1. **`/` (`MenuPage.tsx`):** Store pickup strip with branch switcher (`PickupLocationPickerModal`), `PromoBanner` carousel (`espresso` / `cream` themes), scrollable 13-category tabs + animated `AnimatedSelect` filter, search box, infinite-scroll product grid (`useInfiniteScroll`).
+1. **`/` (`MenuPage.tsx`):** Store pickup strip with branch switcher (`PickupLocationPickerModal`), `PromoBanner` carousel (`espresso` / `cream` themes), `ComboBannerCarousel`, scrollable 13-category tabs + animated `AnimatedSelect` filter, search box, infinite-scroll product grid (`useInfiniteScroll`).
 2. **`/drink/:slug` (`DrinkDetailPage.tsx`):** Two-column desktop / sticky mobile configurator dynamically rendering bound option groups (hiding `Ice Level` and `Salted Cold Foam` when `Hot` is selected), food warming/spread options, barista note (`0/200`), live `CupTicket`, quantity stepper, and `Add to Cart · $X.XX`.
-3. **`/cart` (`CartPage.tsx`):** Server-persisted bag with modifier summaries, quantity steppers, remove action with toast, empty state, and `Continue to Checkout` (delayed sign-in redirect to `/auth?redirect=/checkout` when unauthenticated on Web).
-4. **`/checkout` (`CheckoutPage.tsx`):** Pickup branch summary + switcher, editable `Pickup Name` & required `Contact Phone` (with 1-tap `Use Telegram Phone` in TMA), live ETA estimate (`estimateOrderPrepMinutes`), itemized order summary, and dual payment selector:
+3. **`/combo/:slug` (`ComboDetailPage.tsx`):** Configurable combo bundle builder with slot-level item/modifier selection and live bundle pricing.
+4. **`/cart` (`CartPage.tsx`):** Server-persisted bag with single-item and combo unit cards, modifier summaries, quantity steppers, remove action with toast, empty state, and `Continue to Checkout` (automatic guest session creation or sign-in).
+5. **`/checkout` (`CheckoutPage.tsx`):** `pickup | delivery` fulfillment switcher, branch picker (`PickupLocationPickerModal`) or lazy-loaded delivery address pin picker (`DeliveryAddressPickerModal` + `DeliveryLocationMiniMap`), editable `Pickup Name` & required `Contact Phone` (with 1-tap `Use Telegram Phone` in TMA), live ETA estimate (`estimateOrderPrepMinutes`), promo codes, loyalty points & prepaid Drink Pass redemption, USD/KHR dual currency, and multi-method payment selector:
    - **CutLuy Bakong KHQR (USD):** Renders inline crisp SVG QR (`encodeQrMatrix`), `scanned` indicator, external checkout button, and live SSE auto-redirect on `payment.completed` (with graceful fallback to Stripe Sandbox if unconfigured or quota exceeded).
+   - **Cash / External KHQR / COD:** Counter or delivery handover payment verified by staff (`staff_verified`).
    - **Stripe Sandbox:** `SandboxNotice` banner + expandable test cards + embedded Stripe `PaymentElement`.
-5. **`/map` (`StoreMapPage.tsx`):** Full-bleed **MapLibre GL JS + OpenFreeMap** vector map across all 55 Phnom Penh branches, browser-only GPS nearest-open-branch detection, Nominatim address search, and branch selection cards.
-6. **`/orders` (`OrdersPage.tsx`) & `/orders/:orderId` (`OrderDetailPage.tsx`):** Active/past order cards, Foodpanda-style full-bleed pickup map + draggable bottom sheet / desktop left panel, animated SVG `OrderStatusRing`, Barista Issue Alert notice, **Slide to Confirm Pickup** (`SlideToConfirmPickup.tsx`), `ReceiptPrinter` modal, and TMA `Enable Pickup Alerts` (`requestWriteAccess()`).
-7. **`/auth` (`AuthPage.tsx`, `ForgotPasswordPage.tsx`, `ResetPasswordPage.tsx`):**
-   - Signed-out: Sign In / Create Account tabs, `PasswordStrengthMeter`, **Continue with Telegram** deep-link modal, **Continue with Google**, **Continue with Facebook**, and agreement links to **Terms of Service**, **Privacy Policy**, and **Compliance & Allergens**.
-   - Signed-in: Apple Account-style grouped list (avatar/initials, email verification banner, inline editable contact phone + `Use Telegram Phone`, auth methods, Cross-Platform Account Linking section, and `Legal & Compliance` disclosure rows).
-8. **`/legal/*` (`LegalPage.tsx`):** Bilingual (`EN` / `KH`) legal & compliance hub with mobile tab switcher / desktop sticky sidebar for **Terms of Service** (`/legal/terms`), **Privacy Policy** (`/legal/privacy`), and **Compliance, Cookies & Allergens** (`/legal/compliance`).
+6. **`/map` (`StoreMapPage.tsx`):** Full-bleed **MapLibre GL JS + OpenFreeMap** vector map across all 55 Phnom Penh branches, browser-only GPS nearest-open-branch detection, Nominatim address search, and branch selection cards.
+7. **`/orders` (`OrdersPage.tsx`) & `/orders/:orderId` (`OrderDetailPage.tsx`):** Active/past order cards, reorder diff modal (`ReorderAction`), full-bleed pickup or live delivery tracking map + draggable bottom sheet / desktop left panel, animated SVG `OrderStatusArtwork`, Barista Issue Alert notice, 6-digit Pickup/Delivery PIN & QR card, **Slide to Confirm Pickup** acknowledgment (`SlideToConfirmPickup.tsx`), `ReceiptPrinter` modal, and TMA `Enable Pickup Alerts` (`requestWriteAccess()`).
+8. **`/rewards` (`LoyaltyPage.tsx`):** Loyalty points, stamp cards, claimable reward vouchers, prepaid Drink Passes, and pass purchase history in EN/KH.
+9. **`/pages/:slug` (`StorefrontCmsPage.tsx`):** Published CMS editorial and campaign pages.
+10. **`/auth` (`AuthPage.tsx`, `ForgotPasswordPage.tsx`, `ResetPasswordPage.tsx`):**
+    - Signed-out: Sign In / Create Account tabs, `PasswordStrengthMeter`, Email OTP, **Continue with Telegram** deep-link modal, **Continue with Google**, **Continue with Facebook**, and agreement links to **Terms of Service**, **Privacy Policy**, and **Compliance & Allergens**.
+    - Signed-in: `Account` | `Favorites` tabs, Apple Account-style grouped list (avatar/initials, email verification banner, inline editable contact phone + `Use Telegram Phone`, TOTP MFA setup, active session management, saved delivery addresses, privacy consent/export/anonymization controls, Cross-Platform Account Linking section, and `Legal & Compliance` disclosure rows).
+11. **`/legal/*` (`LegalPage.tsx`):** Bilingual (`EN` / `KH`) legal & compliance hub with mobile tab switcher / desktop sticky sidebar for **Terms of Service** (`/legal/terms`), **Privacy Policy** (`/legal/privacy`), and **Compliance, Cookies & Allergens** (`/legal/compliance`).
 
-### Staff & Admin Portal (`/staff/*` — `StaffShell.tsx`)
-1. **`/staff/login` (`StaffLoginPage.tsx`):** Staff/Admin email/password sign-in.
-2. **`/staff/dashboard` (`StaffDashboardPage.tsx`):** Executive/staff KPI overview, interactive charts, Web vs. Telegram split, queue breakdown, and CutLuy KHQR quota meter.
-3. **`/staff/orders` (`StaffOrdersPage.tsx`):** Live SSE pickup queue (`Paid` | `Preparing` | `Ready for Pickup`), customer contact chips (`tel:` + `@username`), **Alert Customer…** modal with rush presets, atomic progression buttons, and cancel reason modal.
-4. **`/staff/availability` (`StaffAvailabilityPage.tsx`):** Instant Sold-Out / Restock switches across all 160 items, option values, and live makeable servings.
-5. **`/staff/menu` (`StaffMenuPage.tsx`):** Full catalog CRUD, combo bundles, recipe presets, inline modular `OptionCatalogEditor`, and `ImageUploadField` (uploads directly to Supabase Storage or Data URLs).
-6. **`/staff/users` (`StaffUsersPage.tsx`) & `/staff/team` (`StaffTeamPage.tsx`):** Customer directory, KPI cards, platform filters, and team/membership management with first-letter `UserAvatar` fallbacks.
-7. **`/staff/roles` (`StaffRolesPage.tsx`):** Role permissions editor structured as parent modules → indented sub-actions with clean `All` / `Modules` / `Actions` filters and scope tags.
-8. **`/staff/settings` (`StaffSettingsPage.tsx` — Admin):** Store open/closed switch (with pause confirmation), brand settings, searchable 55-branch editor, Telegram bot command sync, CutLuy status, and exchange-rate configuration.
+### Staff & Admin Portal (`/staff/*` — `StaffShell.tsx` & Standalone Kiosk/Onboard)
+1. **`/staff/login` (`StaffLoginPage.tsx`):** Staff/Admin email/password sign-in (with TOTP MFA step when enabled).
+2. **`/staff/dashboard` (`StaffDashboardPage.tsx`):** Executive/staff KPI overview, interactive charts, Web vs. Telegram vs. POS split, queue breakdown, and CutLuy KHQR quota meter.
+3. **`/staff/orders` (`StaffOrdersPage.tsx`):** Live SSE pickup/delivery queue (`Paid` | `Preparing` | `Ready for Pickup` | `Exceptions`), customer contact chips (`tel:` + `@username`), **Alert Customer…** modal, atomic progression buttons, 6-digit PIN/QR handoff verification, and stage-gated cancel/refund modals.
+4. **`/staff/kds` (`StaffKdsPage.tsx`):** Multi-station Kitchen Display System (`espresso_bar`, `cold_bar`, `bakery_kitchen`, `pack_handoff`) with optimistic versioned bumps and reconnect sync.
+5. **`/staff/pos` (`StaffPosPage.tsx`):** Counter POS order entry, cash register session open/close/movements, and Drink vs. Prepaid Pass settlement reconciliation.
+6. **`/staff/availability` (`StaffAvailabilityPage.tsx`):** Instant Sold-Out / Restock switches across all 160 items, option values, live makeable servings, and equipment telemetry/override controls.
+7. **`/staff/inventory` (`StaffInventoryPage.tsx`):** FEFO stock & lots, FIFO cost layers, suppliers & purchase orders, warehouse-to-branch transfers, batch prep, physical counts, and waste logs.
+8. **`/staff/menu` (`StaffMenuPage.tsx`):** Full catalog CRUD, combo bundles, recipe presets, inline modular `OptionCatalogEditor`, `StaffDiscountManagerPanel`, CMS pages, and `ImageUploadField` (uploads directly to Supabase Storage or Data URLs).
+9. **`/staff/loyalty` (`StaffLoyaltyPage.tsx`):** Loyalty program configuration, pass plan management, cash/KHQR pass payment verification, and refund claims.
+10. **`/staff/operations` (`StaffOperationsPage.tsx`) & `/staff/kiosk` (`BranchKioskPage.tsx`):** Scheduling, leave/swaps, attendance & external payroll exports, tip pools, training & performance reviews, versioned SOP checklists, equipment maintenance lockouts, and dedicated paired branch tablet PIN/QR punch kiosk.
+11. **`/staff/delivery` (`StaffDeliveryDispatchPage.tsx`), `/staff/driver` (`StaffDriverWorkspacePage.tsx`) & `/staff/driver-onboard` (`StaffDriverOnboardPage.tsx`):** Branch delivery dispatch map & fleet management, OwnTracks device pairing, mobile driver job workspace, and one-time driver QR onboarding.
+12. **`/staff/reports` (`StaffReportsPage.tsx`):** Server-side ICT sales, operations, inventory/FIFO margin, demand forecast, and delivery reports with paginated PII-redacted drilldowns and formula-safe CSV exports.
+13. **`/staff/users` (`StaffUsersPage.tsx`) & `/staff/team` (`StaffTeamPage.tsx`):** Customer directory, KPI cards, platform filters, and team/membership management with first-letter `UserAvatar` fallbacks.
+14. **`/staff/roles` (`StaffRolesPage.tsx`):** OPA RBAC role permissions editor structured as parent modules → indented sub-actions with `All` / `Modules` / `Actions` filters and scope tags.
+15. **`/staff/settings` (`StaffSettingsPage.tsx` — Admin):** Store open/closed switch (with pause confirmation), brand settings, searchable 55-branch editor, Telegram bot command sync, CutLuy status, and exchange-rate configuration.
 
 ---
 

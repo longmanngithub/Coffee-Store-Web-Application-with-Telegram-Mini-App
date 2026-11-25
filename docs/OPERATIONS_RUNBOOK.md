@@ -10,7 +10,7 @@
 ### Configuration
 | Environment Variable | Required in Production | Default | Description |
 |---|---|---|---|
-| `REDIS_URL` | **Yes** (`parseEnv` fails fast if unset/placeholder when `NODE_ENV=production`) | — | Redis 7+ or Valkey connection string (`redis://...` or TLS `rediss://...`). |
+| `REDIS_URL` | **Yes** (`parseEnv` fails fast if unset/placeholder when `NODE_ENV=production`) | — | Redis 7+ or Valkey TCP connection string (`redis://...` or TLS `rediss://...`). If provisioning Upstash via Vercel Marketplace, copy the `rediss://` TCP URL rather than `https://` REST URLs. |
 | `REDIS_KEY_PREFIX` | No | `kampot:rl` | Namespace prefix prepended to all rate-limit, lockout, and one-time replay keys. |
 
 ### Key Hygiene & Atomicity
@@ -58,8 +58,8 @@ node apps/api/dist/worker.js
 ```
 You may run multiple stateless worker instances safely: claims use `SELECT ... FOR UPDATE SKIP LOCKED`, hold short DB transactions only for claiming and final state updates, perform Telegram/SMTP calls outside transactions, reclaim crashed workers automatically after `lease_expires_at`, retry transient errors/timeouts with exponential backoff + jitter (up to `max_attempts = 5`), and transition non-retryable or exhausted failures to `status = 'dead_letter'`.
 
-**Serverless / Cron Fallback (`vercel.json` / External Scheduler):**
-If running without a persistent background worker process, schedule `POST /api/internal/cron/process-notifications` every 1 minute with `Authorization: Bearer $CRON_SECRET`.
+**Serverless / Cron Fallback (External `POST` Scheduler):**
+If running without a persistent background worker process, schedule `POST /api/internal/cron/process-notifications` every 1 minute with `Authorization: Bearer $CRON_SECRET` (or `x-cron-secret: $CRON_SECRET`). Note that `/api/internal/cron/process-notifications` accepts `POST` only (legacy Vercel `crons` issue `GET` requests).
 
 ---
 

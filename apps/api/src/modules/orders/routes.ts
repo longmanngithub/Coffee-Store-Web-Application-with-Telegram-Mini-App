@@ -827,6 +827,23 @@ export function registerOrderRoutes(
               `Discount "${applied.name}" has reached its redemption cap.`
             );
           }
+          if (lockedRule && lockedRule.maxPerCustomer !== null && auth.customerId) {
+            const [custCountRow] = await tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(menuDiscountRedemptions)
+              .where(
+                and(
+                  eq(menuDiscountRedemptions.discountId, applied.discountId),
+                  eq(menuDiscountRedemptions.customerId, auth.customerId)
+                )
+              );
+            if ((custCountRow?.count ?? 0) >= lockedRule.maxPerCustomer) {
+              throw conflict(
+                'PROMO_LIMIT_REACHED',
+                `You have already reached the per-customer redemption limit for "${applied.name}".`
+              );
+            }
+          }
           await tx
             .update(menuDiscounts)
             .set({

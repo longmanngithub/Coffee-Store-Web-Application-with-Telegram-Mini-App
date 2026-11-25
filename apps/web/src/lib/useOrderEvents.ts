@@ -139,40 +139,44 @@ function useSseStream(
         const decoder = new TextDecoder();
         let buffer = '';
 
-        while (!cancelled) {
-          const { done, value } = await reader.read();
-          if (done) break;
+        try {
+          while (!cancelled) {
+            const { done, value } = await reader.read();
+            if (done) break;
 
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split('\n\n');
-          buffer = frames.pop() ?? '';
+            buffer += decoder.decode(value, { stream: true });
+            const frames = buffer.split('\n\n');
+            buffer = frames.pop() ?? '';
 
-          for (const frame of frames) {
-            if (!frame.trim() || frame.startsWith(':')) continue;
+            for (const frame of frames) {
+              if (!frame.trim() || frame.startsWith(':')) continue;
 
-            let eventName = 'message';
-            const dataLines: string[] = [];
+              let eventName = 'message';
+              const dataLines: string[] = [];
 
-            for (const line of frame.split('\n')) {
-              if (line.startsWith('event:')) {
-                eventName = line.slice(6).trim();
-              } else if (line.startsWith('data:')) {
-                dataLines.push(line.slice(5).trim());
+              for (const line of frame.split('\n')) {
+                if (line.startsWith('event:')) {
+                  eventName = line.slice(6).trim();
+                } else if (line.startsWith('data:')) {
+                  dataLines.push(line.slice(5).trim());
+                }
               }
-            }
 
-            if (
-              (eventName === 'order.created' || eventName === 'order.updated') &&
-              dataLines.length > 0
-            ) {
-              try {
-                const payload = JSON.parse(dataLines.join('\n')) as OrderRealtimePayload;
-                onEventRef.current(payload);
-              } catch {
-                // Ignore malformed JSON frames.
+              if (
+                (eventName === 'order.created' || eventName === 'order.updated') &&
+                dataLines.length > 0
+              ) {
+                try {
+                  const payload = JSON.parse(dataLines.join('\n')) as OrderRealtimePayload;
+                  onEventRef.current(payload);
+                } catch {
+                  // Ignore malformed JSON frames.
+                }
               }
             }
           }
+        } finally {
+          void reader.cancel().catch(() => {});
         }
 
         if (!cancelled) {

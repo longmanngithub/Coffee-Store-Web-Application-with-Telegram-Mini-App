@@ -93,7 +93,9 @@ export function StorefrontCmsPage() {
               <div>
                 <Link
                   to={
-                    section.ctaHref.startsWith('/')
+                    section.ctaHref.startsWith('/') &&
+                    !section.ctaHref.startsWith('//') &&
+                    !section.ctaHref.startsWith('/\\')
                       ? toTenant(section.ctaHref)
                       : toTenant('/')
                   }

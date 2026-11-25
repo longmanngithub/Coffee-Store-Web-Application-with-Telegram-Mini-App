@@ -12,7 +12,7 @@ import {
   Lock,
   Truck
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   formatKhrRiel,
   formatUsdCents,
@@ -94,6 +94,18 @@ export function StaffReportsPage() {
   const [currencyMode, setCurrencyMode] = useState<CurrencyDisplayMode>('both');
   const [exportError, setExportError] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+  const blobCleanupsRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    const cleanups = blobCleanupsRef.current;
+    return () => {
+      for (const [url, timer] of cleanups) {
+        window.clearTimeout(timer);
+        URL.revokeObjectURL(url);
+      }
+      cleanups.clear();
+    };
+  }, []);
 
   const [definitionsOpen, setDefinitionsOpen] = useState(false);
   const [drilldownKind, setDrilldownKind] = useState<ReportingDrilldownKind | null>(null);
@@ -248,7 +260,11 @@ export function StaffReportsPage() {
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+      const timer = window.setTimeout(() => {
+        blobCleanupsRef.current.delete(blobUrl);
+        URL.revokeObjectURL(blobUrl);
+      }, 5000);
+      blobCleanupsRef.current.set(blobUrl, timer);
     } catch (err) {
       setExportError(err instanceof Error ? err.message : 'Unable to export CSV.');
     } finally {

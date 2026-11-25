@@ -151,7 +151,8 @@ async function evaluateWithHttpOrWasm<T>(
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ input })
+    body: JSON.stringify({ input }),
+    signal: AbortSignal.timeout(3_000)
   });
 
   if (!response.ok) {

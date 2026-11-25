@@ -1,6 +1,6 @@
 # Compliance, Cookies & Allergens — Kampot Coffee
 
-> **Effective Date:** November 21, 2026  
+> **Effective Date:** November 25, 2026  
 > **Operator:** Kampot Coffee, Phnom Penh, Kingdom of Cambodia  
 > **In-App Route:** `/legal/compliance`
 
@@ -13,11 +13,12 @@ This document summarizes Kampot Coffee's cookie and local storage usage, food an
 | Area | Policy & Technical Control |
 |---|---|
 | **Cookies** | Strictly essential authentication cookies only — zero advertising or third-party tracking pixels |
-| **Local Storage** | Single preference key: `kampot_pickup_location_id` (preferred Phnom Penh branch) |
-| **Payment Environment** | Stripe Sandbox (`pk_test_` / `sk_test_` enforced fail-fast) & optional CutLuy Bakong KHQR (USD) |
-| **GPS Geolocation** | Optional, strictly browser-side distance sorting — never transmitted or saved to server |
+| **Local Storage** | Preference keys: `kampot_pickup_location_id` (branch), `kampot_locale` (`en`/`kh`), plus `kampot_branch_kiosk_token` on paired staff kiosks |
+| **Payment Environment** | Stripe Sandbox (`pk_test_` / `sk_test_` enforced fail-fast), optional CutLuy Bakong KHQR (USD), and staff-verified Cash / External KHQR |
+| **GPS Geolocation** | Browser-only distance sorting on `/map`; delivery dropoff pins stored only when customer saves/submits a delivery address; driver OwnTracks GPS stores only a single TTL-bounded latest coordinate |
+| **Rate Limits & Lockouts** | Redis / Valkey shared store (`REDIS_URL`) using SHA-256 hashed scope keys |
 | **Map Engine** | OpenFreeMap + MapLibre GL JS (OpenMapTiles schema & OpenStreetMap data under ODbL) |
-| **Database & Media Storage** | PostgreSQL with Row-Level Security (RLS) enabled on all application tables; Supabase Storage CDN for media |
+| **Database & Media Storage** | PostgreSQL with Row-Level Security (RLS) enabled on all application tables; Supabase Storage CDN (`drink-images`) + private staff evidence storage (`db_private` / dedicated private bucket) |
 
 ---
 
@@ -56,8 +57,8 @@ We do **not** use advertising pixels, cross-site behavioral trackers, or third-p
 ## 5. Telegram Mini App & Messaging Consent
 
 - **Cryptographic `initData` Verification:** Telegram Mini App requests are verified using `HMAC-SHA256("WebAppData", TELEGRAM_BOT_TOKEN)` with constant-time comparison and configurable replay expiration (`TELEGRAM_INIT_DATA_MAX_AGE_SECONDS`, default `900` seconds).
-- **Opt-In Direct Messaging:** Automated Telegram order receipts (`notifyAndPersistOrderReceipt`) and Barista Issue Alerts (`notifyOrderIssueChannels`) are sent **only** when `allows_write_to_pm` is `true` (granted via Telegram's `requestWriteAccess()` prompt or direct `/start` interaction with the bot).
-- **CSP & Frame Embedding:** Helmet configures `Content-Security-Policy` `frame-ancestors` strictly to `'self'`, `https://web.telegram.org`, and `https://*.telegram.org` alongside `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`.
+- **Opt-In Direct Messaging:** Automated Telegram order receipts and Barista Issue Alerts (enqueued transactionally into the durable PostgreSQL `notification_deliveries` outbox and dispatched by the bounded worker) are sent **only** when `allows_write_to_pm` is `true` (granted via Telegram's `requestWriteAccess()` prompt or direct `/start` interaction with the bot).
+- **CSP & Frame Embedding:** Both `vercel.json` (SPA responses) and `@fastify/helmet` (API responses) enforce `Content-Security-Policy` `frame-ancestors` strictly to `'self'`, `https://web.telegram.org`, and `https://*.telegram.org` alongside `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`.
 
 ---
 

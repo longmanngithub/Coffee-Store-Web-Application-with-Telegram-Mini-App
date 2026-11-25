@@ -23,11 +23,25 @@ async function main() {
   const { db, pool } = createDb(env.DATABASE_URL);
   const app = await buildApp({ env, db });
 
+  let shuttingDown = false;
   const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     app.log.info({ signal }, 'Shutting down Kampot Coffee API server');
-    await app.close();
-    await pool.end();
-    process.exit(0);
+    const forceTimer = setTimeout(() => {
+      app.log.error('Forced API server exit after shutdown timeout');
+      process.exit(1);
+    }, 10_000);
+    forceTimer.unref();
+    try {
+      await app.close();
+      await pool.end();
+      clearTimeout(forceTimer);
+      process.exit(0);
+    } catch (err) {
+      app.log.error(err, 'Error during API server shutdown');
+      process.exit(1);
+    }
   };
 
   process.on('SIGINT', () => {

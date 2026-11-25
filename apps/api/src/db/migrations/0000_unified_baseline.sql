@@ -11932,5 +11932,13 @@ ALTER TABLE public.training_modules ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_mfa_configs ENABLE ROW LEVEL SECURITY;
 
 --
+-- Pre-production hot-path indexes
+--
+CREATE INDEX IF NOT EXISTS orders_merchant_created_idx ON public.orders USING btree (merchant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS delivery_assignments_order_created_idx ON public.delivery_assignments USING btree (order_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS products_merchant_image_path_idx ON public.products USING btree (merchant_id, image_path) WHERE image_path IS NOT NULL AND octet_length(image_path) <= 2048;
+CREATE INDEX IF NOT EXISTS promo_banners_merchant_image_path_idx ON public.promo_banners USING btree (merchant_id, image_path) WHERE image_path IS NOT NULL AND octet_length(image_path) <= 2048;
+
+--
 -- PostgreSQL database dump complete
 --

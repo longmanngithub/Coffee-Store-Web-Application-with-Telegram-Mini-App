@@ -55,6 +55,32 @@ import {
   loadBranchNameMap
 } from './helpers.js';
 
+const SELF_PUNCH_MAX_CLOCK_SKEW_MS = 120_000;
+
+export function resolveSelfPunchOccurredAt(
+  rawOccurredAt: string | undefined,
+  now: Date,
+  nodeEnv: string
+): Date {
+  if (!rawOccurredAt) {
+    return now;
+  }
+  const parsed = new Date(rawOccurredAt);
+  if (Number.isNaN(parsed.getTime())) {
+    throw badRequest('INVALID_PUNCH_TIME', 'Invalid punch timestamp.');
+  }
+  if (nodeEnv === 'test') {
+    return parsed;
+  }
+  if (Math.abs(parsed.getTime() - now.getTime()) > SELF_PUNCH_MAX_CLOCK_SKEW_MS) {
+    throw badRequest(
+      'INVALID_PUNCH_TIME',
+      'Self-service punches must use current server time.'
+    );
+  }
+  return now;
+}
+
 async function requireKioskTerminal(
   db: AppDb,
   merchantId: string,
@@ -976,7 +1002,7 @@ export function registerStaffOpsAttendanceRoutes(
       linkedRegisterSessionId: body.linkedRegisterSessionId,
       idempotencyKey: body.idempotencyKey,
       note: body.note,
-      occurredAt: body.occurredAt ? new Date(body.occurredAt) : undefined
+      occurredAt: resolveSelfPunchOccurredAt(body.occurredAt, new Date(), env.NODE_ENV)
     });
 
     return reply.status(result.idempotentReplay ? 200 : 201).send({
@@ -1278,6 +1304,13 @@ export function registerStaffOpsAttendanceRoutes(
       });
       if (!scoped) return;
       const merchantId = scoped.merchant.merchantId;
+      if (
+        !branchId &&
+        scoped.access.branchScopeMode === 'selected_branches' &&
+        scoped.access.allowedBranchIds.length === 0
+      ) {
+        return { flaggedCount: 0, entryIds: [] };
+      }
       const policy = await getOrCreateStaffOpsPolicy(db, merchantId);
       const now = body.asOf ? new Date(body.asOf) : new Date();
 

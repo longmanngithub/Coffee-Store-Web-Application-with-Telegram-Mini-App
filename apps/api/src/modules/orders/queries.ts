@@ -108,36 +108,25 @@ export async function loadOrdersDtos(
   }
 
   const orderIds = orderRows.map((o) => o.id);
-
-  const itemRows = await db
-    .select()
-    .from(orderItems)
-    .where(inArray(orderItems.orderId, orderIds));
-
-  const itemIds = itemRows.map((i) => i.id);
-  const optionRows =
-    itemIds.length > 0
-      ? await db
-          .select()
-          .from(orderItemOptions)
-          .where(inArray(orderItemOptions.orderItemId, itemIds))
-      : [];
-
-  const paymentRows = await db
-    .select()
-    .from(payments)
-    .where(inArray(payments.orderId, orderIds))
-    .orderBy(desc(payments.createdAt));
-
-  const eventRows = filter.includeEvents
-    ? await db
-        .select()
-        .from(orderStatusEvents)
-        .where(inArray(orderStatusEvents.orderId, orderIds))
-        .orderBy(asc(orderStatusEvents.createdAt))
+  const merchantIds = Array.from(new Set(orderRows.map((o) => o.merchantId)));
+  const customerIds = Array.from(new Set(orderRows.map((o) => o.customerId)));
+  const hasDeliveryOrders = orderRows.some((o) => o.fulfillmentMode === 'delivery');
+  const deliveryOrderIds = hasDeliveryOrders
+    ? orderRows.filter((o) => o.fulfillmentMode === 'delivery').map((o) => o.id)
     : [];
+  const needsQueueEta = orderRows.some(
+    (o) => o.status === 'pending_payment' || o.status === 'paid' || o.status === 'preparing'
+  );
+  const branchIdsForEta = Array.from(
+    new Set(orderRows.map((o) => o.pickupLocationId).filter((v): v is string => Boolean(v)))
+  );
+  const allOrdersHaveBranch =
+    branchIdsForEta.length > 0 && orderRows.every((o) => Boolean(o.pickupLocationId));
 
   const [
+    itemRows,
+    paymentRows,
+    eventRows,
     credentialRows,
     ticketRows,
     packagingRows,
@@ -145,8 +134,24 @@ export async function loadOrdersDtos(
     exceptionRows,
     refundRows,
     deliveryAssignmentsMap,
-    deliveryCredRows
+    deliveryCredRows,
+    customerContactRows,
+    tgIdentityRows,
+    activeQueueRows
   ] = await Promise.all([
+    db.select().from(orderItems).where(inArray(orderItems.orderId, orderIds)),
+    db
+      .select()
+      .from(payments)
+      .where(inArray(payments.orderId, orderIds))
+      .orderBy(desc(payments.createdAt)),
+    filter.includeEvents
+      ? db
+          .select()
+          .from(orderStatusEvents)
+          .where(inArray(orderStatusEvents.orderId, orderIds))
+          .orderBy(asc(orderStatusEvents.createdAt))
+      : Promise.resolve([]),
     db
       .select()
       .from(orderPickupCredentials)
@@ -170,31 +175,86 @@ export async function loadOrdersDtos(
     db
       .select()
       .from(orderExceptions)
-      .where(inArray(orderExceptions.orderId, orderIds))
+      .where(
+        and(inArray(orderExceptions.merchantId, merchantIds), inArray(orderExceptions.orderId, orderIds))
+      )
       .orderBy(desc(orderExceptions.createdAt)),
     db
       .select()
       .from(orderRefunds)
-      .where(inArray(orderRefunds.orderId, orderIds))
+      .where(and(inArray(orderRefunds.merchantId, merchantIds), inArray(orderRefunds.orderId, orderIds)))
       .orderBy(desc(orderRefunds.createdAt)),
-    hydrateDeliveryAssignmentsByOrderIds(db, orderIds),
-    db
-      .select()
-      .from(deliveryHandoffCredentials)
-      .where(inArray(deliveryHandoffCredentials.orderId, orderIds))
-      .orderBy(desc(deliveryHandoffCredentials.createdAt))
+    deliveryOrderIds.length > 0
+      ? hydrateDeliveryAssignmentsByOrderIds(db, deliveryOrderIds)
+      : Promise.resolve(new Map()),
+    deliveryOrderIds.length > 0
+      ? db
+          .select()
+          .from(deliveryHandoffCredentials)
+          .where(inArray(deliveryHandoffCredentials.orderId, deliveryOrderIds))
+          .orderBy(desc(deliveryHandoffCredentials.createdAt))
+      : Promise.resolve([]),
+    customerIds.length > 0
+      ? db
+          .select({
+            customerId: customers.id,
+            customerPhone: customers.phone,
+            userEmail: authUsers.email,
+            userPhone: authUsers.phone
+          })
+          .from(customers)
+          .leftJoin(authUsers, eq(customers.betterAuthUserId, authUsers.id))
+          .where(inArray(customers.id, customerIds))
+      : Promise.resolve([]),
+    customerIds.length > 0
+      ? db
+          .select({
+            customerId: authIdentities.customerId,
+            telegramUsername: authIdentities.telegramUsername,
+            allowsWriteToPm: authIdentities.allowsWriteToPm
+          })
+          .from(authIdentities)
+          .where(
+            and(
+              inArray(authIdentities.customerId, customerIds),
+              eq(authIdentities.provider, 'telegram')
+            )
+          )
+      : Promise.resolve([]),
+    needsQueueEta && merchantIds.length > 0
+      ? db
+          .select({
+            id: orders.id,
+            merchantId: orders.merchantId,
+            pickupLocationId: orders.pickupLocationId,
+            createdAt: orders.createdAt
+          })
+          .from(orders)
+          .where(
+            and(
+              inArray(orders.merchantId, merchantIds),
+              inArray(orders.status, ['paid', 'preparing']),
+              ...(allOrdersHaveBranch ? [inArray(orders.pickupLocationId, branchIdsForEta)] : [])
+            )
+          )
+      : Promise.resolve([])
   ]);
 
+  const itemIds = itemRows.map((i) => i.id);
   const branchIdsForStocks = Array.from(
     new Set(orderRows.map((o) => o.pickupLocationId).filter((v): v is string => Boolean(v)))
   );
-  const stockRows =
+  const [optionRows, stockRows] = await Promise.all([
+    itemIds.length > 0
+      ? db.select().from(orderItemOptions).where(inArray(orderItemOptions.orderItemId, itemIds))
+      : Promise.resolve([]),
     branchIdsForStocks.length > 0 && packagingRows.length > 0
-      ? await db
+      ? db
           .select()
           .from(branchIngredientStocks)
           .where(inArray(branchIngredientStocks.branchId, branchIdsForStocks))
-      : [];
+      : Promise.resolve([])
+  ]);
   const stockByBranchCode = new Map(
     stockRows.map((s) => [`${s.branchId}:${s.ingredientCode}`, Math.max(0, s.onHandQuantity - s.reservedQuantity)])
   );
@@ -282,58 +342,8 @@ export async function loadOrdersDtos(
     eventsByOrderId.set(ev.orderId, list);
   }
 
-  const customerIds = Array.from(new Set(orderRows.map((o) => o.customerId)));
-  const [customerContactRows, tgIdentityRows] =
-    customerIds.length > 0
-      ? await Promise.all([
-          db
-            .select({
-              customerId: customers.id,
-              customerPhone: customers.phone,
-              userEmail: authUsers.email,
-              userPhone: authUsers.phone
-            })
-            .from(customers)
-            .leftJoin(authUsers, eq(customers.betterAuthUserId, authUsers.id))
-            .where(inArray(customers.id, customerIds)),
-          db
-            .select({
-              customerId: authIdentities.customerId,
-              telegramUsername: authIdentities.telegramUsername,
-              allowsWriteToPm: authIdentities.allowsWriteToPm
-            })
-            .from(authIdentities)
-            .where(
-              and(
-                inArray(authIdentities.customerId, customerIds),
-                eq(authIdentities.provider, 'telegram')
-              )
-            )
-        ])
-      : [[], []];
-
   const contactByCustomerId = new Map(customerContactRows.map((c) => [c.customerId, c]));
   const tgByCustomerId = new Map(tgIdentityRows.map((t) => [t.customerId, t]));
-
-  const needsQueueEta = orderRows.some(
-    (o) => o.status === 'pending_payment' || o.status === 'paid' || o.status === 'preparing'
-  );
-
-  const merchantIds = Array.from(new Set(orderRows.map((o) => o.merchantId)));
-  const activeQueueRows =
-    needsQueueEta && merchantIds.length > 0
-      ? await db
-          .select({
-            id: orders.id,
-            merchantId: orders.merchantId,
-            pickupLocationId: orders.pickupLocationId,
-            createdAt: orders.createdAt
-          })
-          .from(orders)
-          .where(
-            and(inArray(orders.merchantId, merchantIds), inArray(orders.status, ['paid', 'preparing']))
-          )
-      : [];
 
   const orderNumberById = new Map(orderRows.map((o) => [o.id, o.orderNumber]));
   const itemById = new Map(itemRows.map((i) => [i.id, i]));

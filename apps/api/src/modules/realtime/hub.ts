@@ -169,7 +169,11 @@ export class OrderRealtimeHub {
     const listeners = this.branchAvailabilityListeners.get(key);
     if (listeners) {
       for (const listener of listeners) {
-        listener(event);
+        try {
+          listener(event);
+        } catch {
+          // Ignore broken subscriber callbacks; stream cleanup handles closed sockets.
+        }
       }
     }
     return event;

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   evaluateEquipmentReadinessState,
@@ -17,7 +17,7 @@ import { branchEquipmentStatus } from '../../db/catalogRecipesSchema.js';
 import { equipmentTelemetryEvents } from '../../db/inventoryProcurementSchema.js';
 import { pickupLocations, products } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
-import { conflict, notFound, unauthorized } from '../../lib/errors.js';
+import { conflict, forbidden, notFound, unauthorized } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
@@ -393,10 +393,23 @@ export function registerEquipmentTelemetryRoutes(
       });
       if (!scoped) return;
       if (!branchId) {
+        if (
+          scoped.access.branchScopeMode === 'selected_branches' &&
+          scoped.access.allowedBranchIds.length === 0
+        ) {
+          throw forbidden('BRANCH_ACCESS_DENIED', 'Your role has no assigned branches.');
+        }
         const [firstBranch] = await db
           .select({ id: pickupLocations.id })
           .from(pickupLocations)
-          .where(eq(pickupLocations.merchantId, scoped.merchant.merchantId))
+          .where(
+            and(
+              eq(pickupLocations.merchantId, scoped.merchant.merchantId),
+              ...(scoped.access.branchScopeMode === 'selected_branches'
+                ? [inArray(pickupLocations.id, scoped.access.allowedBranchIds)]
+                : [])
+            )
+          )
           .orderBy(desc(pickupLocations.isDefault), asc(pickupLocations.sortOrder))
           .limit(1);
         if (!firstBranch) throw notFound('LOCATION_NOT_FOUND', 'No branch found.');

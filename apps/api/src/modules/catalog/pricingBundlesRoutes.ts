@@ -624,7 +624,7 @@ export function registerPricingBundlesAndAvailabilityRoutes(
     return { bundles };
   });
 
-  fastify.post('/api/staff/bundles', async (request, reply) => {
+  fastify.post('/api/staff/bundles', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
       permission: ['catalog.write', 'catalog.promotions.manage']
     });
@@ -717,6 +717,7 @@ export function registerPricingBundlesAndAvailabilityRoutes(
 
   fastify.patch<{ Params: { bundleId: string } }>(
     '/api/staff/bundles/:bundleId',
+    { bodyLimit: 4 * 1024 * 1024 },
     async (request, reply) => {
       const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
         permission: ['catalog.write', 'catalog.promotions.manage']

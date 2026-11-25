@@ -47,6 +47,7 @@ import {
   staffPrivateMediaFiles,
   staffShifts
 } from '../../db/staffOpsSchema.js';
+import { driverDocuments, driverExpenses } from '../../db/deliveryLogisticsSchema.js';
 import { KAMPOT_MERCHANT_ID } from '../../db/merchantsSchema.js';
 import { pickupLocations, products, promoBanners } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
@@ -594,6 +595,14 @@ export async function sweepMissedChecklistRuns(
   alertsDeduplicatedCount: number;
 }> {
   const asOf = input.asOf ?? new Date();
+  if (!input.branchId && input.allowedBranchIds && input.allowedBranchIds.length === 0) {
+    return {
+      flaggedCount: 0,
+      runIds: [],
+      alertsCreatedCount: 0,
+      alertsDeduplicatedCount: 0
+    };
+  }
   const branchNameMap = await loadBranchNameMap(db, input.merchantId);
 
   const sweepResult = await db.transaction(async (tx) => {
@@ -1277,6 +1286,24 @@ export function registerStaffOpsChecklistRoutes(
           if (!priv || (priv.branchId && priv.branchId !== run.branchId)) {
             throw notFound('MEDIA_ASSET_NOT_FOUND', 'Private branch evidence asset not found.');
           }
+          const [[driverDoc], [driverExpense]] = await Promise.all([
+            tx
+              .select({ id: driverDocuments.id })
+              .from(driverDocuments)
+              .where(eq(driverDocuments.privateMediaId, priv.id))
+              .limit(1),
+            tx
+              .select({ id: driverExpenses.id })
+              .from(driverExpenses)
+              .where(eq(driverExpenses.receiptPrivateMediaId, priv.id))
+              .limit(1)
+          ]);
+          if (driverDoc || driverExpense) {
+            throw forbidden(
+              'MEDIA_DOMAIN_MISMATCH',
+              'This private media belongs to another operational domain.'
+            );
+          }
           evidenceUrl = buildPrivateEvidenceUrl(body.evidenceMediaAssetId);
         }
 
@@ -1319,6 +1346,7 @@ export function registerStaffOpsChecklistRoutes(
 
   fastify.post<{ Params: { runId: string } }>(
     '/api/staff/ops/checklists/runs/:runId/evidence',
+    { bodyLimit: 4 * 1024 * 1024 },
     async (request, reply) => {
       const runId = parseUuid(request.params.runId, 'runId');
       const body = parseBody(uploadChecklistEvidenceSchema, request.body);

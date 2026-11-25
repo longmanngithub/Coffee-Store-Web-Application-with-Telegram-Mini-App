@@ -22,6 +22,16 @@ const schema = {
 
 export type AppDb = NodePgDatabase<typeof schema>;
 
+function getSslMode(databaseUrl: string): string | null {
+  try {
+    const parsed = new URL(databaseUrl);
+    return parsed.searchParams.get('sslmode')?.toLowerCase() ?? null;
+  } catch {
+    const match = /[?&]sslmode=([^&]+)/i.exec(databaseUrl);
+    return match ? match[1]!.toLowerCase() : null;
+  }
+}
+
 function requiresSsl(databaseUrl: string): boolean {
   try {
     const parsed = new URL(databaseUrl);
@@ -31,6 +41,7 @@ function requiresSsl(databaseUrl: string): boolean {
       host.endsWith('.supabase.co') ||
       host.endsWith('.supabase.com') ||
       sslMode === 'require' ||
+      sslMode === 'verify-ca' ||
       sslMode === 'verify-full' ||
       sslMode === 'no-verify'
     );
@@ -41,10 +52,12 @@ function requiresSsl(databaseUrl: string): boolean {
 
 export function createDb(databaseUrl: string): { db: AppDb; pool: pg.Pool } {
   const isServerless = Boolean(process.env.VERCEL);
+  const sslMode = getSslMode(databaseUrl);
   const useSsl = requiresSsl(databaseUrl);
+  const verifyTlsCert = sslMode === 'verify-full' || sslMode === 'verify-ca';
 
   // Strip sslmode from connectionString when configuring ssl object explicitly
-  // so pg-connection-string does not override rejectUnauthorized: false on Supabase poolers.
+  // so pg-connection-string does not override rejectUnauthorized on Supabase poolers.
   let cleanUrl = databaseUrl;
   if (useSsl) {
     try {
@@ -63,7 +76,10 @@ export function createDb(databaseUrl: string): { db: AppDb; pool: pg.Pool } {
     idleTimeoutMillis: isServerless ? 10_000 : 30_000,
     connectionTimeoutMillis: 10_000,
     allowExitOnIdle: isServerless,
-    ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {})
+    ...(useSsl ? { ssl: { rejectUnauthorized: verifyTlsCert } } : {})
+  });
+  pool.on('error', (err) => {
+    console.error('Unexpected pg.Pool idle client error:', err);
   });
   const db = drizzle(pool, { schema });
   return { db, pool };

@@ -178,6 +178,11 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
         'REDIS_URL (redis:// or rediss://) is required in production so rate limits, lockouts, and replay guards are shared across API instances.'
       );
     }
+    if (!parsed.BETTER_AUTH_URL || parsed.BETTER_AUTH_URL.includes('replace_with_')) {
+      throw new Error(
+        'BETTER_AUTH_URL is required in production to prevent Host header poisoning on password-reset and verification links.'
+      );
+    }
   }
 
   const resolvedCookieSecure = parsed.COOKIE_SECURE ?? parsed.NODE_ENV === 'production';

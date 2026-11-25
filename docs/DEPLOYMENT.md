@@ -78,10 +78,10 @@ pnpm build
 # Apply unified Drizzle baseline SQL migration (0000_unified_baseline.sql; rollout against live shared DB requires approval)
 DATABASE_URL="postgresql://..." pnpm db:migrate
 
-# Idempotent Kampot Coffee backfill + count/financial reconciliation (safe on existing DBs)
-DATABASE_URL="postgresql://..." pnpm --filter @coffee/api tsx src/db/runBackfillDomain1.ts
+# Idempotent Kampot Coffee platform tenancy backfill (safe on existing DBs; `db:seed` also runs `runDomain1Backfill`)
+DATABASE_URL="postgresql://..." pnpm --filter @coffee/api db:backfill-platform
 
-# Grant Platform Operator role explicitly to a designated Better Auth account (never auto-escalates store admins)
+# (Optional — only if multi-tenant platform routes are re-enabled) Grant Platform Operator role explicitly to a Better Auth account
 DATABASE_URL="postgresql://..." pnpm --filter @coffee/api tsx src/db/grantPlatformOperator.ts <email> platform_super_admin
 
 # Seed store settings, 55 Phnom Penh branches, 13 categories, 160 items, 43 inventory items, BOM recipes, branch FEFO lots, loyalty/pass plans & staff accounts
@@ -104,10 +104,10 @@ node apps/api/dist/server.js
 - **Frontend + Serverless API (`vercel.json` + `api/index.mjs`):**
   - `pnpm build` compiles `packages/shared`, bundles `apps/api/dist/vercel.js` (with `@coffee/shared` inlined by `tsup` for Node serverless compatibility), and outputs `apps/web/dist`.
   - `api/index.mjs` exports `config = { api: { bodyParser: false } }` so Fastify receives unmodified raw `Buffer` bodies for Stripe and CutLuy webhook signature checks.
-  - `vercel.json` enforces `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=(self)`, static caching, and rewrites `/api/*` → `/api/index.mjs` and SPA routes → `/index.html`.
+  - `vercel.json` enforces `Content-Security-Policy` (restricting `frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`, allowing MapLibre worker/tiles and Stripe), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=(self)`, static caching, and rewrites `/api/*` → `/api/index.mjs` and SPA routes → `/index.html`.
 - **Database & Storage (Supabase):**
   - Managed PostgreSQL 16 connected via Supabase Pooler (`DATABASE_URL`), with Row-Level Security (`.enableRLS()`) enabled on all application tables.
-  - Public Supabase Storage bucket (`SUPABASE_STORAGE_BUCKET`, `drink-images` by default) organized into `drinks/`, `foods/`, and `banners/` prefixes (`storage.ts`).
+  - Public Supabase Storage bucket (`SUPABASE_STORAGE_BUCKET`, `drink-images` by default) organized into `drinks/`, `foods/`, `banners/`, `combos/`, and `ingredients/` prefixes (`storage.ts`).
   - Staff checklist photo evidence uses either PostgreSQL private storage (`db_private`, automatic fallback when omitted) or a separate non-public `SUPABASE_PRIVATE_EVIDENCE_BUCKET` (never `SUPABASE_STORAGE_BUCKET`).
 - **GitHub Actions CI/CD (`.github/workflows/ci.yml`):**
   - `vercel.json` sets `git.deploymentEnabled.main: false` so pushes to `main` are gated by CI first.
@@ -135,7 +135,7 @@ node apps/api/dist/server.js
 | `FRONTEND_ORIGIN` | API | Comma-separated exact HTTPS origin(s). `env.ts` also appends `VERCEL_URL` & `VERCEL_PROJECT_PRODUCTION_URL`. |
 | `COOKIE_SECURE` | API | Set `true` in HTTPS environments (defaults to `true` when `NODE_ENV=production`). |
 | `BETTER_AUTH_SECRET` | API | Random secret (`>= 32` chars); **enforced fail-fast in production**. |
-| `BETTER_AUTH_URL` | API | Set to canonical production URL; omit on Vercel Previews. |
+| `BETTER_AUTH_URL` | API | **Required in production (`NODE_ENV=production`)** — canonical HTTPS origin preventing Host header poisoning (e.g. `https://kampot.coffee`). |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | API | Optional Google OAuth credentials. |
 | `FACEBOOK_CLIENT_ID` / `FACEBOOK_CLIENT_SECRET` | API | Optional Facebook OAuth credentials. |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | API | Optional Gmail SMTP (App Password) for verification, reset, order status & barista alert emails (`smtp.gmail.com:465` default). |
@@ -149,7 +149,7 @@ node apps/api/dist/server.js
 | `SUPABASE_PRIVATE_EVIDENCE_BUCKET` | API | Optional dedicated **non-public** Supabase bucket for staff checklist evidence (distinct from `SUPABASE_STORAGE_BUCKET`); falls back cleanly to `db_private` PostgreSQL storage when unset and fails safely if misconfigured publicly. |
 | `ACTIVE_MERCHANT_SLUG` | API | Single-business deployment lock (`kampot-coffee` default). |
 | `EQUIPMENT_TELEMETRY_SECRET` | API | Optional shared secret for `X-Equipment-Telemetry-Token` device telemetry webhook authentication. |
-| `CRON_SECRET` | API | Bearer / `x-cron-secret` token protecting `/api/internal/cron/expire-unpaid-orders`, `/api/internal/cron/staff-ops-checklists`, and `/api/internal/cron/cleanup-delivery-locations`. |
+| `CRON_SECRET` | API | Bearer / `x-cron-secret` token protecting `/api/internal/cron/expire-unpaid-orders`, `/api/internal/cron/staff-ops-checklists`, `/api/internal/cron/cleanup-delivery-locations`, and `/api/internal/cron/process-notifications`. |
 | `ALLOW_SYNTHETIC_TAX_RULES` | API | Staging tax flag (defaults `true` outside `production`, `false` in `production` until statutory tax sign-off). |
 | `ALLOW_STAGING_LOYALTY_RULES` | API | Staging loyalty & drink-pass promotion flag (defaults `true` outside `production`, `false` in `production` until live reward approval). |
 | `ALLOW_STAGING_STAFF_OPS_RULES` | API | Staging staff operations / payroll fixture flag (defaults `true` outside `production`, `false` in `production` until policy sign-off). |
@@ -163,9 +163,13 @@ node apps/api/dist/server.js
 
 ---
 
-## 5b. Shared Rate-Limit Store, Notification Worker & Scheduled Jobs
+## 5b. Shared Rate-Limit Store, Vercel Secret Setup, Worker & Cron Jobs
 
 - **Shared Rate Limits & Lockouts (`REDIS_URL`):** All HTTP route rate limits (`@fastify/rate-limit`, including OwnTracks per-device throttling), auth endpoint bursts, email+IP failed-login lockouts, OTP send/verify counters, and Telegram widget one-time hash replay protection share one Redis/Valkey store via atomic Lua/`SET NX PX` scripts with SHA-256 hashed scope keys. See [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md) for failure modes and production deployment.
+- **Configuring `REDIS_URL` and `CRON_SECRET` on Vercel:**
+  - Add both as **Secret** environment variables in **Vercel Dashboard → Project Settings → Environment Variables** (or via CLI `vercel env add REDIS_URL production --type secret < file` and `vercel env add CRON_SECRET production --type secret < file`), then redeploy.
+  - Because `apps/api` connects with `ioredis`, `REDIS_URL` **must** start with `redis://` or `rediss://`. If using **Upstash Redis** via Vercel Marketplace, copy the TLS TCP `rediss://` endpoint URL—do **not** use the `https://` `UPSTASH_REDIS_REST_URL` / `KV_REST_API_URL` REST URL.
+  - Generate a random `CRON_SECRET` (`openssl rand -hex 32`); internal cron endpoints validate `Authorization: Bearer <CRON_SECRET>` or `x-cron-secret: <CRON_SECRET>` with `crypto.timingSafeEqual`. Note that `/api/internal/cron/expire-unpaid-orders`, `/api/internal/cron/cleanup-delivery-locations`, and `/api/internal/cron/staff-ops-checklists` accept `GET` and `POST`, whereas `/api/internal/cron/process-notifications` accepts **`POST` only**.
 - **Durable Order Notification Worker (`node apps/api/dist/worker.js`):** Order status updates (Telegram & Email) and barista/exception issue alerts enqueue rows into PostgreSQL `notification_deliveries` inside the same database transaction as the order state change. Run the dedicated worker alongside long-lived Node API processes (or schedule `POST /api/internal/cron/process-notifications` on cron/VPS), plus automated schedulers for `cleanup-delivery-locations` (`<= 15m`), `expire-unpaid-orders` (`<= 5m`), and `staff-ops-checklists`.
 
 ---
@@ -197,6 +201,6 @@ node apps/api/dist/server.js
 
 - **Health Check:** `GET /api/health` returns `200 { ok: true, database: "connected", stripeMode: "sandbox" }`.
 - **Database Backups:** Enable automated daily snapshots on Supabase Postgres (or daily `pg_dump` on self-hosted VPS).
-- **Reporting & Legacy Evidence Guardrails:** Reporting queries (`/api/staff/reports/*`) validate calendar dates (`400` on impossible dates), run inside `Asia/Phnom_Penh` ICT windows supported by `0022_domain7_reporting_indexes.sql`, log `reports.csv.exported`, and enforce strict branch & effective OPA RBAC permissions; running legacy checklist evidence cleanup inspects `storefront_pages.sections_json` and SEO preview URLs so published pages keep shared objects intact.
+- **Reporting & Legacy Evidence Guardrails:** Reporting queries (`/api/staff/reports/*`) validate calendar dates (`400` on impossible dates), run inside `Asia/Phnom_Penh` ICT windows supported by composite indexes in `0000_unified_baseline.sql`, log `reports.csv.exported`, and enforce strict branch & effective OPA RBAC permissions; running legacy checklist evidence cleanup inspects `storefront_pages.sections_json` and SEO preview URLs so published pages keep shared objects intact.
 - **Store & Branch Controls:** Admins can toggle individual Phnom Penh branches or pause ordering store-wide from `/staff/settings` when bars are unstaffed.
 - **Delivery & OwnTracks Cleanup:** Live delivery (`delivery_enabled`) defaults off per branch and requires physical iOS/Android OwnTracks verification ([DRIVER_SETUP_GUIDE.md](DRIVER_SETUP_GUIDE.md)) and live scheduler setup (`<= 15 min` interval calling `/api/internal/cron/cleanup-delivery-locations` for TTL `driver_latest_locations` cleanup) before enabling live customer tracking.

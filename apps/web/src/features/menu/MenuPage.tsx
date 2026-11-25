@@ -86,12 +86,6 @@ export function MenuPage() {
     queryFn: () => api.menu.list(branchId ? { branchId } : undefined)
   });
 
-  const storefrontQuery = useQuery({
-    queryKey: ['storefront', merchantSlug ?? 'kampot-coffee', branchId ?? null],
-    queryFn: () => api.storefront.get(branchId ? { branchId } : undefined).catch(() => null),
-    retry: false
-  });
-
   const bundlesQuery = useQuery({
     queryKey: ['bundles', merchantSlug ?? 'kampot-coffee', branchId ?? null],
     queryFn: () => api.bundles.list(branchId ? { branchId } : undefined).catch(() => null),
@@ -100,13 +94,9 @@ export function MenuPage() {
 
   const allProducts = menuQuery.data?.products ?? [];
   const bundles = bundlesQuery.data?.bundles ?? [];
-  const productById = useMemo(
-    () => new Map(allProducts.map((p) => [p.id, p])),
-    [allProducts]
-  );
 
-  const filteredProducts = useMemo(() => {
-    const baseProducts = allProducts.filter((p) => {
+  const baseProducts = useMemo(() => {
+    return allProducts.filter((p) => {
       if (menuKind === 'drinks' && isFoodCategorySlug(p.categorySlug)) {
         return false;
       }
@@ -118,23 +108,29 @@ export function MenuPage() {
       }
       return true;
     });
+  }, [allProducts, menuKind, selectedCategory]);
 
+  const fuse = useMemo(
+    () =>
+      new Fuse(baseProducts, {
+        keys: [
+          { name: 'name', weight: 2 },
+          { name: 'description', weight: 1 },
+          { name: 'categoryName', weight: 1 }
+        ],
+        threshold: 0.35,
+        ignoreLocation: true
+      }),
+    [baseProducts]
+  );
+
+  const filteredProducts = useMemo(() => {
     const q = searchTerm.trim();
     if (!q) {
       return baseProducts;
     }
-
-    const fuse = new Fuse(baseProducts, {
-      keys: [
-        { name: 'name', weight: 2 },
-        { name: 'description', weight: 1 },
-        { name: 'categoryName', weight: 1 }
-      ],
-      threshold: 0.35,
-      ignoreLocation: true
-    });
     return fuse.search(q).map((match) => match.item);
-  }, [allProducts, menuKind, selectedCategory, searchTerm]);
+  }, [baseProducts, fuse, searchTerm]);
 
   const { categoryCounts, drinkCount, foodCount } = useMemo(() => {
     const counts = new Map<string, number>();

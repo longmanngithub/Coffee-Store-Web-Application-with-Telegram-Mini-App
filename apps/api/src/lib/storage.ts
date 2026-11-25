@@ -1,7 +1,30 @@
 import { randomUUID } from 'node:crypto';
-import sharp from 'sharp';
+import type sharpTypes from 'sharp';
 import type { AppEnv } from '../config/env.js';
 import { AppError } from './errors.js';
+
+type SharpFn = typeof sharpTypes;
+
+let sharpLoaderPromise: Promise<SharpFn> | null = null;
+async function getSharp(): Promise<SharpFn> {
+  if (!sharpLoaderPromise) {
+    sharpLoaderPromise = import('sharp')
+      .then((mod) => {
+        const fn = (mod.default ?? mod) as unknown as SharpFn;
+        fn.cache(false);
+        fn.concurrency(1);
+        return fn;
+      })
+      .catch((err) => {
+        sharpLoaderPromise = null;
+        throw err;
+      });
+  }
+  return sharpLoaderPromise;
+}
+
+const SHARP_INPUT_LIMITS = { limitInputPixels: 25_000_000, failOn: 'truncated' as const };
+const STORAGE_FETCH_TIMEOUT_MS = 15_000;
 
 const DATA_URL_RE =
   /^data:(image\/(?:webp|png|jpeg|jpg|avif|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
@@ -62,8 +85,9 @@ export async function optimizeParsedImage(
     return parsed;
   }
   try {
+    const sharp = await getSharp();
     if (parsed.mimeType === 'image/webp') {
-      const meta = await sharp(parsed.buffer).metadata();
+      const meta = await sharp(parsed.buffer, SHARP_INPUT_LIMITS).metadata();
       if (
         (meta.width ?? 0) <= maxDims.width &&
         (meta.height ?? 0) <= maxDims.height &&
@@ -73,7 +97,7 @@ export async function optimizeParsedImage(
         return parsed;
       }
     }
-    const webpBuffer = await sharp(parsed.buffer)
+    const webpBuffer = await sharp(parsed.buffer, SHARP_INPUT_LIMITS)
       .rotate()
       .resize({
         width: maxDims.width,
@@ -229,7 +253,8 @@ export async function resolveStorageImagePath(
       'x-upsert': 'true',
       'cache-control': '31536000'
     },
-    body: new Uint8Array(parsed.buffer)
+    body: new Uint8Array(parsed.buffer),
+    signal: AbortSignal.timeout(STORAGE_FETCH_TIMEOUT_MS)
   });
 
   if (!response.ok) {
@@ -376,13 +401,14 @@ export async function generateResponsiveImageVariants(
   const largeUrl = resolvedOriginal;
 
   try {
-    const meta = await sharp(parsed.buffer).metadata();
+    const sharp = await getSharp();
+    const meta = await sharp(parsed.buffer, SHARP_INPUT_LIMITS).metadata();
     width = meta.width ?? null;
     height = meta.height ?? null;
 
     if (parsed.buffer.length > 256) {
       const makeVariant = async (maxDim: number, variantTag: string): Promise<string> => {
-        const buf = await sharp(parsed.buffer)
+        const buf = await sharp(parsed.buffer, SHARP_INPUT_LIMITS)
           .rotate()
           .resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true })
           .webp({ quality: 82 })
@@ -495,7 +521,10 @@ export async function assertPrivateSupabaseObjectUnauthenticatedDenied(
   for (const probeUrl of probeUrls) {
     let probeRes: Response;
     try {
-      probeRes = await fetchImpl(probeUrl, { method: 'GET' });
+      probeRes = await fetchImpl(probeUrl, {
+        method: 'GET',
+        signal: AbortSignal.timeout(STORAGE_FETCH_TIMEOUT_MS)
+      });
     } catch {
       throw new AppError(
         502,
@@ -511,7 +540,8 @@ export async function assertPrivateSupabaseObjectUnauthenticatedDenied(
             headers: {
               Authorization: `Bearer ${cfg.serviceRoleKey}`,
               apikey: cfg.serviceRoleKey
-            }
+            },
+            signal: AbortSignal.timeout(STORAGE_FETCH_TIMEOUT_MS)
           });
         } catch {
           // Best-effort cleanup of leaked object before failing safely
@@ -568,7 +598,8 @@ export async function storePrivateEvidenceBuffer(
   let width: number | null = null;
   let height: number | null = null;
   try {
-    const meta = await sharp(optimized.buffer).metadata();
+    const sharp = await getSharp();
+    const meta = await sharp(optimized.buffer, SHARP_INPUT_LIMITS).metadata();
     width = meta.width ?? null;
     height = meta.height ?? null;
   } catch {
@@ -594,7 +625,8 @@ export async function storePrivateEvidenceBuffer(
         'x-upsert': 'true',
         'cache-control': 'private, no-store'
       },
-      body: new Uint8Array(optimized.buffer)
+      body: new Uint8Array(optimized.buffer),
+      signal: AbortSignal.timeout(STORAGE_FETCH_TIMEOUT_MS)
     });
     if (!response.ok) {
       throw new AppError(502, 'STORAGE_UPLOAD_FAILED', 'Unable to store private checklist evidence.');
@@ -690,7 +722,8 @@ export async function fetchPrivateSupabaseObject(
     headers: {
       Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
       apikey: env.SUPABASE_SERVICE_ROLE_KEY
-    }
+    },
+    signal: AbortSignal.timeout(STORAGE_FETCH_TIMEOUT_MS)
   });
   if (!res.ok) return null;
   const arr = await res.arrayBuffer();
@@ -739,7 +772,10 @@ export async function fetchLegacyPublicEvidenceObject(
   fetchImpl: typeof fetch = fetch
 ): Promise<{ buffer: Buffer; mimeType: string }> {
   isAllowedLegacyEvidenceOrigin(env, legacyPublicUrl);
-  const res = await fetchImpl(legacyPublicUrl, { method: 'GET' });
+  const res = await fetchImpl(legacyPublicUrl, {
+    method: 'GET',
+    signal: AbortSignal.timeout(STORAGE_FETCH_TIMEOUT_MS)
+  });
   if (!res.ok) {
     throw new AppError(
       502,

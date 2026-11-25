@@ -73,7 +73,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   const fastify = Fastify({
     trustProxy: true,
-    bodyLimit: 4 * 1024 * 1024,
+    bodyLimit: 512 * 1024,
     rewriteUrl(req) {
       const rawUrl = req.url ?? '/';
       const match = /^\/api\/m\/([a-z0-9-]+)((?:\/[^?]*)?)(\?.*)?$/.exec(rawUrl);
@@ -139,6 +139,21 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         return payload;
       }
       if (typeof payload !== 'string' && !Buffer.isBuffer(payload)) {
+        return payload;
+      }
+      const rawContentType = reply.getHeader('content-type');
+      const contentType =
+        typeof rawContentType === 'string'
+          ? rawContentType.toLowerCase()
+          : Array.isArray(rawContentType)
+            ? String(rawContentType[0] ?? '').toLowerCase()
+            : '';
+      const isCompressible =
+        contentType.includes('application/json') ||
+        contentType.startsWith('text/') ||
+        contentType.includes('application/xml') ||
+        contentType.includes('image/svg+xml');
+      if (!isCompressible) {
         return payload;
       }
       const byteLen = typeof payload === 'string' ? Buffer.byteLength(payload) : payload.length;
@@ -282,6 +297,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
           : 'Kampot Coffee <noreply@kampotcoffee.local>'),
       logger: fastify.log
     });
+  fastify.addHook('onClose', async () => {
+    emailSender.close?.();
+  });
   const betterAuth = createBetterAuth(db, env, emailSender);
 
   registerAuthRoutes(fastify, db, env, betterAuth, {

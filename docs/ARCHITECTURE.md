@@ -12,9 +12,8 @@
 flowchart TD
     subgraph Clients["Clients (Shared React 19 + Vite 6 SPA)"]
         TG["Telegram Mini App WebView\n(iOS / Android / Desktop)"]
-        WEB["Standalone Browser\n(/ and /m/:merchantSlug/*)"]
-        STAFF["Staff & Roles Portal\n(/staff/* and /m/:merchantSlug/staff/*)"]
-        PLATFORM["Platform Console\n(/platform/*)"]
+        WEB["Standalone Browser\n(/ and /m/kampot-coffee/*)"]
+        STAFF["Staff & Roles Portal\n(/staff/* and /m/kampot-coffee/staff/*)"]
     end
 
     subgraph Edge["Vercel Edge / Static SPA + Serverless Gateway"]
@@ -52,12 +51,10 @@ flowchart TD
     TG --> SPA
     WEB --> SPA
     STAFF --> SPA
-    PLATFORM --> SPA
     SPA --> MAP
     TG -->|"HTTPS + Bearer Session Token"| API
     WEB -->|"HTTPS + HttpOnly Cookies + x-merchant-slug"| API
     STAFF -->|"HTTPS + Better Auth Staff Session"| API
-    PLATFORM -->|"HTTPS + Platform Operator Session"| API
 
     API --> OPA
     API --> AUTH
@@ -116,7 +113,7 @@ telegram-bot/
 ├── .env.example                         # Environment template (Redis/Valkey, worker, optional OPA_URL / OPA_POLICY_PATH)
 ├── GLOSSARY.md                          # Domain ubiquitous language definitions
 ├── LICENSE                              # MIT License
-├── docs/                                # Architecture, Design System, Deployment, Testing, Audit, Decisions, Legal docs
+├── docs/                                # Architecture, Design System, Deployment, Operations, Testing, Driver Guide, Decisions, Legal docs
 ├── packages/
 │   └── shared/                          # Shared Zod schemas, DTO types, rbac.ts, i18n.ts, money.ts, eta.ts, passwordPolicy.ts, servings.ts, receipts.ts
 ├── apps/
@@ -169,7 +166,6 @@ telegram-bot/
 │   │       │   ├── ops/                 # PII/secret-free operational diagnostics & scheduler telemetry (diagnostics.ts)
 │   │       │   ├── orders/              # Order creation (KC-1001+), operations.ts (FOR NO KEY UPDATE capacity lock, KDS/packaging/PIN-QR, receipts), exceptions.ts (cancel/modify/refund/disruption), stockLedger.ts, queries.ts
 │   │       │   ├── payments/            # routes.ts, verification.ts, settlements.ts (canonical order/pass settlements & pass refund claims), posAndRegisters.ts (POS counter, sessions, invoices, reconciliation)
-│   │       │   ├── platform/            # Deferred Platform Operator routes (disabled under single-business Kampot mode)
 │   │       │   ├── privacy/             # Consent tracking, verified export & PII anonymization
 │   │       │   ├── realtime/            # OrderRealtimeHub + tenant/branch-scoped SSE routes
 │   │       │   ├── reporting/           # Definitions, forecast, queries, csv, routes
@@ -196,9 +192,10 @@ telegram-bot/
 │           ├── hooks/                   # useInfiniteScroll.tsx
 │           ├── lib/                     # apiClient.ts, authClient.ts, i18n.tsx, tenantPath.ts, queryClient.ts, qrcode.ts, imageUpload.ts, stripe.ts, useOrderEvents.ts, inventorySync.ts
 │           ├── features/
-│           │   ├── auth/                # AuthPage (Account | Favorites tabs), Domain1AccountPanels, Forgot/ResetPasswordPage
+│           │   ├── auth/                # AuthPage (Account | Favorites tabs), AccountSecurityAndPrivacyPanels, Forgot/ResetPasswordPage
 │           │   ├── cart/                # CartPage (Combo Unit card, Change/Remove Combo, guest flow)
 │           │   ├── checkout/            # CheckoutPage (CutLuy KHQR + Stripe Sandbox + Cash/External KHQR + Pass/Points redemption + $0.00 confirm + KHR conversion)
+│           │   ├── delivery/            # DeliveryAddressPickerModal & lazy DeliveryLocationMiniMap
 │           │   ├── favorites/           # SavedFavoritesSection (used on Menu & User page Favorites tab)
 │           │   ├── loyalty/             # LoyaltyPage (/rewards points, stamps, rewards, active passes, terms snapshot & purchase requests)
 │           │   ├── menu/                # MenuPage (PromoBanner, Collections -> /drink/:slug, Bundles, Fuse.js, safe serving caps), ComboBannerCarousel, ComboDetailPage, DrinkDetailPage, StorefrontCmsPage (/pages/:slug)
@@ -215,39 +212,38 @@ Only `apps/web/src/platform/telegram.ts` may access `window.Telegram.WebApp`. Al
 
 ---
 
-## 3. PostgreSQL Schema Specification (Migrations `0000`–`0028`, RLS Enabled)
+## 3. PostgreSQL Schema Specification (`0000_unified_baseline.sql`, RLS Enabled)
 
-All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD` cents + converted `KHR` riel snapshots). All domain tables enable PostgreSQL Row-Level Security (`.enableRLS()`) to block unauthorized PostgREST/anon access on Supabase.
+All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD` cents + converted `KHR` riel snapshots). All domain tables are consolidated into `apps/api/src/db/migrations/0000_unified_baseline.sql` and enable PostgreSQL Row-Level Security (`.enableRLS()`) to block unauthorized PostgREST/anon access on Supabase.
 
 ### Schema Highlights
 
-1. **Tenancy, Onboarding, SaaS & Exchange Rates (`0006`):**
+1. **Tenancy, Onboarding, SaaS & Exchange Rates:**
    - `merchants` (anchored by Kampot Coffee UUID `00000000-0000-4000-8000-000000000001`), `merchant_applications`, `platform_role_assignments` (`platform_super_admin`, `platform_support`), `saas_plans`, `merchant_subscriptions` (manual activation/grace periods), and `merchant_exchange_rates` (`USD` ↔ `KHR`).
-   - `store_settings` (`store_settings_merchant_uq`), `pickup_locations` (55 Kampot Coffee branches preserving legacy IDs), `branch_product_overrides`, and `promo_banners` (`subtitle`, `starts_at`, `ends_at`, `translations_json` in `0007`).
-2. **OPA RBAC, Memberships & Branch Scoping (`0006`–`0008`):**
+   - `store_settings` (`store_settings_merchant_uq`), `pickup_locations` (55 Kampot Coffee branches preserving legacy IDs), `branch_product_overrides`, and `promo_banners` (`subtitle`, `starts_at`, `ends_at`, `translations_json`).
+2. **OPA RBAC, Memberships & Branch Scoping:**
    - `merchant_roles` (`role_key`, `name`, `description`, `color`, `is_system`, `permissions_json`) with 5 seeded system roles (`merchant_owner`, `branch_manager`, `cashier`, `barista`, `accountant`) plus custom roles.
-   - `merchant_memberships` (nullable `role_id` via migration `0008` so removing a member from a role leaves their active account enabled without assigning permissions) and `membership_branch_scopes` (`all_branches` vs `selected_branches`).
-3. **Auth, Linking, MFA & Privacy (`0000`–`0006`):**
+   - `merchant_memberships` (nullable `role_id` so removing a member from a role leaves their active account enabled without assigning permissions) and `membership_branch_scopes` (`all_branches` vs `selected_branches`).
+3. **Auth, Linking, MFA & Privacy:**
    - `auth_users`, `auth_sessions`, `auth_accounts`, `auth_verifications`, `user_mfa_configs` (TOTP + recovery codes), `email_otp_tokens`, `auth_rate_limits`.
    - `customers` (`is_guest`, `preferred_locale`), `merchant_customers` (merchant-specific preferences and `marketing_consent_status` initialized to `'not_asked'`), `customer_consent_events`, `privacy_requests`, `auth_identities`, `account_link_tokens`, `telegram_login_tokens`, and `sessions`.
-4. **Bilingual Catalog (`pg_trgm`), Cart, Orders & Payment Verification Ledger (`0000`–`0007`, `0011`):**
-   - `categories`, `products` (with `pg_trgm` GIN indexes), `option_groups`, `option_values`, `product_option_groups`, `carts`, `cart_items`, `cart_item_options`.
-   - `orders` (preserving `pickup_location_id = NULL` on historical rows; Domain 3 orthogonal `acceptance_status`, `preparation_status`, `handoff_status`, `exception_status`, `priority_level`, `pickup_deadline_at`, `version`, `source_platform` in `0011`), `order_items`, `order_item_options`, `payments` (`payment_classification`, `verification_status`), `payment_verifications` ledger, `stripe_webhook_events`, `cutluy_webhook_events`, `order_status_events`, `notification_deliveries`, and `audit_logs`.
-5. **Domain 3 Store Operations, KDS, Pickup Credentials, POS Registers & Refunds (`0011`):**
+4. **Bilingual Catalog (`pg_trgm`), Cart, Orders & Payment Verification Ledger:**
+   - `categories`, `products` (with `pg_trgm` GIN indexes + `products_merchant_image_path_idx`), `promo_banners` (`promo_banners_merchant_image_path_idx`), `option_groups`, `option_values`, `product_option_groups`, `carts`, `cart_items`, `cart_item_options`.
+   - `orders` (preserving `pickup_location_id = NULL` on historical rows; Domain 3 orthogonal `acceptance_status`, `preparation_status`, `handoff_status`, `exception_status`, `priority_level`, `pickup_deadline_at`, `version`, `source_platform`, and `orders_merchant_created_idx`), `order_items`, `order_item_options`, `payments` (`payment_classification`, `verification_status`), `payment_verifications` ledger, `stripe_webhook_events`, `cutluy_webhook_events`, `order_status_events`, `notification_deliveries`, and `audit_logs`.
+5. **Domain 3 Store Operations, KDS, Pickup Credentials, POS Registers & Refunds:**
    - `branch_capacity_configs`, `kds_order_item_tickets` (station routing + `version`/`last_mutation_key` bump idempotency), `order_packaging_items` (derived pack checklist + substitutions), `order_pickup_credentials` (single-use expiring PIN/QR revealed only to owning customer), `pos_register_sessions` & `pos_cash_movements`, `order_receipts_invoices` (`RCP-*`, `INV-*`, `CN-*`), `order_exceptions`, and `order_refunds`.
-6. **Domain 4 Inventory, Procurement, FIFO Layers & Equipment (`0012`–`0013`):**
-   - `merchant_inventory_policies`, `inventory_items`, `inventory_locations` (`central_warehouse` + per-branch stockrooms), `inventory_lots` (lot number, expiry, status, micro-cent cost), `order_inventory_requirements` (frozen snapshots at checkout), `order_inventory_allocations`, `inventory_movements` (idempotent double-entry ledger), `inventory_fifo_cost_layers` & `inventory_fifo_consumptions` (`0013` physical-expiry-independent FIFO cost tracking), `suppliers`, `supplier_catalog_items`, `inventory_purchase_orders` & `inventory_purchase_receipts`, `inventory_transfers`, `inventory_batches`, `inventory_physical_counts`, `inventory_waste_logs`, `inventory_cost_adjustments`, and `branch_equipment_status` / `equipment_telemetry_events`.
-7. **Domain 5 Loyalty, Drink Passes, Canonical Settlements & Refund Claims (`0014`–`0017`):**
-   - `loyalty_program_configs`, `customer_loyalty_wallets`, `loyalty_point_transactions`, `customer_stamp_cards`, `loyalty_reward_vouchers`, `loyalty_reservations`, `drink_pass_plans`, `customer_pass_purchases` (`terms_snapshot`, `settlement_key`, `settlement_review_status`, `refund_settlement_key`, `refund_review_status`), `customer_drink_passes`, `order_pass_redemptions`, `payment_settlements` (`0016` cross-path uniqueness across order & pass grants), and `pass_refund_claims` (`0017` atomic external refund reference claims).
-8. **Domain 6 Staff & Daily Operations (`0018`–`0021`):**
+6. **Domain 4 Inventory, Procurement, FIFO Layers & Equipment:**
+   - `merchant_inventory_policies`, `inventory_items`, `inventory_locations` (`central_warehouse` + per-branch stockrooms), `inventory_lots` (lot number, expiry, status, micro-cent cost), `order_inventory_requirements` (frozen snapshots at checkout), `order_inventory_allocations`, `inventory_movements` (idempotent double-entry ledger), `inventory_fifo_cost_layers` & `inventory_fifo_consumptions` (physical-expiry-independent FIFO cost tracking), `suppliers`, `supplier_catalog_items`, `inventory_purchase_orders` & `inventory_purchase_receipts`, `inventory_transfers`, `inventory_batches`, `inventory_physical_counts`, `inventory_waste_logs`, `inventory_cost_adjustments`, and `branch_equipment_status` / `equipment_telemetry_events`.
+7. **Domain 5 Loyalty, Drink Passes, Canonical Settlements & Refund Claims:**
+   - `loyalty_program_configs`, `customer_loyalty_wallets`, `loyalty_point_transactions`, `customer_stamp_cards`, `loyalty_reward_vouchers`, `loyalty_reservations`, `drink_pass_plans`, `customer_pass_purchases` (`terms_snapshot`, `settlement_key`, `settlement_review_status`, `refund_settlement_key`, `refund_review_status`), `customer_drink_passes`, `order_pass_redemptions`, `payment_settlements` (cross-path uniqueness across order & pass grants), and `pass_refund_claims` (atomic external refund reference claims).
+8. **Domain 6 Staff & Daily Operations:**
    - `staff_ops_policies`, `staff_shifts`, `staff_leave_requests`, `staff_shift_swap_requests`, `staff_kiosk_terminals`, `staff_kiosk_credentials`, `staff_time_entries`, `staff_time_punches`, `staff_time_entry_corrections`, `staff_timesheets`, `staff_timesheet_exports`, `staff_timesheet_export_items`, `tip_pools`, `tip_pool_allocations`, `tip_adjustments`, `tip_pool_source_orders`, `training_modules`, `staff_training_assignments`, `staff_skills`, `staff_goals`, `staff_performance_reviews`, `checklist_templates`, `checklist_template_versions`, `checklist_runs`, `checklist_run_items`, `checklist_run_reviews`, `staff_operational_alerts`, `staff_private_media_files`, `equipment_maintenance_schedules`, `equipment_repair_tickets`, and `equipment_inspection_logs` (31 Domain 6 RLS tables + additive maintenance lockout columns on `branch_equipment_status`).
-9. **Domain 7 Reporting Indexes (`0022`):**
-   - `0022_domain7_reporting_indexes.sql` adds non-destructive reporting composite indexes over orders, payment verifications, canonical settlements/pass purchases, inventory movements/FIFO consumptions, loyalty/pass redemptions, register sessions, checklist runs, and repair tickets (additive only; execution on shared/live DB pending approval).
-10. **Delivery & Logistics Schema (`0023`–`0026`):**
-   - `0023_delivery_and_logistics.sql`, `0024_delivery_audit_hardening.sql`, `0025_delivery_location_cleanup.sql`, and `0026_delivery_primary_tracking_window.sql` add 14 RLS-enabled tables (`merchant_delivery_defaults`, `branch_delivery_configs`, `branch_delivery_zones`, `customer_delivery_addresses`, `delivery_vehicles`, `driver_profiles`, `delivery_assignments`, `delivery_assignment_events`, `delivery_handoff_credentials`, `driver_tracking_devices`, `driver_latest_locations`, `driver_documents`, `driver_safety_checks`, `driver_expenses`) plus additive delivery snapshot columns on `orders`, retaining `last_accepted_fix_at` on tracking devices, indexing `driver_latest_locations(expires_at)`, and adding `primary_tracking_started_at` on `delivery_assignments`.
-11. **Durable Notification Outbox, Worker Fencing & Scheduler Telemetry (`0027`–`0028`):**
-   - `0027_durable_notification_outbox.sql` adds `notification_event_seq`, `orders.telegram_receipt_sequence`, additive durable queue/retry/lease/dedupe columns and `notification_deliveries_dedupe_key_uq` on `notification_deliveries`, plus the RLS-enabled `scheduler_runs` table recording cleanup, expiry, checklist, and notification sweep runs.
-   - `0028_worker_fencing_and_receipt_lock.sql` adds `notification_deliveries.claim_token` for fencing expired worker lease updates and `orders.telegram_receipt_lock_token`, `telegram_receipt_lock_expires_at`, and `telegram_receipt_ambiguous_at` for cross-worker per-order Telegram receipt ordering and ambiguous-timeout reconciliation.
+9. **Domain 7 Reporting Indexes:**
+   - Reporting composite indexes over orders, payment verifications, canonical settlements/pass purchases, inventory movements/FIFO consumptions, loyalty/pass redemptions, register sessions, checklist runs, and repair tickets.
+10. **Delivery & Logistics Schema (Modules 27–29):**
+   - 14 RLS-enabled tables (`merchant_delivery_defaults`, `branch_delivery_configs`, `branch_delivery_zones`, `customer_delivery_addresses`, `delivery_vehicles`, `driver_profiles`, `delivery_assignments` with `delivery_assignments_order_created_idx`, `delivery_assignment_events`, `delivery_handoff_credentials`, `driver_tracking_devices`, `driver_latest_locations` indexed on `expires_at`, `driver_documents`, `driver_safety_checks`, `driver_expenses`) plus additive delivery snapshot columns on `orders`, retaining `last_accepted_fix_at` on tracking devices and `primary_tracking_started_at` on `delivery_assignments`.
+11. **Durable Notification Outbox, Worker Fencing & Scheduler Telemetry:**
+   - `notification_event_seq`, `orders.telegram_receipt_sequence`, `orders.telegram_receipt_lock_token`, `telegram_receipt_lock_expires_at`, `telegram_receipt_ambiguous_at`, `notification_deliveries` (`claim_token` worker lease fencing + `notification_deliveries_dedupe_key_uq`), and `scheduler_runs` (recording cleanup, expiry, checklist, and notification sweep runs).
 
 ---
 
@@ -255,11 +251,11 @@ All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD
 
 1. **Telegram Mini App (`POST /api/auth/telegram/verify`):**
    - Verifies `window.Telegram.WebApp.initData` via `HMAC-SHA256("WebAppData", TELEGRAM_BOT_TOKEN)`, upserts `customers` + `auth_identities`, and issues an in-memory Bearer token.
-2. **Standalone Web, Guest Sessions & Security (`Better Auth` + `domain1Auth.ts`):**
+2. **Standalone Web, Guest Sessions & Security (`Better Auth` + `sessionAndMfa.ts`):**
    - Supports Email/Password (10+ chars, lockout, verification, reset), Email OTP, RFC 6238 TOTP MFA + recovery codes, active session listing/revocation, optional Google/Facebook OAuth (**no Sign in with Apple**), and `POST /api/auth/guest` (automatically invoked when an anonymous shopper adds a drink to their bag).
    - **Sign in with Telegram** deep-link flow (`POST /api/auth/telegram/login-request` + poll) and cross-platform link codes (`POST /api/auth/link/code` / `redeem`) merge carts, orders, and verified phones atomically.
 3. **Open Policy Agent (OPA) RBAC Engine (`apps/api/src/modules/access/`):**
-   - Authoritative permission checks (`requireScopedStaff`, `requirePlatformOperator`) and role/member mutations evaluate [rbac.rego](file:///Users/long/Library/Mobile%20Documents/com~apple~CloudDocs/Developer/Paragon%20IU/Semester%20VII/CS%20491/telegram-bot/apps/api/src/modules/access/policies/rbac.rego) via compiled WASM (`@open-policy-agent/opa-wasm`) or fail-closed HTTP sidecar (`OPA_URL` / `OPA_POLICY_PATH`).
+   - Authoritative permission checks (`requireScopedStaff`, `requirePlatformOperator`) and role/member mutations evaluate [rbac.rego](../apps/api/src/modules/access/policies/rbac.rego) via compiled WASM (`@open-policy-agent/opa-wasm`) or fail-closed HTTP sidecar (`OPA_URL` / `OPA_POLICY_PATH`).
    - Merchant roles cannot inherit `platform.*` permissions, `merchant_owner` resolves full merchant permissions, parent permissions expand declaratively (`PERMISSION_IMPLICATIONS`), and removing a member from a role clears `role_id` (`NULL`) while leaving their account active (`is_active = true`).
 
 ---
@@ -268,7 +264,7 @@ All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD
 
 ```mermaid
 stateDiagram-v2
-    [*] --> pending_payment : Create order from Web/Telegram cart or POS (/api/staff/pos/orders)\n(FOR UPDATE capacity lock, ASAP lead time, KDS & packaging derivation)
+    [*] --> pending_payment : Create order from Web/Telegram cart or POS (/api/staff/pos/orders)\n(FOR NO KEY UPDATE capacity lock, ASAP lead time, KDS & packaging derivation)
     pending_payment --> pending_payment : Payment failed/expired/scanned\n(retry Stripe Sandbox, CutLuy KHQR, or manual Cash/KHQR)
     pending_payment --> paid : Verified Stripe Sandbox webhook (simulated_sandbox)\nor CutLuy payment.completed (provider_evidence_received)\nor Cash/External KHQR counter recording
     paid --> preparing : Staff accepts & starts preparation (orthogonal to real payment verification)
@@ -289,10 +285,10 @@ stateDiagram-v2
   - **POS & Cash Register Sessions:** `POST /api/staff/pos/orders` supports counter orders with cash/KHQR/sandbox modes; `pos_register_sessions` & `pos_cash_movements` track opening float, cash sales, cash refunds, paid-in/out/safe-drops, expected vs counted close, discrepancy pending, and manager approval; `GET /api/staff/payments/reconciliation` enforces single-counted totals.
 - **Station KDS, Derived Packaging & Exceptions (`staff/capacityAndKds.ts`, `orders/exceptions.ts`):**
   - Multi-station routing (`espresso_bar`, `cold_bar`, `bakery_kitchen`, `pack_handoff`) with optimistic `expectedVersion`/`mutationKey` bump idempotency and SSE reconnect resync (`syncedAt`).
-  - Derived pickup packaging checklists (`order_packaging_items`) support packed/shortage/substitution states (authoritative inventory stock deductions deferred to Domain 4).
+  - Derived pickup packaging checklists (`order_packaging_items`) support packed/shortage/substitution states alongside active Domain 4 FEFO lot reservations and FIFO cost deductions.
   - Stage-gated modifications/cancellations, `order_refunds` + `CN-*` credit notes + register cash refund movements, pickup deadline extensions, no-shows, and branch disruptions.
 - **Single-Receipt Telegram Updates, Barista Alerts & SSE:**
-  - `notifyAndPersistOrderReceipt` edits the persisted Telegram receipt (`editMessageText`) on transitions and records outbox deliveries in `notification_deliveries`.
+  - `enqueueOrderNotificationOutbox` + `apps/api/src/worker.ts` persist and dispatch editable Telegram receipts (`editMessageText`) via the durable `notification_deliveries` outbox.
   - `OrderRealtimeHub` enforces origin allowlists, per-principal stream caps (`5`), and tenant + branch scoping across `/api/orders/stream` and `/api/staff/orders/stream`.
 
 ---
@@ -302,7 +298,7 @@ stateDiagram-v2
 - **Branch-Scoped FEFO Stock Ledger & Live Servings (`modules/inventory/ledger.ts`, `packages/shared/src/servings.ts`):**
   - Captures frozen ingredient & packaging snapshots (`order_inventory_requirements`) on order creation, allocates eligible non-expired/non-quarantined lots strictly by FEFO (`sortLotsFefo`), revalidates reservations on consumption/transfer dispatch, and releases reservations idempotently across cancel, expiry (`expireUnpaidOrders.ts` & `/api/internal/cron/expire-unpaid-orders`), and no-show flows.
   - Calculates live makeable servings (`floor(eligibleUnreservedStock / requiredPerServing)` across base recipe + selected modifiers) for staff (`/staff/availability`, exposing limiting ingredient names) and safe `maxOrderableQuantity` caps for Web & Telegram customers (hiding raw grams/milliliters and limiting ingredients), pushing real-time updates over `GET /api/branches/:branchId/availability-stream`.
-- **Persisted FIFO Accounting Layers (`modules/inventory/costingAndBatch.ts`, `0013`):**
+- **Persisted FIFO Accounting Layers (`modules/inventory/costingAndBatch.ts`):**
   - Maintains arrival-ordered `inventory_fifo_cost_layers` independently of physical expiry/quarantine status so consuming an earlier-expiring batch never reuses a depleted receipt's cost after expiry; supports `fifo` vs `weighted_average` direct product costing, batch prep yields, and additive `inventory_cost_adjustments`.
 - **Procurement, Transfers & Equipment Telemetry (`modules/inventory/procurement.ts`, `equipment.ts`):**
   - Manual supplier POs, multi-part receiving with quality discrepancies and over-receive guards, 4-stage `central_warehouse` <-> branch transfers, physical cycle counts, prep/spoilage waste logs, `X-Equipment-Telemetry-Token` device telemetry with sequence/stale guards, and staff manual equipment overrides.
@@ -313,7 +309,7 @@ stateDiagram-v2
 
 - **Points, Stamps, Vouchers & Allowance Reservations (`modules/loyalty/service.ts`):**
   - `ALLOW_STAGING_LOYALTY_RULES` gates unapproved staging loyalty rules while preserving negative reversals; customer Web & Telegram linked accounts share a single `customer_loyalty_wallets`, `customer_stamp_cards`, and `customer_drink_passes` balance; every pass/points reservation closes transactionally across prep cancellation, unpaid expiry, and no-show paths independently of ingredient prep waste.
-- **Canonical Settlements, Atomic External Refund Claims & Deadlock-Safe Reconciliation (`modules/payments/settlements.ts`, `posAndRegisters.ts`, `0016`–`0017`):**
+- **Canonical Settlements, Atomic External Refund Claims & Deadlock-Safe Reconciliation (`modules/payments/settlements.ts`, `posAndRegisters.ts`):**
   - `payment_settlements` enforces cross-path `(merchant_id, canonical_provider, normalized_reference)` uniqueness across orders and pass purchases (requiring real counter receipts or drawer `paid_in` references for cash, never request-ID fallbacks, and blocking Stripe Sandbox / provider-evidence-only events from granting passes).
   - `pass_refund_claims` atomically claims confirmed external pass refund references under `(merchant_id, canonical_provider, normalized_reference)` (`409` on concurrent reuse across purchases while allowing `idempotencyKey` retries), flags ambiguous legacy records for finance review, and reconciles Prepaid Pass Collections & Refunds separately from Drink Sales.
   - `evaluateBranchCapacity` uses `FOR NO KEY UPDATE` on `pickup_locations` while POS cash checkout locks `pos_register_sessions FOR UPDATE` first, eliminating PostgreSQL `40P01` deadlocks against concurrent register closing.
@@ -361,7 +357,7 @@ stateDiagram-v2
 
 ## 11. Security Controls & Production Operations
 
-- **Security Hardening:** Helmet CSP (`frame-ancestors` `'self'`, `https://web.telegram.org`, `https://*.telegram.org`), CORS + CSRF Origin checks, `pino` redaction, Redis/Valkey shared auth rate limiting, lockout & replay protection (failing closed `503 RATE_LIMIT_STORE_UNAVAILABLE` on auth/OTP/Telegram/linking routes when Redis is down in production), `sharp` EXIF stripping & WebP sanitization (`storage.ts`), `DOMPurify` banner sanitization, and PostgreSQL RLS on all application tables.
+- **Security Hardening:** Helmet & Vercel SPA CSP (`frame-ancestors` `'self'`, `https://web.telegram.org`, `https://*.telegram.org`), CORS + CSRF Origin checks, `BETTER_AUTH_URL` production validation (preventing Host header poisoning), OPA role-dominance & branch-scope guards (`merchant_owner` exclusivity, no self-promotion/demotion or self branch-scope expansion), driver onboarding eligibility checks, private-media domain isolation (`driverDocuments`/`driverExpenses` vs checklist evidence), `pino` redaction, PostgreSQL TLS verification (`verify-full`/`verify-ca`), Redis/Valkey shared auth rate limiting + bounded `MemoryRateLimitStore` (`10,000` entry cap) + fail-closed `503 RATE_LIMIT_STORE_UNAVAILABLE` in production, `512 KB` global Fastify `bodyLimit` (`4 MB` per-route on base64 uploads), `sharp` EXIF stripping & WebP sanitization (`storage.ts`), and PostgreSQL RLS on all application tables.
 - **Durable Notifications & Diagnostics:** Transactionally enqueued PostgreSQL `notification_deliveries` outbox processed by the bounded worker (`apps/api/src/worker.ts` using `FOR UPDATE SKIP LOCKED`, `claim_token` worker fencing, per-order Telegram receipt lease coordination, exponential backoff, `dead_letter`, sequence-bound ambiguous-timeout & terminal-recovery repairs without advancing `telegram_receipt_sequence`, and monotonic stale-edit guards) alongside PII/credential-free `GET /api/staff/ops/diagnostics` and `POST /api/staff/notifications/:deliveryId/retry`. See [docs/OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md).
-- **Performance:** Gzip response compression (Node server), route-level code splitting (`React.lazy`), `Cache-Control: no-store` on `/api/auth/*`, and `pg_trgm` GIN indexes for fast EN/KM menu & branch filtering.
+- **Performance & Memory:** Content-type-gated gzip compression (Node server), lazy-loaded `sharp` (`cache(false)`, `concurrency(1)`) for light serverless cold starts, `AbortSignal.timeout` on storage/OPA fetches, SQL-level principal/folder filters and batched driver/media/order queries, hot-path composite indexes (`orders_merchant_created_idx`, `delivery_assignments_order_created_idx`, `products_merchant_image_path_idx`, `promo_banners_merchant_image_path_idx`), bounded SSE stream cap (`500` total, `5` per principal, 45s Vercel lifetime), route-level code splitting (`React.lazy`, including `DeliveryLocationMiniMap` and conditional MapLibre CSS), `Cache-Control: no-store` on `/api/auth/*`, and `pg_trgm` GIN indexes for fast EN/KM menu & branch filtering.
 - **CI/CD:** GitHub Actions (`.github/workflows/ci.yml`) runs `pnpm typecheck`, `pnpm build`, and `pnpm test` against PostgreSQL 16 on every push/PR to `main`, gating Vercel production deployments.

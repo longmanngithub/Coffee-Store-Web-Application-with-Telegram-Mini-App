@@ -182,9 +182,9 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
       authClient.signOut().catch(() => {}),
       api.auth.telegramWebLogout().catch(() => {})
     ]);
+    setTelegramSessionToken(null);
     setCustomer(null);
-    qc.removeQueries({ queryKey: ['cart'] });
-    qc.removeQueries({ queryKey: ['orders'] });
+    qc.clear();
   }, [qc]);
 
   const applyLinkedCustomer = useCallback(

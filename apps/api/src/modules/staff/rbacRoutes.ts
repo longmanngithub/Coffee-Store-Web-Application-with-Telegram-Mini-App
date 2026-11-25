@@ -26,7 +26,12 @@ import {
 } from '../../lib/auth.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
-import { requireScopedStaff } from '../access/guard.js';
+import {
+  assertActorCanManageMembershipScope,
+  assertCanManageRoleAssignment,
+  assertValidBranchAssignments,
+  requireScopedStaff
+} from '../access/guard.js';
 import {
   evaluateMerchantAccessWithOpa,
   evaluateRoleMutationWithOpa,
@@ -253,6 +258,11 @@ export function registerStaffRbacRoutes(
     const nonPlatformPerms = Array.from(
       resolveEffectivePermissionsWithOpa(body.permissions, undefined, { stripPlatform: true })
     );
+    assertCanManageRoleAssignment(scoped.access, {
+      nextRoleKey: body.roleKey ?? null,
+      nextRolePermissions: nonPlatformPerms,
+      isSelfTarget: false
+    });
     const createDecision = await evaluateRoleMutationWithOpa(
       {
         operation: 'create',
@@ -342,6 +352,14 @@ export function registerStaffRbacRoutes(
         throw notFound('ROLE_NOT_FOUND', 'Merchant role not found.');
       }
 
+      assertCanManageRoleAssignment(scoped.access, {
+        targetRoleKey: existing.roleKey,
+        targetRolePermissions: Array.isArray(existing.permissionsJson)
+          ? existing.permissionsJson
+          : [],
+        isSelfTarget: false
+      });
+
       let nextPermissions: string[] | undefined;
       if (body.permissions !== undefined) {
         const cleanPerms = Array.from(
@@ -351,6 +369,11 @@ export function registerStaffRbacRoutes(
             { stripPlatform: true }
           )
         );
+        assertCanManageRoleAssignment(scoped.access, {
+          nextRoleKey: existing.roleKey,
+          nextRolePermissions: cleanPerms,
+          isSelfTarget: false
+        });
         const existingSig = normalizedPermSignature(
           Array.isArray(existing.permissionsJson) ? existing.permissionsJson : [],
           existing.roleKey
@@ -568,6 +591,29 @@ export function registerStaffRbacRoutes(
           throw notFound('MEMBERSHIP_NOT_FOUND', 'Merchant team member not found.');
         }
 
+        const isSelfTarget = existingMembership.authUserId === scoped.staff.staffUserId;
+        if (!isSelfTarget) {
+          await assertActorCanManageMembershipScope(db, scoped.access, existingMembership);
+        }
+        const [currentRole] = existingMembership.roleId
+          ? await db
+              .select()
+              .from(merchantRoles)
+              .where(eq(merchantRoles.id, existingMembership.roleId))
+              .limit(1)
+          : [undefined];
+
+        assertCanManageRoleAssignment(scoped.access, {
+          targetRoleKey: currentRole?.roleKey,
+          targetRolePermissions: Array.isArray(currentRole?.permissionsJson)
+            ? currentRole.permissionsJson
+            : undefined,
+          nextRoleKey: targetRole.roleKey,
+          nextRolePermissions: rawPerms,
+          isSelfTarget,
+          roleChanged: existingMembership.roleId !== targetRole.id
+        });
+
         const assignDecision = await evaluateRoleMutationWithOpa(
           {
             operation: 'assign_member',
@@ -619,6 +665,14 @@ export function registerStaffRbacRoutes(
         );
       }
 
+      const branchScopeMode: BranchScopeMode = body.branchScopeMode ?? 'all_branches';
+      assertCanManageRoleAssignment(scoped.access, {
+        nextRoleKey: targetRole.roleKey,
+        nextRolePermissions: rawPerms,
+        isSelfTarget: false
+      });
+      await assertValidBranchAssignments(db, scoped.access, branchScopeMode, body.branchIds);
+
       const withinStaffLimit = await assertWithinStaffLimit(db, scoped.merchant.merchantId, reply);
       if (!withinStaffLimit) return;
 
@@ -645,8 +699,13 @@ export function registerStaffRbacRoutes(
         .from(authUsers)
         .where(eq(authUsers.email, body.email))
         .limit(1);
+      if (existingAuthUser?.banned && scoped.access.roleKey !== 'merchant_owner') {
+        throw forbidden(
+          'ROLE_HIERARCHY_DENIED',
+          'Only a merchant owner can reactivate a banned user account.'
+        );
+      }
       const passwordHash = await hashBetterAuthPassword(betterAuth, body.password);
-      const branchScopeMode: BranchScopeMode = body.branchScopeMode ?? 'all_branches';
 
       const createdMembership = await db.transaction(async (tx) => {
         let authUserId = existingAuthUser?.id;
@@ -752,6 +811,17 @@ export function registerStaffRbacRoutes(
         .from(merchantRoles)
         .where(eq(merchantRoles.id, roleId))
         .limit(1);
+
+      if (membership.authUserId !== scoped.staff.staffUserId) {
+        await assertActorCanManageMembershipScope(db, scoped.access, membership);
+      }
+      assertCanManageRoleAssignment(scoped.access, {
+        targetRoleKey: roleRow?.roleKey,
+        targetRolePermissions: Array.isArray(roleRow?.permissionsJson)
+          ? roleRow.permissionsJson
+          : undefined,
+        isSelfTarget: membership.authUserId === scoped.staff.staffUserId
+      });
 
       let isLastActiveOwner = false;
       if (roleRow?.roleKey === 'merchant_owner') {

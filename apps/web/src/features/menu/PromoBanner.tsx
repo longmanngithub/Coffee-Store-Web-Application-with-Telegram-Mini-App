@@ -1,7 +1,6 @@
 import { ChevronLeft, ChevronRight, Coffee } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import DOMPurify from 'dompurify';
 import type { CategoryDto, ProductSummaryDto, PromoBannerDto } from '@coffee/shared';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath';
 
@@ -20,12 +19,18 @@ function sanitizeBannerText(value: string | null | undefined): string {
   if (!value) {
     return '';
   }
-  return DOMPurify.sanitize(value, { ALLOWED_TAGS: [], ALLOWED_ATTR: [] }).trim();
+  return value
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<[^>]*>/g, '')
+    .trim();
 }
 
 function sanitizeSafeLinkTarget(target: string): string {
   const trimmed = target.trim();
-  if (trimmed.startsWith('/') || /^https?:\/\//i.test(trimmed)) {
+  if (
+    (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) ||
+    /^https?:\/\//i.test(trimmed)
+  ) {
     return trimmed;
   }
   return '/';
@@ -212,6 +217,21 @@ export function PromoBanner({
     const className = `${baseClasses} ${CTA_CLASS_BY_THEME[slide.theme]}`;
 
     if (slide.action.type === 'link') {
+      if (/^https?:\/\//i.test(slide.action.to)) {
+        return (
+          <a
+            href={slide.action.to}
+            target="_blank"
+            rel="noopener noreferrer"
+            tabIndex={isActive ? 0 : -1}
+            aria-hidden={!isActive}
+            aria-label={slide.ctaAriaLabel}
+            className={className}
+          >
+            {slide.ctaLabel}
+          </a>
+        );
+      }
       return (
         <Link
           to={slide.action.to}

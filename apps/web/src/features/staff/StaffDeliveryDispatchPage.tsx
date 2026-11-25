@@ -83,11 +83,12 @@ function FleetMap({
 }) {
   const [mapContainer, setMapContainer] = useState<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const markersRef = useRef<maplibregl.Marker[]>([]);
 
   useEffect(() => {
     if (!mapContainer) return;
     let map: maplibregl.Map | null = null;
-    const markers: maplibregl.Marker[] = [];
+    let resizeTimer: number | null = null;
 
     try {
       ensureMapLibreWorker();
@@ -104,63 +105,78 @@ function FleetMap({
         map?.resize();
       });
 
-      const bounds = new maplibregl.LngLatBounds();
-      let count = 0;
-
-      const seenBranches = new Set<string>();
-      for (const item of fleet) {
-        if (!seenBranches.has(item.branchName) && Number.isFinite(item.branchLatitude) && Number.isFinite(item.branchLongitude)) {
-          seenBranches.add(item.branchName);
-          const brDot = document.createElement('div');
-          brDot.style.width = '14px';
-          brDot.style.height = '14px';
-          brDot.style.borderRadius = '9999px';
-          brDot.style.backgroundColor = '#1F2937';
-          brDot.style.border = '2px solid #FFFFFF';
-          brDot.style.boxShadow = '0 2px 6px rgba(0,0,0,0.3)';
-          brDot.title = item.branchName;
-          markers.push(
-            new maplibregl.Marker({ element: brDot, anchor: 'center' })
-              .setLngLat([item.branchLongitude, item.branchLatitude])
-              .addTo(map)
-          );
-          bounds.extend([item.branchLongitude, item.branchLatitude]);
-          count++;
-        }
-
-        if (!item.driverLocation) continue;
-        const dot = document.createElement('div');
-        dot.style.padding = '5px 10px';
-        dot.style.borderRadius = '9999px';
-        dot.style.backgroundColor = '#007A3D';
-        dot.style.color = '#FFFFFF';
-        dot.style.fontSize = '11px';
-        dot.style.fontWeight = '700';
-        dot.style.border = '2px solid #FFFFFF';
-        dot.style.boxShadow = '0 4px 12px rgba(0,0,0,0.28)';
-        dot.textContent = `${item.driverName ?? 'Driver'} · #${item.orderNumber}`;
-
-        const m = new maplibregl.Marker({ element: dot, anchor: 'center' })
-          .setLngLat([item.driverLocation.longitude, item.driverLocation.latitude])
-          .addTo(map);
-        markers.push(m);
-        bounds.extend([item.driverLocation.longitude, item.driverLocation.latitude]);
-        count++;
-      }
-
-      if (count > 0 && !bounds.isEmpty()) {
-        map.fitBounds(bounds, { padding: 72, maxZoom: 15, duration: 0 });
-      }
-
-      const t = window.setTimeout(() => map?.resize(), 180);
+      resizeTimer = window.setTimeout(() => map?.resize(), 180);
       return () => {
-        window.clearTimeout(t);
-        for (const m of markers) m.remove();
+        if (resizeTimer !== null) {
+          window.clearTimeout(resizeTimer);
+        }
+        for (const m of markersRef.current) m.remove();
+        markersRef.current = [];
         map?.remove();
         mapRef.current = null;
       };
     } catch {
       return undefined;
+    }
+  }, [mapContainer]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    for (const m of markersRef.current) m.remove();
+    markersRef.current = [];
+
+    const bounds = new maplibregl.LngLatBounds();
+    let count = 0;
+
+    const seenBranches = new Set<string>();
+    for (const item of fleet) {
+      if (
+        !seenBranches.has(item.branchName) &&
+        Number.isFinite(item.branchLatitude) &&
+        Number.isFinite(item.branchLongitude)
+      ) {
+        seenBranches.add(item.branchName);
+        const brDot = document.createElement('div');
+        brDot.style.width = '14px';
+        brDot.style.height = '14px';
+        brDot.style.borderRadius = '9999px';
+        brDot.style.backgroundColor = '#1F2937';
+        brDot.style.border = '2px solid #FFFFFF';
+        brDot.style.boxShadow = '0 2px 6px rgba(0,0,0,0.3)';
+        brDot.title = item.branchName;
+        markersRef.current.push(
+          new maplibregl.Marker({ element: brDot, anchor: 'center' })
+            .setLngLat([item.branchLongitude, item.branchLatitude])
+            .addTo(map)
+        );
+        bounds.extend([item.branchLongitude, item.branchLatitude]);
+        count++;
+      }
+
+      if (!item.driverLocation) continue;
+      const dot = document.createElement('div');
+      dot.style.padding = '5px 10px';
+      dot.style.borderRadius = '9999px';
+      dot.style.backgroundColor = '#007A3D';
+      dot.style.color = '#FFFFFF';
+      dot.style.fontSize = '11px';
+      dot.style.fontWeight = '700';
+      dot.style.border = '2px solid #FFFFFF';
+      dot.style.boxShadow = '0 4px 12px rgba(0,0,0,0.28)';
+      dot.textContent = `${item.driverName ?? 'Driver'} · #${item.orderNumber}`;
+
+      const m = new maplibregl.Marker({ element: dot, anchor: 'center' })
+        .setLngLat([item.driverLocation.longitude, item.driverLocation.latitude])
+        .addTo(map);
+      markersRef.current.push(m);
+      bounds.extend([item.driverLocation.longitude, item.driverLocation.latitude]);
+      count++;
+    }
+
+    if (count > 0 && !bounds.isEmpty()) {
+      map.fitBounds(bounds, { padding: 72, maxZoom: 15, duration: 0 });
     }
   }, [mapContainer, fleet]);
 

@@ -4,7 +4,7 @@ import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
 import { pickupLocations } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
-import { forbidden, notFound } from '../../lib/errors.js';
+import { AppError, forbidden, notFound } from '../../lib/errors.js';
 import { parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
 import { requireScopedStaff } from '../access/guard.js';
@@ -12,7 +12,9 @@ import { requireActiveMerchant } from '../tenancy/resolver.js';
 import type { OrderRealtimeHub } from './hub.js';
 
 const HEARTBEAT_INTERVAL_MS = 25_000;
+const SERVERLESS_SSE_MAX_LIFETIME_MS = 45_000;
 export const MAX_SSE_STREAMS_PER_PRINCIPAL = 5;
+export const MAX_TOTAL_SSE_STREAMS = 500;
 
 export function registerRealtimeRoutes(
   fastify: FastifyInstance,
@@ -51,6 +53,14 @@ export function registerRealtimeRoutes(
       corsHeaders['Vary'] = 'Origin';
     }
 
+    if (activeCleanups.size >= MAX_TOTAL_SSE_STREAMS) {
+      throw new AppError(
+        503,
+        'SSE_CAPACITY_EXCEEDED',
+        'Realtime stream capacity reached. Please retry shortly.'
+      );
+    }
+
     let principalStreams = streamsByPrincipal.get(principalKey);
     if (!principalStreams) {
       principalStreams = new Set<() => void>();
@@ -72,29 +82,25 @@ export function registerRealtimeRoutes(
     });
 
     let closed = false;
-    const writeFrame = (chunk: string) => {
-      if (closed || reply.raw.destroyed || reply.raw.writableEnded) {
-        return;
-      }
-      reply.raw.write(chunk);
-    };
-
-    writeFrame(`event: connected\ndata: ${JSON.stringify(connectedPayload)}\n\n`);
-
-    const unsubscribe = subscribe((event) => {
-      writeFrame(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-    });
-
-    const heartbeat = setInterval(() => {
-      writeFrame(': ping\n\n');
-    }, HEARTBEAT_INTERVAL_MS);
-    heartbeat.unref?.();
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
+    let serverlessTimeout: ReturnType<typeof setTimeout> | null = null;
+    let unsubscribe: (() => void) | null = null;
 
     const cleanup = () => {
       if (closed) return;
       closed = true;
-      clearInterval(heartbeat);
-      unsubscribe();
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+      if (serverlessTimeout) {
+        clearTimeout(serverlessTimeout);
+        serverlessTimeout = null;
+      }
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
       activeCleanups.delete(cleanup);
       const setForPrincipal = streamsByPrincipal.get(principalKey);
       if (setForPrincipal) {
@@ -103,8 +109,24 @@ export function registerRealtimeRoutes(
           streamsByPrincipal.delete(principalKey);
         }
       }
-      if (!reply.raw.writableEnded) {
-        reply.raw.end();
+      if (!reply.raw.writableEnded && !reply.raw.destroyed) {
+        try {
+          reply.raw.end();
+        } catch {
+          // Ignore end errors on closed sockets
+        }
+      }
+    };
+
+    const writeFrame = (chunk: string) => {
+      if (closed || reply.raw.destroyed || reply.raw.writableEnded) {
+        cleanup();
+        return;
+      }
+      try {
+        reply.raw.write(chunk);
+      } catch {
+        cleanup();
       }
     };
 
@@ -112,6 +134,26 @@ export function registerRealtimeRoutes(
     activeCleanups.add(cleanup);
     request.raw.on('close', cleanup);
     request.raw.on('error', cleanup);
+    reply.raw.on('close', cleanup);
+    reply.raw.on('error', cleanup);
+
+    writeFrame(`event: connected\ndata: ${JSON.stringify(connectedPayload)}\n\n`);
+
+    unsubscribe = subscribe((event) => {
+      writeFrame(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    });
+
+    heartbeat = setInterval(() => {
+      writeFrame(': ping\n\n');
+    }, HEARTBEAT_INTERVAL_MS);
+    heartbeat.unref?.();
+
+    if (process.env.VERCEL) {
+      serverlessTimeout = setTimeout(() => {
+        cleanup();
+      }, SERVERLESS_SSE_MAX_LIFETIME_MS);
+      serverlessTimeout.unref?.();
+    }
   }
 
   fastify.get(

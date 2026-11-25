@@ -40,7 +40,7 @@ export function createBetterAuth(db: AppDb, env: AppEnv, emailSender: EmailSende
     }),
     secret: env.BETTER_AUTH_SECRET,
     basePath: '/api/auth',
-    ...(env.BETTER_AUTH_URL ? { baseURL: env.BETTER_AUTH_URL } : {}),
+    baseURL: env.BETTER_AUTH_URL ?? env.FRONTEND_ORIGINS[0],
     trustedOrigins: Array.from(trustedOriginSet),
     emailAndPassword: {
       enabled: true,

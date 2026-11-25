@@ -214,7 +214,7 @@ export function OrderDetailPage() {
   const { customer, markWriteAccessGranted } = useCustomerAuth();
   const { locations } = usePickupLocation();
   const { showToast } = useToast();
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
 
   const [pageVisible, setPageVisible] = useState(() =>
     typeof document === 'undefined' ? true : document.visibilityState === 'visible'
@@ -257,6 +257,20 @@ export function OrderDetailPage() {
     moved: boolean;
   } | null>(null);
 
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const justPlaced = searchParams.get('placed') === '1';
 
   usePlatformBackButton(true, () => navigate(buildMerchantPath('/orders', getActiveMerchantSlug())));
@@ -271,7 +285,7 @@ export function OrderDetailPage() {
   }, []);
 
   const storeQuery = useQuery({
-    queryKey: ['store'],
+    queryKey: ['store', getActiveMerchantSlug() ?? 'kampot-coffee', locale],
     queryFn: () => api.store.get(),
     select: (data) => data.store
   });
@@ -401,13 +415,20 @@ export function OrderDetailPage() {
       }
     };
 
+    const cleanupDragListeners = () => {
+      window.removeEventListener('pointermove', handleWindowMove);
+      window.removeEventListener('pointerup', handleWindowEnd);
+      window.removeEventListener('pointercancel', handleWindowEnd);
+      if (dragCleanupRef.current === cleanupDragListeners) {
+        dragCleanupRef.current = null;
+      }
+    };
+
     const handleWindowEnd = (ev: PointerEvent) => {
       const drag = dragStateRef.current;
       if (!drag || drag.pointerId !== ev.pointerId) return;
 
-      window.removeEventListener('pointermove', handleWindowMove);
-      window.removeEventListener('pointerup', handleWindowEnd);
-      window.removeEventListener('pointercancel', handleWindowEnd);
+      cleanupDragListeners();
 
       const dy = ev.clientY - drag.startY;
       const dt = Math.max(1, Date.now() - drag.startTime);
@@ -428,6 +449,8 @@ export function OrderDetailPage() {
       setDragOffsetPx(0);
     };
 
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = cleanupDragListeners;
     window.addEventListener('pointermove', handleWindowMove);
     window.addEventListener('pointerup', handleWindowEnd);
     window.addEventListener('pointercancel', handleWindowEnd);
@@ -456,7 +479,13 @@ export function OrderDetailPage() {
       }
       setCopiedOrderNumber(true);
       showToast(`Copied #${orderNumber}`);
-      window.setTimeout(() => setCopiedOrderNumber(false), 2000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedOrderNumber(false);
+      }, 2000);
     } catch {
       showToast('Unable to copy order number', 'error');
     }

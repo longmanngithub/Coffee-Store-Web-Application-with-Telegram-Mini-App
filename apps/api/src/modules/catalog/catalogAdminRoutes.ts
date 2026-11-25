@@ -261,7 +261,7 @@ export function registerDomain2CatalogRoutes(
     return { banners: rows.map(mapStaffBannerDto) };
   });
 
-  fastify.post('/api/staff/banners', async (request, reply) => {
+  fastify.post('/api/staff/banners', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
       permission: ['catalog.promotions.manage', 'catalog.write']
     });
@@ -310,6 +310,7 @@ export function registerDomain2CatalogRoutes(
 
   fastify.patch<{ Params: { bannerId: string } }>(
     '/api/staff/banners/:bannerId',
+    { bodyLimit: 4 * 1024 * 1024 },
     async (request, reply) => {
       const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
         permission: ['catalog.promotions.manage', 'catalog.write']

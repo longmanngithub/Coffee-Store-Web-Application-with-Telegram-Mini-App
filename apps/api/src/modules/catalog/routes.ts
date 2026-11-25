@@ -1031,7 +1031,7 @@ export function registerCatalogRoutes(
     }
   }
 
-  fastify.post('/api/staff/products', async (request, reply) => {
+  fastify.post('/api/staff/products', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
       permission: 'catalog.write'
     });
@@ -1172,6 +1172,7 @@ export function registerCatalogRoutes(
 
   fastify.patch<{ Params: { productId: string } }>(
     '/api/staff/products/:productId',
+    { bodyLimit: 4 * 1024 * 1024 },
     async (request, reply) => {
       const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
         permission: 'catalog.write'

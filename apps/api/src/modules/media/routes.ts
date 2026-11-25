@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, desc, eq, ne } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   createMediaAssetSchema,
@@ -50,24 +50,59 @@ function mapMediaAssetDto(
   };
 }
 
+async function batchCountAssetReferences(
+  db: AppDb,
+  merchantId: string,
+  originalUrls: readonly string[]
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  const uniqueUrls = Array.from(new Set(originalUrls.filter((u) => u.length > 0)));
+  if (uniqueUrls.length === 0) {
+    return counts;
+  }
+
+  const [prodRows, bannerRows] = await Promise.all([
+    db
+      .select({
+        imagePath: products.imagePath,
+        cnt: sql<number>`count(*)::int`
+      })
+      .from(products)
+      .where(and(eq(products.merchantId, merchantId), inArray(products.imagePath, uniqueUrls)))
+      .groupBy(products.imagePath),
+    db
+      .select({
+        imagePath: promoBanners.imagePath,
+        cnt: sql<number>`count(*)::int`
+      })
+      .from(promoBanners)
+      .where(
+        and(eq(promoBanners.merchantId, merchantId), inArray(promoBanners.imagePath, uniqueUrls))
+      )
+      .groupBy(promoBanners.imagePath)
+  ]);
+
+  for (const row of prodRows) {
+    if (row.imagePath) {
+      counts.set(row.imagePath, (counts.get(row.imagePath) ?? 0) + Number(row.cnt));
+    }
+  }
+  for (const row of bannerRows) {
+    if (row.imagePath) {
+      counts.set(row.imagePath, (counts.get(row.imagePath) ?? 0) + Number(row.cnt));
+    }
+  }
+  return counts;
+}
+
 async function countAssetReferences(
   db: AppDb,
   merchantId: string,
-  assetId: string,
+  _assetId: string,
   originalUrl: string
 ): Promise<number> {
-  const [prodRefs, bannerRefs] = await Promise.all([
-    db
-      .select({ id: products.id })
-      .from(products)
-      .where(and(eq(products.merchantId, merchantId), eq(products.imagePath, originalUrl))),
-    db
-      .select({ id: promoBanners.id })
-      .from(promoBanners)
-      .where(and(eq(promoBanners.merchantId, merchantId), eq(promoBanners.imagePath, originalUrl)))
-  ]);
-
-  return prodRefs.length + bannerRefs.length;
+  const counts = await batchCountAssetReferences(db, merchantId, [originalUrl]);
+  return counts.get(originalUrl) ?? 0;
 }
 
 export function registerMediaRoutes(
@@ -85,43 +120,43 @@ export function registerMediaRoutes(
       if (!scoped) return;
       const merchantId = scoped.merchant.merchantId;
 
-      const rows = await db
-        .select()
-        .from(mediaAssets)
-        .where(
-          request.query?.includeArchived === 'true'
-            ? and(eq(mediaAssets.merchantId, merchantId), ne(mediaAssets.folder, 'checklists'))
-            : and(
-                eq(mediaAssets.merchantId, merchantId),
-                eq(mediaAssets.isArchived, false),
-                ne(mediaAssets.folder, 'checklists')
-              )
-        )
-        .orderBy(desc(mediaAssets.createdAt));
-
       const folderFilter = request.query?.folder?.trim();
       const tagFilter = request.query?.tag?.trim().toLowerCase();
 
-      const filtered = rows.filter((row) => {
-        if (folderFilter && row.folder !== folderFilter) return false;
-        if (tagFilter) {
-          const tags = Array.isArray(row.tagsJson) ? row.tagsJson : [];
-          if (!tags.some((t) => t.toLowerCase() === tagFilter)) return false;
-        }
-        return true;
-      });
+      const conditions = [
+        eq(mediaAssets.merchantId, merchantId),
+        ne(mediaAssets.folder, 'checklists'),
+        ...(request.query?.includeArchived === 'true' ? [] : [eq(mediaAssets.isArchived, false)]),
+        ...(folderFilter ? [eq(mediaAssets.folder, folderFilter as MediaFolder)] : [])
+      ];
 
-      const counts = await Promise.all(
-        filtered.map((r) => countAssetReferences(db, merchantId, r.id, r.originalUrl))
+      const rows = await db
+        .select()
+        .from(mediaAssets)
+        .where(and(...conditions))
+        .orderBy(desc(mediaAssets.createdAt))
+        .limit(200);
+
+      const filtered = tagFilter
+        ? rows.filter((row) => {
+            const tags = Array.isArray(row.tagsJson) ? row.tagsJson : [];
+            return tags.some((t) => t.toLowerCase() === tagFilter);
+          })
+        : rows;
+
+      const refCountMap = await batchCountAssetReferences(
+        db,
+        merchantId,
+        filtered.map((r) => r.originalUrl)
       );
 
       return {
-        assets: filtered.map((r, i) => mapMediaAssetDto(r, counts[i]))
+        assets: filtered.map((r) => mapMediaAssetDto(r, refCountMap.get(r.originalUrl) ?? 0))
       };
     }
   );
 
-  fastify.post('/api/staff/media', async (request, reply) => {
+  fastify.post('/api/staff/media', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
       permission: ['catalog.write', 'catalog.promotions.manage', 'merchant.settings.write']
     });
@@ -230,6 +265,7 @@ export function registerMediaRoutes(
 
   fastify.post<{ Params: { assetId: string } }>(
     '/api/staff/media/:assetId/replace',
+    { bodyLimit: 4 * 1024 * 1024 },
     async (request, reply) => {
       const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
         permission: ['catalog.write', 'catalog.promotions.manage', 'merchant.settings.write']

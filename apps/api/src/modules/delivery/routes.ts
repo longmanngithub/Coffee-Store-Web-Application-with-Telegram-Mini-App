@@ -1449,7 +1449,7 @@ export function registerDeliveryRoutes(
     return reply.status(201).send({ safetyCheck: created });
   });
 
-  fastify.post('/api/staff/driver/expenses', async (request, reply) => {
+  fastify.post('/api/staff/driver/expenses', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
       permission: 'delivery.expenses.submit'
     });
@@ -2134,7 +2134,7 @@ export function registerDeliveryRoutes(
     };
   });
 
-  fastify.post('/api/staff/delivery/documents', async (request, reply) => {
+  fastify.post('/api/staff/delivery/documents', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
       permission: 'delivery.fleet.manage'
     });
@@ -2292,35 +2292,41 @@ export function registerDeliveryRoutes(
         scoped.access.permissions.has('delivery.fleet.read') ||
         scoped.access.permissions.has('delivery.expenses.approve');
 
-      if (!canReadBranchFleetMedia) {
-        const [ownDoc, ownExpense] = await Promise.all([
-          db
-            .select({ id: driverDocuments.id })
-            .from(driverDocuments)
-            .where(
-              and(
-                eq(driverDocuments.privateMediaId, privateMediaId),
-                eq(driverDocuments.membershipId, scoped.access.membershipId)
-              )
-            )
-            .limit(1),
-          db
-            .select({ id: driverExpenses.id })
-            .from(driverExpenses)
-            .where(
-              and(
-                eq(driverExpenses.receiptPrivateMediaId, privateMediaId),
-                eq(driverExpenses.membershipId, scoped.access.membershipId)
-              )
-            )
-            .limit(1)
-        ]);
-        if (ownDoc.length === 0 && ownExpense.length === 0) {
+      const [matchedDoc, matchedExpense] = await Promise.all([
+        db
+          .select({ id: driverDocuments.id })
+          .from(driverDocuments)
+          .where(
+            canReadBranchFleetMedia
+              ? eq(driverDocuments.privateMediaId, privateMediaId)
+              : and(
+                  eq(driverDocuments.privateMediaId, privateMediaId),
+                  eq(driverDocuments.membershipId, scoped.access.membershipId)
+                )
+          )
+          .limit(1),
+        db
+          .select({ id: driverExpenses.id })
+          .from(driverExpenses)
+          .where(
+            canReadBranchFleetMedia
+              ? eq(driverExpenses.receiptPrivateMediaId, privateMediaId)
+              : and(
+                  eq(driverExpenses.receiptPrivateMediaId, privateMediaId),
+                  eq(driverExpenses.membershipId, scoped.access.membershipId)
+                )
+          )
+          .limit(1)
+      ]);
+
+      if (matchedDoc.length === 0 && matchedExpense.length === 0) {
+        if (!canReadBranchFleetMedia) {
           throw forbidden(
             'PRIVATE_MEDIA_FORBIDDEN',
             'You can only view your own driver documents and expense receipts.'
           );
         }
+        throw notFound('PRIVATE_MEDIA_NOT_FOUND', 'Private delivery document not found.');
       }
 
       if (priv.contentBase64) {

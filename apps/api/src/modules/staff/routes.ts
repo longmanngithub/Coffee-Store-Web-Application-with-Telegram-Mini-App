@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNull, notInArray, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   ALLOWED_STAFF_ORDER_TRANSITIONS,
@@ -12,6 +12,7 @@ import {
   updateOrderStatusSchema,
   updateStaffUserSchema,
   verifyPickupCodeSchema,
+  type BranchScopeMode,
   type Domain1Permission,
   type OrderStatus,
   type StaffRole,
@@ -51,7 +52,13 @@ import {
   toCacheableImageUrl
 } from '../../lib/storage.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
-import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
+import {
+  assertActorCanManageMembershipScope,
+  assertCanManageRoleAssignment,
+  assertValidBranchAssignments,
+  canAccessBranch,
+  requireScopedStaff
+} from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { assertWithinStaffLimit } from '../entitlements/guard.js';
 import {
@@ -1164,7 +1171,7 @@ export function registerStaffRoutes(
     return { users };
   });
 
-  fastify.post('/api/staff/users', async (request, reply) => {
+  fastify.post('/api/staff/users', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
       permission: 'merchant.team.manage',
       allowApprovedMerchant: true
@@ -1192,6 +1199,13 @@ export function registerStaffRoutes(
     if (!roleRow) {
       throw badRequest('INVALID_MERCHANT_ROLE', `Unknown role "${targetRoleKey}".`);
     }
+
+    assertCanManageRoleAssignment(scoped.access, {
+      nextRoleKey: roleRow.roleKey,
+      nextRolePermissions: Array.isArray(roleRow.permissionsJson) ? roleRow.permissionsJson : [],
+      isSelfTarget: false
+    });
+    await assertValidBranchAssignments(db, scoped.access, branchScopeMode, body.branchIds);
 
     const [existingMembership] = await db
       .select({ id: merchantMemberships.id })
@@ -1326,6 +1340,7 @@ export function registerStaffRoutes(
 
   fastify.patch<{ Params: { userId: string } }>(
     '/api/staff/users/:userId',
+    { bodyLimit: 4 * 1024 * 1024 },
     async (request, reply) => {
       const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
         permission: 'merchant.team.manage',
@@ -1360,8 +1375,24 @@ export function registerStaffRoutes(
         throw notFound('STAFF_USER_NOT_FOUND', 'Staff account not found for this merchant.');
       }
 
+      const isSelfTarget = userId === scoped.staff.staffUserId;
+      if (!isSelfTarget) {
+        await assertActorCanManageMembershipScope(db, scoped.access, membership);
+      }
+
+      const [currentRole] = membership.roleId
+        ? await db
+            .select()
+            .from(merchantRoles)
+            .where(eq(merchantRoles.id, membership.roleId))
+            .limit(1)
+        : [undefined];
+
       let nextRoleId = membership.roleId;
-      let nextRoleKey: string | undefined;
+      let nextRoleKey: string | undefined = currentRole?.roleKey;
+      let nextRolePermissions: unknown[] | undefined = Array.isArray(currentRole?.permissionsJson)
+        ? currentRole.permissionsJson
+        : undefined;
       if (body.roleKey || body.role) {
         const keyToFind = body.roleKey ?? (body.role === 'admin' ? 'merchant_owner' : 'barista');
         const [r] = await db
@@ -1379,6 +1410,51 @@ export function registerStaffRoutes(
         }
         nextRoleId = r.id;
         nextRoleKey = r.roleKey;
+        nextRolePermissions = Array.isArray(r.permissionsJson) ? r.permissionsJson : [];
+      }
+
+      const roleChanged = nextRoleId !== membership.roleId;
+      const branchScopeExpanding =
+        body.branchScopeMode === 'all_branches' &&
+        membership.branchScopeMode === 'selected_branches';
+
+      assertCanManageRoleAssignment(scoped.access, {
+        targetRoleKey: currentRole?.roleKey,
+        targetRolePermissions: Array.isArray(currentRole?.permissionsJson)
+          ? currentRole.permissionsJson
+          : undefined,
+        nextRoleKey,
+        nextRolePermissions: nextRolePermissions as string[] | undefined,
+        isSelfTarget,
+        roleChanged,
+        branchScopeExpanding
+      });
+
+      const nextScopeMode = (body.branchScopeMode ??
+        membership.branchScopeMode) as BranchScopeMode;
+      await assertValidBranchAssignments(db, scoped.access, nextScopeMode, body.branchIds);
+
+      if (
+        currentRole?.roleKey === 'merchant_owner' &&
+        (body.isActive === false || (roleChanged && nextRoleKey !== 'merchant_owner'))
+      ) {
+        const otherOwners = await db
+          .select({ id: merchantMemberships.id })
+          .from(merchantMemberships)
+          .where(
+            and(
+              eq(merchantMemberships.merchantId, scoped.merchant.merchantId),
+              eq(merchantMemberships.roleId, currentRole.id),
+              eq(merchantMemberships.isActive, true),
+              ne(merchantMemberships.id, membership.id)
+            )
+          );
+        if (otherOwners.length === 0) {
+          throw conflict(
+            'LAST_OWNER_REQUIRED',
+            'At least one active merchant owner must remain assigned.'
+          );
+        }
       }
 
       const passwordHash = body.password
