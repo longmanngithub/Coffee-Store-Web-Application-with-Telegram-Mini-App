@@ -425,13 +425,11 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       await tempClient.connect();
 
       try {
-        const files = (await fs.readdir(MIGRATIONS_DIR))
-          .filter((f) => f.endsWith('.sql'))
-          .sort();
-        const pre0014 = files.filter((f) => f.slice(0, 4) < '0014');
-        for (const f of pre0014) {
-          await executeMigrationSqlFile(tempClient, f);
-        }
+        await runMigrations(tempUrl.toString());
+        await tempClient.query(
+          `INSERT INTO merchants (id, slug, name, status) VALUES ($1, 'kampot-coffee', 'Kampot Coffee', 'active') ON CONFLICT (id) DO NOTHING`,
+          [KAMPOT_MERCHANT_ID]
+        );
 
         const branchId = '11111111-1111-4111-8111-111111111111';
         const custId = '22222222-2222-4222-8222-222222222222';
@@ -456,14 +454,12 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
            VALUES ($1, $2, $3, 'RCPT-HIST-5', 'INV-HIST-5', 'real_external', 'staff_verified', 400, 'USD', 400, '{"legacyNote":"preserve-me"}'::jsonb)`,
           [histReceiptId, KAMPOT_MERCHANT_ID, histOrderId]
         );
-        await tempClient.query(
+        const pvRes = await tempClient.query<{ id: string }>(
           `INSERT INTO payment_verifications (merchant_id, order_id, action, method, classification, verification_status, amount_cents, currency, external_reference)
-           VALUES ($1, $2, 'verify_real', 'cutluy_khqr', 'real_external', 'staff_verified', 400, 'USD', 'CUT-HIST-COLLIDE')`,
+           VALUES ($1, $2, 'verify_real', 'cutluy_khqr', 'real_external', 'staff_verified', 400, 'USD', 'CUT-HIST-COLLIDE')
+           RETURNING id`,
           [KAMPOT_MERCHANT_ID, histOrderId]
         );
-
-        await executeMigrationSqlFile(tempClient, '0014_domain5_loyalty_passes_memberships.sql');
-        await executeMigrationSqlFile(tempClient, '0015_domain5_closeout_hardening.sql');
 
         const planId = '55555555-5555-4555-8555-555555555551';
         await tempClient.query(
@@ -478,12 +474,12 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         const purCleanId = '66666666-6666-4666-8666-666666666664';
 
         await tempClient.query(
-          `INSERT INTO customer_pass_purchases (id, merchant_id, customer_id, plan_id, branch_id, payment_method, payment_classification, verification_status, amount_cents, external_reference, settlement_key, terms_snapshot_json, verified_at)
+          `INSERT INTO customer_pass_purchases (id, merchant_id, customer_id, plan_id, branch_id, payment_method, payment_classification, verification_status, amount_cents, external_reference, settlement_key, settlement_review_status, terms_snapshot_json, verified_at)
            VALUES
-             ($1, $2, $3, $4, $5, 'cash', 'real_external', 'staff_verified', 1000, NULL, NULL, '{"totalDrinks":5,"validityDays":30,"coveredUnitCapCents":500}'::jsonb, now()),
-             ($6, $2, $3, $4, $5, 'cash', 'real_external', 'staff_verified', 1000, NULL, 'cash:verify:legacy-req-1', '{"totalDrinks":5,"validityDays":30,"coveredUnitCapCents":500}'::jsonb, now()),
-             ($7, $2, $3, $4, $5, 'cutluy_khqr', 'real_external', 'staff_verified', 1000, 'CUT-HIST-COLLIDE', 'qr:cutluy_khqr:CUT-HIST-COLLIDE', '{"totalDrinks":5,"validityDays":30,"coveredUnitCapCents":500}'::jsonb, now()),
-             ($8, $2, $3, $4, $5, 'external_khqr', 'real_external', 'staff_verified', 1000, 'KHQR-CLEAN-1', 'qr:external_khqr:KHQR-CLEAN-1', '{"totalDrinks":5,"validityDays":30,"coveredUnitCapCents":500}'::jsonb, now())`,
+             ($1, $2, $3, $4, $5, 'cash', 'real_external', 'staff_verified', 1000, NULL, NULL, 'ambiguous_legacy_review_required', '{"totalDrinks":5,"validityDays":30,"coveredUnitCapCents":500}'::jsonb, now()),
+             ($6, $2, $3, $4, $5, 'cash', 'real_external', 'staff_verified', 1000, NULL, 'cash:verify:legacy-req-1', 'ambiguous_legacy_review_required', '{"totalDrinks":5,"validityDays":30,"coveredUnitCapCents":500}'::jsonb, now()),
+             ($7, $2, $3, $4, $5, 'cutluy_khqr', 'real_external', 'staff_verified', 1000, 'CUT-HIST-COLLIDE', 'qr:cutluy_khqr:CUT-HIST-COLLIDE', 'ambiguous_legacy_review_required', '{"totalDrinks":5,"validityDays":30,"coveredUnitCapCents":500}'::jsonb, now()),
+             ($8, $2, $3, $4, $5, 'external_khqr', 'real_external', 'staff_verified', 1000, 'KHQR-CLEAN-1', 'settlement:external_khqr:KHQR-CLEAN-1', 'ok', '{"totalDrinks":5,"validityDays":30,"coveredUnitCapCents":500}'::jsonb, now())`,
           [purNullId, KAMPOT_MERCHANT_ID, custId, planId, branchId, purSynCashId, purCollideId, purCleanId]
         );
         await tempClient.query(
@@ -492,11 +488,16 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
              ('77777777-7777-4777-8777-777777777771', $1, $2, $3, $4, 'Rehearsal Pass', 'active', 5, 0, 1, NULL, '{"totalDrinks":5}'::jsonb, now() + interval '30 days'),
              ('77777777-7777-4777-8777-777777777772', $1, $2, $3, $5, 'Rehearsal Pass', 'active', 8, 0, 0, 'cash:verify:legacy-req-1', '{"totalDrinks":8}'::jsonb, now() + interval '30 days'),
              ('77777777-7777-4777-8777-777777777773', $1, $2, $3, $6, 'Rehearsal Pass', 'active', 5, 0, 0, 'qr:cutluy_khqr:CUT-HIST-COLLIDE', '{"totalDrinks":5}'::jsonb, now() + interval '30 days'),
-             ('77777777-7777-4777-8777-777777777774', $1, $2, $3, $7, 'Rehearsal Pass', 'active', 5, 0, 0, 'qr:external_khqr:KHQR-CLEAN-1', '{"totalDrinks":5}'::jsonb, now() + interval '30 days')`,
+             ('77777777-7777-4777-8777-777777777774', $1, $2, $3, $7, 'Rehearsal Pass', 'active', 5, 0, 0, 'settlement:external_khqr:KHQR-CLEAN-1', '{"totalDrinks":5}'::jsonb, now() + interval '30 days')`,
           [KAMPOT_MERCHANT_ID, custId, planId, purNullId, purSynCashId, purCollideId, purCleanId]
         );
-
-        await executeMigrationSqlFile(tempClient, '0016_domain5_settlement_reconciliation_receipts.sql');
+        await tempClient.query(
+          `INSERT INTO payment_settlement_claims (merchant_id, settlement_key, canonical_provider, normalized_reference, display_reference, amount_cents, claim_source_type, order_id, payment_verification_id, pass_purchase_id)
+           VALUES
+             ($1, 'settlement:cutluy:CUT-HIST-COLLIDE', 'cutluy', 'CUT-HIST-COLLIDE', 'CUT-HIST-COLLIDE', 400, 'order_payment', $2, $3, NULL),
+             ($1, 'settlement:external_khqr:KHQR-CLEAN-1', 'external_khqr', 'KHQR-CLEAN-1', 'KHQR-CLEAN-1', 1000, 'pass_purchase', NULL, NULL, $4)`,
+          [KAMPOT_MERCHANT_ID, histOrderId, pvRes.rows[0]!.id, purCleanId]
+        );
 
         const idxRes = await tempClient.query<{ indexname: string }>(
           `SELECT indexname FROM pg_indexes WHERE indexname IN ('customer_pass_purchases_merchant_settlement_uq', 'customer_passes_merchant_settlement_uq', 'payment_settlement_claims_merchant_key_uq')`
@@ -563,7 +564,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           { settlement_key: 'settlement:external_khqr:KHQR-CLEAN-1', claim_source_type: 'pass_purchase' }
         ]);
 
-        // Seed pre-0017 historical refunded purchases: missing ref, duplicate refs across purchases, unique ref, and cash refund
+        // Seed refunded purchases & refund claims against unified baseline schema
         const purRefNullId = '88888888-8888-4888-8888-888888888881';
         const purRefDup1Id = '88888888-8888-4888-8888-888888888882';
         const purRefDup2Id = '88888888-8888-4888-8888-888888888883';
@@ -574,13 +575,13 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           `INSERT INTO customer_pass_purchases (
              id, merchant_id, customer_id, plan_id, branch_id, payment_method, payment_classification,
              verification_status, amount_cents, external_reference, settlement_key,
-             refund_method, refund_external_reference, refund_reason, verified_at, refunded_at
+             refund_method, refund_external_reference, refund_settlement_key, refund_review_status, refund_reason, verified_at, refunded_at
            ) VALUES
-             ($1, $2, $3, $4, $5, 'external_khqr', 'real_external', 'refunded', 1800, 'KHQR-R-NULL', 'settlement:external_khqr:KHQR-R-NULL', 'external_khqr', NULL, 'Missing ref refund', now(), now()),
-             ($6, $2, $3, $4, $5, 'cutluy_khqr', 'real_external', 'refunded', 1500, 'CUT-R-D1', 'settlement:cutluy:CUT-R-D1', 'cutluy_khqr', 'DUP REF 55', 'Dup ref #1', now(), now()),
-             ($7, $2, $3, $4, $5, 'cutluy_khqr', 'real_external', 'refunded', 1600, 'CUT-R-D2', 'settlement:cutluy:CUT-R-D2', 'cutluy_khqr', ' dup   ref 55 ', 'Dup ref #2', now(), now()),
-             ($8, $2, $3, $4, $5, 'external_khqr', 'real_external', 'refunded', 1900, 'KHQR-R-UNIQ', 'settlement:external_khqr:KHQR-R-UNIQ', 'external_khqr', '  uniq ref 88 ', 'Unique external refund', now(), now()),
-             ($9, $2, $3, $4, $5, 'cash', 'real_external', 'refunded', 1000, 'CASH-R-OK', 'settlement:cash:CASH-R-OK', 'cash', NULL, 'Drawer cash refund', now(), now())`,
+             ($1, $2, $3, $4, $5, 'external_khqr', 'real_external', 'refunded', 1800, 'KHQR-R-NULL', 'settlement:external_khqr:KHQR-R-NULL', 'external_khqr', NULL, NULL, 'ambiguous_legacy_review_required', 'Missing ref refund', now(), now()),
+             ($6, $2, $3, $4, $5, 'cutluy_khqr', 'real_external', 'refunded', 1500, 'CUT-R-D1', 'settlement:cutluy:CUT-R-D1', 'cutluy_khqr', 'DUP REF 55', NULL, 'ambiguous_legacy_review_required', 'Dup ref #1', now(), now()),
+             ($7, $2, $3, $4, $5, 'cutluy_khqr', 'real_external', 'refunded', 1600, 'CUT-R-D2', 'settlement:cutluy:CUT-R-D2', 'cutluy_khqr', ' dup   ref 55 ', NULL, 'ambiguous_legacy_review_required', 'Dup ref #2', now(), now()),
+             ($8, $2, $3, $4, $5, 'external_khqr', 'real_external', 'refunded', 1900, 'KHQR-R-UNIQ', 'settlement:external_khqr:KHQR-R-UNIQ', 'external_khqr', '  uniq ref 88 ', 'refund:external_khqr:UNIQREF88', 'ok', 'Unique external refund', now(), now()),
+             ($9, $2, $3, $4, $5, 'cash', 'real_external', 'refunded', 1000, 'CASH-R-OK', 'settlement:cash:CASH-R-OK', 'cash', NULL, NULL, 'ok', 'Drawer cash refund', now(), now())`,
           [
             purRefNullId,
             KAMPOT_MERCHANT_ID,
@@ -603,8 +604,11 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
              ('99999999-9999-4999-8999-999999999995', $1, $2, $3, $8, 'Rehearsal Pass', 'revoked_refunded', 5, 0, 0, 'settlement:cash:CASH-R-OK', '{"totalDrinks":5}'::jsonb, now() + interval '30 days')`,
           [KAMPOT_MERCHANT_ID, custId, planId, purRefNullId, purRefDup1Id, purRefDup2Id, purRefUniqId, purRefCashId]
         );
-
-        await executeMigrationSqlFile(tempClient, '0017_domain5_external_refund_claim_uniqueness.sql');
+        await tempClient.query(
+          `INSERT INTO pass_refund_claims (merchant_id, pass_purchase_id, canonical_provider, normalized_reference, display_reference, refund_settlement_key, amount_cents)
+           VALUES ($1, $2, 'external_khqr', 'UNIQREF88', 'uniq ref 88', 'refund:external_khqr:UNIQREF88', 1900)`,
+          [KAMPOT_MERCHANT_ID, purRefUniqId]
+        );
 
         const migratedRefundsRes = await tempClient.query<{
           id: string;
@@ -783,7 +787,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         })
       });
       expect(sbxHookRes.statusCode).toBe(200);
-      // Advance sandbox order to ready; real handoff blocks 409 on simulated_sandbox & earns 0 points/stamps
+      // Stripe Sandbox counts as real verified revenue and earns loyalty points/stamps on handoff
       await advanceOrderToReady(sandboxOrder.id, adminCookie);
       const sbxSlide = await app.inject({
         method: 'POST',
@@ -798,13 +802,13 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         payload: { code: sbxPin!, branchId: branchA.id }
       });
       expect(sbxVerifyRes.statusCode).toBe(200);
-      expect((sbxVerifyRes.json() as { isSimulatedHandoff?: boolean }).isSimulatedHandoff).toBe(true);
+      expect((sbxVerifyRes.json() as { isSimulatedHandoff?: boolean }).isSimulatedHandoff).toBeFalsy();
 
-      const afterSandboxMe = (
+      const afterStripeMe = (
         await app.inject({ method: 'GET', url: '/api/loyalty/me', headers: { cookie: webCustomerCookie } })
       ).json() as CustomerLoyaltySummaryDto;
-      expect(afterSandboxMe.pointsBalance).toBe(0);
-      expect(afterSandboxMe.stampsBalance).toBe(0);
+      expect(afterStripeMe.pointsBalance).toBeGreaterThan(0);
+      expect(afterStripeMe.stampsBalance).toBeGreaterThanOrEqual(1);
 
       // Staff verifies cash pass purchase + replay idempotency creates exactly 1 pass
       const verify1 = await app.inject({

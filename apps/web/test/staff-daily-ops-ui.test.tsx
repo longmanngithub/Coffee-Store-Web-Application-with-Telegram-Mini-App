@@ -173,7 +173,7 @@ describe('Domain 6 Staff & Daily Operations UI', () => {
     );
   }
 
-  it('scopes self-only barista to authorized branch, hides manager tabs, masks kiosk PIN & supports EN/KM', async () => {
+  it('scopes self-only barista to authorized branch, hides manager tabs, masks kiosk PIN & supports EN/KH', async () => {
     stubCommonStaffOpsApis();
     spies.push(
       vi.spyOn(StaffAuthContextModule, 'useStaffAuth').mockReturnValue({
@@ -295,7 +295,7 @@ describe('Domain 6 Staff & Daily Operations UI', () => {
     expect(
       screen.getByRole('heading', { name: 'បុគ្គលិក និងប្រតិបត្តិការប្រចាំថ្ងៃ' })
     ).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'SwitchLocale:km' }));
+    await user.click(screen.getByRole('button', { name: 'SwitchLocale:kh' }));
   });
 
   it('displays tip reconciliation excluding Stripe Sandbox & service charges and renders maintenance lockout badges', async () => {
@@ -487,7 +487,7 @@ describe('Domain 6 Staff & Daily Operations UI', () => {
     expect(screen.getByRole('link', { name: 'Manage repair ticket in Daily Ops' })).toBeInTheDocument();
   });
 
-  it('supports editable recurring EN/KM multi-item SOP authoring, missed alerts, and payroll batch/overlap controls', async () => {
+  it('supports editable recurring EN/KH multi-item SOP authoring, missed alerts, and payroll batch/overlap controls', async () => {
     stubCommonStaffOpsApis();
     spies.push(
       vi.spyOn(StaffAuthContextModule, 'useStaffAuth').mockReturnValue({
@@ -513,7 +513,7 @@ describe('Domain 6 Staff & Daily Operations UI', () => {
             recipientMembershipId: 'mgr-m1',
             title: 'Overdue SOP: Opening Check',
             message: 'BKK1 Flagship missed 07:30 ICT checklist.',
-            messageKm: 'សាខា BKK1 យឺតពេល 07:30 ICT។',
+            messageKh: 'សាខា BKK1 យឺតពេល 07:30 ICT។',
             dedupeKey: 'checklist_missed:run-1:mgr-m1',
             notificationDeliveryId: null,
             readAt: null,
@@ -637,7 +637,7 @@ describe('Domain 6 Staff & Daily Operations UI', () => {
           branchId: branchAId,
           code: 'open_sop_2',
           title: 'Opening Check',
-          titleKm: 'បញ្ជីបើកហាង',
+          titleKh: 'បញ្ជីបើកហាង',
           checklistType: 'opening',
           recurrenceRule: 'daily_open',
           dueTimeLocal: '07:30',
@@ -788,6 +788,6 @@ describe('Domain 6 Staff & Daily Operations UI', () => {
     // Switch to Khmer on standalone kiosk page
     await user.click(screen.getByRole('button', { name: 'SwitchLocale:en' }));
     expect(screen.getByText('អេក្រង់ Kiosk ចុះវត្តមានសាខា')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'SwitchLocale:km' }));
+    await user.click(screen.getByRole('button', { name: 'SwitchLocale:kh' }));
   });
 });

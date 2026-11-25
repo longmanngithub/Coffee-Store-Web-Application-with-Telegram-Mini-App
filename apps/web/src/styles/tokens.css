@@ -41,7 +41,7 @@
   --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace;
 }
 
-:root[lang='km'] body {
+:root[lang='kh'] body {
   line-height: 1.65;
   font-feature-settings: 'kern' 1;
 }

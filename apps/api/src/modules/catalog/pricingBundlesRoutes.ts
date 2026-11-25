@@ -8,6 +8,7 @@ import {
   upsertBranchEquipmentSchema,
   upsertBranchIngredientStockSchema,
   upsertBundleSchema,
+  upsertMenuDiscountSchema,
   type BundleType,
   type ProductBundleDto,
   type RecipeUnit,
@@ -20,6 +21,7 @@ import { branchProductOverrides } from '../../db/platformTenancySchema.js';
 import {
   branchEquipmentStatus,
   branchIngredientStocks,
+  menuDiscounts,
   merchantPricingPolicies,
   pricingAdjustmentApprovals,
   productAvailabilityRestrictions,
@@ -29,6 +31,9 @@ import {
   scheduledPriceChanges,
   taxCategories
 } from '../../db/catalogRecipesSchema.js';
+import {
+  mapMenuDiscountRowToDto
+} from './discountEngine.js';
 import { pickupLocations, products } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import {
@@ -37,7 +42,11 @@ import {
 } from '../../lib/availability.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { resolveEffectiveProductBasePrice } from '../../lib/pricing.js';
-import { resolveProductImagePath } from '../../lib/storage.js';
+import {
+  isInlineImageProxyUrl,
+  resolveBannerImagePath,
+  toCacheableImageUrl
+} from '../../lib/storage.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
@@ -168,11 +177,17 @@ export async function loadBundlesDtos(
       productId: row.product.id,
       productSlug: row.product.slug,
       productName: row.product.name,
-      imagePath: row.product.imagePath,
+      imagePath: toCacheableImageUrl(row.product.imagePath, 'product', row.product.id, row.product.updatedAt),
       basePriceCents: priced.effectiveBasePriceCents,
       isDefault: row.item.isDefault,
       surchargeCents: row.item.surchargeCents,
       allowModifiers: row.item.allowModifiers,
+      defaultOptionValueIds: Array.isArray(row.item.defaultOptionValueIdsJson)
+        ? row.item.defaultOptionValueIdsJson
+        : [],
+      unlockedOptionGroupIds: Array.isArray(row.item.unlockedOptionGroupIdsJson)
+        ? row.item.unlockedOptionGroupIdsJson
+        : [],
       isAvailable: avail.isAvailable,
       availabilityReasonCode: avail.reasonCode,
       unavailableReason: avail.unavailableReason,
@@ -230,7 +245,7 @@ export async function loadBundlesDtos(
       slug: b.slug,
       name: b.name,
       description: b.description,
-      imagePath: b.imagePath,
+      imagePath: toCacheableImageUrl(b.imagePath, 'bundle', b.id, b.updatedAt),
       bundleType: b.bundleType as BundleType,
       bundlePriceCents: b.bundlePriceCents,
       isActive: b.isActive,
@@ -605,6 +620,7 @@ export function registerPricingBundlesAndAvailabilityRoutes(
       merchantId: scoped.merchant.merchantId,
       includeInactive: true
     });
+    reply.header('Cache-Control', 'no-store, no-cache, must-revalidate');
     return { bundles };
   });
 
@@ -636,7 +652,7 @@ export function registerPricingBundlesAndAvailabilityRoutes(
       throw badRequest('INVALID_BUNDLE_PRODUCT', 'Every bundle component must belong to this merchant.');
     }
 
-    const resolvedImagePath = await resolveProductImagePath(env, {
+    const resolvedImagePath = await resolveBannerImagePath(env, {
       merchantId,
       slug: body.slug,
       imagePath: body.imagePath || null
@@ -686,6 +702,8 @@ export function registerPricingBundlesAndAvailabilityRoutes(
             isDefault: it.isDefault,
             surchargeCents: it.surchargeCents,
             allowModifiers: it.allowModifiers,
+            defaultOptionValueIdsJson: it.defaultOptionValueIds ?? [],
+            unlockedOptionGroupIdsJson: it.unlockedOptionGroupIds ?? [],
             sortOrder: it.sortOrder ?? iIdx
           }))
         );
@@ -730,12 +748,34 @@ export function registerPricingBundlesAndAvailabilityRoutes(
         }
       }
 
+      if (body.slug && body.slug !== existing.slug) {
+        const [dup] = await db
+          .select({ id: productBundles.id })
+          .from(productBundles)
+          .where(and(eq(productBundles.merchantId, merchantId), eq(productBundles.slug, body.slug)))
+          .limit(1);
+        if (dup) {
+          throw conflict('BUNDLE_SLUG_EXISTS', 'A bundle with this slug already exists.');
+        }
+      }
+
+      const resolvedImagePath =
+        body.imagePath !== undefined && !isInlineImageProxyUrl(body.imagePath)
+          ? await resolveBannerImagePath(env, {
+              merchantId,
+              slug: body.slug ?? existing.slug,
+              imagePath: body.imagePath || null
+            })
+          : undefined;
+
       await db.transaction(async (tx) => {
         await tx
           .update(productBundles)
           .set({
+            ...(body.slug !== undefined ? { slug: body.slug } : {}),
             ...(body.name !== undefined ? { name: body.name } : {}),
             ...(body.description !== undefined ? { description: body.description } : {}),
+            ...(resolvedImagePath !== undefined ? { imagePath: resolvedImagePath } : {}),
             ...(body.bundleType !== undefined ? { bundleType: body.bundleType } : {}),
             ...(body.bundlePriceCents !== undefined
               ? { bundlePriceCents: body.bundlePriceCents }
@@ -786,6 +826,8 @@ export function registerPricingBundlesAndAvailabilityRoutes(
                 isDefault: it.isDefault,
                 surchargeCents: it.surchargeCents,
                 allowModifiers: it.allowModifiers,
+                defaultOptionValueIdsJson: it.defaultOptionValueIds ?? [],
+                unlockedOptionGroupIdsJson: it.unlockedOptionGroupIds ?? [],
                 sortOrder: it.sortOrder ?? iIdx
               }))
             );
@@ -1249,20 +1291,209 @@ export function registerPricingBundlesAndAvailabilityRoutes(
       return row!;
     });
 
-    return {
-      ingredient: {
-        id: saved!.id,
-        merchantId: saved!.merchantId,
-        branchId: saved!.branchId,
-        ingredientCode: saved!.ingredientCode,
-        ingredientName: saved!.ingredientName,
-        unit: saved!.unit as RecipeUnit,
-        onHandQuantity: saved!.onHandQuantity,
-        reservedQuantity: saved!.reservedQuantity,
-        availableQuantity: Math.max(0, saved!.onHandQuantity - saved!.reservedQuantity),
-        isTrackingEnabled: saved!.isTrackingEnabled,
-        updatedAt: saved!.updatedAt.toISOString()
-      }
-    };
+      return {
+        ingredient: {
+          id: saved!.id,
+          merchantId: saved!.merchantId,
+          branchId: saved!.branchId,
+          ingredientCode: saved!.ingredientCode,
+          ingredientName: saved!.ingredientName,
+          unit: saved!.unit as RecipeUnit,
+          onHandQuantity: saved!.onHandQuantity,
+          reservedQuantity: saved!.reservedQuantity,
+          availableQuantity: Math.max(0, saved!.onHandQuantity - saved!.reservedQuantity),
+          isTrackingEnabled: saved!.isTrackingEnabled,
+          updatedAt: saved!.updatedAt.toISOString()
+        }
+      };
+    });
+
+  // ---------------------------------------------------------------------------
+  // Module 6: Menu Discount Management
+  // ---------------------------------------------------------------------------
+  fastify.get('/api/staff/discounts', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: 'catalog.read'
+    });
+    if (!scoped) return;
+    const rows = await db
+      .select()
+      .from(menuDiscounts)
+      .where(eq(menuDiscounts.merchantId, scoped.merchant.merchantId))
+      .orderBy(desc(menuDiscounts.isActive), desc(menuDiscounts.priority), desc(menuDiscounts.createdAt));
+    const now = new Date();
+    return { discounts: rows.map((r) => mapMenuDiscountRowToDto(r, now)) };
   });
+
+  fastify.post('/api/staff/discounts', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['catalog.promotions.manage', 'catalog.write']
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
+    const body = parseBody(upsertMenuDiscountSchema, request.body);
+
+    if (body.code) {
+      const [dup] = await db
+        .select({ id: menuDiscounts.id })
+        .from(menuDiscounts)
+        .where(and(eq(menuDiscounts.merchantId, merchantId), eq(menuDiscounts.code, body.code)))
+        .limit(1);
+      if (dup) {
+        throw conflict('DISCOUNT_CODE_EXISTS', `Discount promo code ${body.code} already exists.`);
+      }
+    }
+
+    const [created] = await db
+      .insert(menuDiscounts)
+      .values({
+        merchantId,
+        code: body.code ?? null,
+        name: body.name,
+        description: body.description,
+        discountType: body.discountType,
+        scopeType: body.scopeType,
+        targetCategoryIdsJson: body.targetCategoryIds,
+        targetProductIdsJson: body.targetProductIds,
+        branchIdsJson: body.branchIds ?? null,
+        valueBps: body.valueBps,
+        valueCents: body.valueCents,
+        buyQuantity: body.buyQuantity ?? null,
+        getQuantity: body.getQuantity ?? null,
+        getDiscountBps: body.getDiscountBps ?? null,
+        minOrderCents: body.minOrderCents,
+        maxDiscountCents: body.maxDiscountCents ?? null,
+        priority: body.priority,
+        isStackable: body.isStackable,
+        isActive: body.isActive,
+        startsAt: body.startsAt ? new Date(body.startsAt) : null,
+        endsAt: body.endsAt ? new Date(body.endsAt) : null,
+        daysOfWeekJson: body.daysOfWeek ?? null,
+        dailyStartTime: body.dailyStartTime ?? null,
+        dailyEndTime: body.dailyEndTime ?? null,
+        maxRedemptions: body.maxRedemptions ?? null,
+        maxPerCustomer: body.maxPerCustomer ?? null,
+        createdByUserId: scoped.staff.staffUserId
+      })
+      .returning();
+
+    await recordAuditLog(db, {
+      merchantId,
+      actorUserId: scoped.staff.staffUserId,
+      actorType: 'merchant_staff',
+      action: 'catalog.discount.created',
+      targetType: 'menu_discount',
+      targetId: created!.id,
+      metadata: {
+        name: created!.name,
+        code: created!.code,
+        discountType: created!.discountType,
+        scopeType: created!.scopeType
+      }
+    });
+
+    return reply.status(201).send({ discount: mapMenuDiscountRowToDto(created!) });
+  });
+
+  fastify.patch<{ Params: { discountId: string } }>(
+    '/api/staff/discounts/:discountId',
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.promotions.manage', 'catalog.write']
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
+      const discountId = parseUuid(request.params.discountId, 'discountId');
+      const body = parseBody(upsertMenuDiscountSchema.partial(), request.body);
+
+      const [existing] = await db
+        .select()
+        .from(menuDiscounts)
+        .where(and(eq(menuDiscounts.id, discountId), eq(menuDiscounts.merchantId, merchantId)))
+        .limit(1);
+      if (!existing) {
+        throw notFound('DISCOUNT_NOT_FOUND', 'Menu discount rule not found.');
+      }
+
+      if (body.code && body.code !== existing.code) {
+        const [dup] = await db
+          .select({ id: menuDiscounts.id })
+          .from(menuDiscounts)
+          .where(and(eq(menuDiscounts.merchantId, merchantId), eq(menuDiscounts.code, body.code)))
+          .limit(1);
+        if (dup) {
+          throw conflict('DISCOUNT_CODE_EXISTS', `Discount promo code ${body.code} already exists.`);
+        }
+      }
+
+      const [updated] = await db
+        .update(menuDiscounts)
+        .set({
+          ...(body.code !== undefined ? { code: body.code } : {}),
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.description !== undefined ? { description: body.description } : {}),
+          ...(body.discountType !== undefined ? { discountType: body.discountType } : {}),
+          ...(body.scopeType !== undefined ? { scopeType: body.scopeType } : {}),
+          ...(body.targetCategoryIds !== undefined
+            ? { targetCategoryIdsJson: body.targetCategoryIds }
+            : {}),
+          ...(body.targetProductIds !== undefined
+            ? { targetProductIdsJson: body.targetProductIds }
+            : {}),
+          ...(body.branchIds !== undefined ? { branchIdsJson: body.branchIds } : {}),
+          ...(body.valueBps !== undefined ? { valueBps: body.valueBps } : {}),
+          ...(body.valueCents !== undefined ? { valueCents: body.valueCents } : {}),
+          ...(body.buyQuantity !== undefined ? { buyQuantity: body.buyQuantity } : {}),
+          ...(body.getQuantity !== undefined ? { getQuantity: body.getQuantity } : {}),
+          ...(body.getDiscountBps !== undefined ? { getDiscountBps: body.getDiscountBps } : {}),
+          ...(body.minOrderCents !== undefined ? { minOrderCents: body.minOrderCents } : {}),
+          ...(body.maxDiscountCents !== undefined
+            ? { maxDiscountCents: body.maxDiscountCents }
+            : {}),
+          ...(body.priority !== undefined ? { priority: body.priority } : {}),
+          ...(body.isStackable !== undefined ? { isStackable: body.isStackable } : {}),
+          ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
+          ...(body.startsAt !== undefined
+            ? { startsAt: body.startsAt ? new Date(body.startsAt) : null }
+            : {}),
+          ...(body.endsAt !== undefined
+            ? { endsAt: body.endsAt ? new Date(body.endsAt) : null }
+            : {}),
+          ...(body.daysOfWeek !== undefined ? { daysOfWeekJson: body.daysOfWeek } : {}),
+          ...(body.dailyStartTime !== undefined ? { dailyStartTime: body.dailyStartTime } : {}),
+          ...(body.dailyEndTime !== undefined ? { dailyEndTime: body.dailyEndTime } : {}),
+          ...(body.maxRedemptions !== undefined ? { maxRedemptions: body.maxRedemptions } : {}),
+          ...(body.maxPerCustomer !== undefined ? { maxPerCustomer: body.maxPerCustomer } : {}),
+          updatedAt: new Date()
+        })
+        .where(and(eq(menuDiscounts.id, discountId), eq(menuDiscounts.merchantId, merchantId)))
+        .returning();
+
+      return { discount: mapMenuDiscountRowToDto(updated!) };
+    }
+  );
+
+  fastify.delete<{ Params: { discountId: string } }>(
+    '/api/staff/discounts/:discountId',
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.promotions.manage', 'catalog.write']
+      });
+      if (!scoped) return;
+      const discountId = parseUuid(request.params.discountId, 'discountId');
+      const deleted = await db
+        .delete(menuDiscounts)
+        .where(
+          and(
+            eq(menuDiscounts.id, discountId),
+            eq(menuDiscounts.merchantId, scoped.merchant.merchantId)
+          )
+        )
+        .returning({ id: menuDiscounts.id });
+      if (deleted.length === 0) {
+        throw notFound('DISCOUNT_NOT_FOUND', 'Menu discount rule not found.');
+      }
+      return { ok: true };
+    }
+  );
 }

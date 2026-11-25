@@ -236,10 +236,16 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         await db.execute(sql.raw(`TRUNCATE TABLE ${tableList} RESTART IDENTITY CASCADE`));
       }
       await seedDatabase(db, env, { seedRealisticInventory: true, maxInventoryBranches: 3 });
+      // Isolate delivery fixture tests from the 55 pre-seeded active branches so tests control which branches serve delivery
+      await db
+        .update(branchDeliveryConfigs)
+        .set({ deliveryEnabled: false })
+        .where(eq(branchDeliveryConfigs.merchantId, KAMPOT_MERCHANT_ID));
       // Set 24h delivery hours in defaults so integration tests pass regardless of UTC/ICT clock hour
       await db
         .update(merchantDeliveryDefaults)
         .set({
+          deliveryEnabledDefault: false,
           defaultHoursJson: { open: '00:00', close: '23:59', enabled: true },
           minOrderCents: 200,
           freeDeliveryThresholdCents: 2000
@@ -480,15 +486,21 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       expect([200, 201]).toContain(addRes.statusCode);
     }
 
-    it('rehearses migration 0023 idempotently and preserves legacy pickup checkout & handoff', async () => {
+    it('rehearses unified baseline delivery tables idempotently and preserves legacy pickup checkout & handoff', async () => {
+      await runMigrations(TEST_DATABASE_URL!);
+      const baselineSql = await fs.readFile(
+        path.join(MIGRATIONS_DIR, '0000_unified_baseline.sql'),
+        'utf8'
+      );
+      expect(baselineSql).toContain('delivery_assignments');
+      expect(baselineSql).toContain('driver_latest_locations');
       const client = new Client({ connectionString: TEST_DATABASE_URL! });
       await client.connect();
       try {
-        const sqlContent = await fs.readFile(
-          path.join(MIGRATIONS_DIR, '0023_delivery_and_logistics.sql'),
-          'utf8'
+        const tablesRes = await client.query<{ tablename: string }>(
+          `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('delivery_assignments', 'delivery_handoff_credentials', 'driver_latest_locations', 'branch_delivery_configs', 'branch_delivery_zones', 'merchant_delivery_defaults')`
         );
-        await client.query(sqlContent);
+        expect(tablesRes.rows).toHaveLength(6);
       } finally {
         await client.end();
       }
@@ -1856,15 +1868,18 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
     });
 
     it('blocks buffered offline points from a previous primary stop on the next stop, restarts windows on re-promotion, handles concurrent handoff races, and supports legacy active rows', async () => {
-      // Idempotent migration 0026 replay
+      // Verify unified baseline primary tracking window columns & idempotency
+      await runMigrations(TEST_DATABASE_URL!);
       const client = new Client({ connectionString: TEST_DATABASE_URL! });
       await client.connect();
       try {
-        const sql0026 = await fs.readFile(
-          path.join(MIGRATIONS_DIR, '0026_delivery_primary_tracking_window.sql'),
-          'utf8'
+        const colRes = await client.query<{ attname: string }>(
+          `SELECT attname FROM pg_attribute
+           WHERE attrelid = 'delivery_assignments'::regclass
+             AND NOT attisdropped
+             AND attname = 'primary_tracking_started_at'`
         );
-        await client.query(sql0026);
+        expect(colRes.rows.length).toBeGreaterThan(0);
       } finally {
         await client.end();
       }
@@ -2534,15 +2549,15 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
     });
 
     it('deletes expired/ended GPS rows on completion, reassignment, return, cancellation, revocation, and retry-safe scheduled cron cleanup while preserving out-of-order rejection & active-job isolation (Closeout #1)', async () => {
-      // Idempotent migration 0025 replay
+      // Verify unified baseline location retention tables & idempotency
+      await runMigrations(TEST_DATABASE_URL!);
       const client = new Client({ connectionString: TEST_DATABASE_URL! });
       await client.connect();
       try {
-        const sql0025 = await fs.readFile(
-          path.join(MIGRATIONS_DIR, '0025_delivery_location_cleanup.sql'),
-          'utf8'
+        const idxRes = await client.query<{ indexname: string }>(
+          `SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'driver_latest_locations'`
         );
-        await client.query(sql0025);
+        expect(idxRes.rows.length).toBeGreaterThan(0);
       } finally {
         await client.end();
       }

@@ -14,6 +14,7 @@ import {
   uuid
 } from 'drizzle-orm/pg-core';
 import type {
+  CodStatus,
   DeliveryAssignmentStatus,
   DeliveryFeeType,
   DeliveryHoursWindowDto,
@@ -269,6 +270,16 @@ export const deliveryAssignments = pgTable(
     failureReason: text('failure_reason'),
     returnNote: text('return_note'),
     assignedByUserId: text('assigned_by_user_id'),
+    isCod: boolean('is_cod').notNull().default(false),
+    codAmountCents: integer('cod_amount_cents').notNull().default(0),
+    codStatus: text('cod_status').$type<CodStatus>().notNull().default('not_applicable'),
+    codCollectedAt: timestamp('cod_collected_at', { withTimezone: true }),
+    codCollectedByMembershipId: uuid('cod_collected_by_membership_id'),
+    codCollectedAmountCents: integer('cod_collected_amount_cents'),
+    codSettledAt: timestamp('cod_settled_at', { withTimezone: true }),
+    codSettledByUserId: text('cod_settled_by_user_id'),
+    codRegisterSessionId: uuid('cod_register_session_id'),
+    codNotes: text('cod_notes'),
     version: integer('version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
@@ -522,5 +533,33 @@ export const driverExpenses = pgTable(
       sql`${t.category} IN ('fuel', 'parking', 'toll', 'maintenance_minor', 'phone_data', 'other')`
     ),
     check('driver_expenses_status_check', sql`${t.status} IN ('pending', 'approved', 'rejected')`)
+  ]
+).enableRLS();
+
+export const driverOnboardingTokens = pgTable(
+  'driver_onboarding_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
+    membershipId: uuid('membership_id')
+      .notNull()
+      .references(() => merchantMemberships.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => authUsers.id, { onDelete: 'cascade' }),
+    issuedByUserId: text('issued_by_user_id').references(() => authUsers.id, {
+      onDelete: 'set null'
+    }),
+    tokenHash: text('token_hash').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('driver_onboarding_tokens_hash_uq').on(t.tokenHash),
+    index('driver_onboarding_tokens_member_idx').on(t.membershipId, t.expiresAt)
   ]
 ).enableRLS();

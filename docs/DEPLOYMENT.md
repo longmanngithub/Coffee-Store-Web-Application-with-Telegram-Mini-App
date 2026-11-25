@@ -1,6 +1,6 @@
 # Deployment & Local Operations Guide — Kampot Coffee
 
-> Last updated: 2026-11-24
+> Last updated: 2026-11-25
 > **Payment Boundaries:** Stripe integration strictly enforces **Stripe Sandbox (`sk_test_`, `pk_test_`, `whsec_`)** at boot and in the browser. Real USD/KHR payments run through optional **CutLuy Bakong KHQR** (`provider_evidence_received` on webhook) or staff-verified Cash/External KHQR recorded in `payment_verifications`.
 
 ---
@@ -9,7 +9,7 @@
 
 ### Prerequisites
 - **Node.js** `>= 22.14` and **pnpm** (`10+` / `12+`)
-- **Docker Desktop** (for local PostgreSQL 16 via `docker-compose.yml`)
+- **Docker Desktop** (for local PostgreSQL 16 & Redis 7 via `docker-compose.yml`)
 - Optional for live external testing:
   - **Stripe CLI** (`brew install stripe/stripe-cli/stripe`) for local webhook forwarding
   - **`cloudflared`** or **`ngrok`** for a public HTTPS URL when testing inside Telegram mobile/desktop clients
@@ -22,7 +22,7 @@ docker compose up -d --wait
 # 2. Copy environment template and fill in credentials
 cp .env.example .env
 
-# 3. Install dependencies, apply migrations (0000–0026 in local/test), and seed database
+# 3. Install dependencies, apply unified baseline migration (0000_unified_baseline.sql), and seed database
 pnpm install
 pnpm db:migrate
 pnpm db:seed
@@ -31,16 +31,18 @@ pnpm db:seed
 pnpm dev
 ```
 
-### Default Seeded Staff Credentials (Change in `.env` before deploying!)
+### Default Seeded Credentials (Change in `.env` before deploying!)
 - **Admin (Owner):** `SEED_ADMIN_EMAIL` (default `admin@coffee.local`) / `SEED_ADMIN_PASSWORD`
 - **Staff (Barista):** `SEED_STAFF_EMAIL` (default `barista@coffee.local`) / `SEED_STAFF_PASSWORD`
+- **Demo Multi-Role Staff (`KampotStaff123!`):** `owner.demo@kampotcoffee.kh`, `manager.bkk1@kampotcoffee.kh`, `dispatch.pp@kampotcoffee.kh`, `driver.bkk1@kampotcoffee.kh`, `cashier.bkk1@kampotcoffee.kh`, `barista.tk@kampotcoffee.kh`, `finance@kampotcoffee.kh`
+- **Demo Customers (`KampotUser123!`):** `dara@kampotcoffee.kh`, `sophea@kampotcoffee.kh`
 - **Staff Portal URL:** `http://localhost:5173/staff/login`
 
 ---
 
-## 2. Brand Logos, Promo Banners & Product Photography
+## 2. Brand Logos, Promo Banners, Combos & Product Photography
 
-Brand logos remain static SVGs in `apps/web/public/assets/brand/`, while all **160 product images** and **3 promotional banners** are persisted in PostgreSQL and hosted via **Supabase Storage** in production (or optimized Data URLs locally).
+Brand logos remain static SVGs in `apps/web/public/assets/brand/`, while **160 product images**, **3 promotional banners**, **4 combo deal images**, and **44 ingredient images** are persisted in PostgreSQL and hosted via **Supabase Storage** in production (or optimized Data URLs locally).
 
 - **Static Brand Logos:**
   - `apps/web/public/assets/brand/logo-light.svg`
@@ -49,13 +51,15 @@ Brand logos remain static SVGs in `apps/web/public/assets/brand/`, while all **1
   - `drinks/` — 4:5 or 1:1 `.webp`/`.png`/`.jpg` matching drink slug (e.g., `caffe-latte.webp`)
   - `foods/` — bakery, breakfast, sandwich, cake & parfait photography matching food slug
   - `banners/` — `banner-1.webp`, `banner-2.webp`, `banner-3.webp` (~1600×700 px)
+  - `combos/` — combo deal artwork matching `product_bundles.slug` (`afternoon-matcha-treat.webp`, `iced-duo-for-two.webp`, `kampot-morning-pairing.webp`, `workday-bistro-box.webp`)
+  - `ingredients/` — ingredient photos matching `inventory_items.item_code`
 
 ```bash
-# Upload/seed images into Supabase Storage (drinks/, foods/, banners/) or PostgreSQL Data URLs:
+# Upload/seed images into Supabase Storage (drinks/, foods/, banners/, combos/, ingredients/) or PostgreSQL Data URLs:
 pnpm db:seed-images
 
 # Or specify custom directories:
-pnpm db:seed-images /path/to/drinks --foods-dir /path/to/foods --banners-dir /path/to/banners
+pnpm db:seed-images /path/to/drinks --foods-dir /path/to/foods --banners-dir /path/to/banners --combos-dir /path/to/combos --ingredients-dir /path/to/ingredients
 
 # Inspect which seeded products still lack custom photos:
 pnpm --filter @coffee/api db:seed-images --list-missing
@@ -68,10 +72,10 @@ Admins can also upload or replace individual product photos directly inside `/st
 ## 3. Production Build & Database Migration Sequence
 
 ```bash
-# Build @coffee/shared, @coffee/api (dist/server.js + dist/vercel.js), and @coffee/web (dist/)
+# Build @coffee/shared, @coffee/api (dist/server.js, dist/vercel.js, dist/worker.js), and @coffee/web (dist/)
 pnpm build
 
-# Apply pending Drizzle SQL migrations (0000–0026; note: Domains 6–7 & Delivery migrations 0018–0026 on shared/live DB require separate approval)
+# Apply unified Drizzle baseline SQL migration (0000_unified_baseline.sql; rollout against live shared DB requires approval)
 DATABASE_URL="postgresql://..." pnpm db:migrate
 
 # Idempotent Kampot Coffee backfill + count/financial reconciliation (safe on existing DBs)

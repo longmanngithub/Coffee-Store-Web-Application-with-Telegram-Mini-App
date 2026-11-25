@@ -51,7 +51,7 @@ Kampot Coffee collects only the personal data strictly necessary to authenticate
 
 - **Credential & Token Protection:** Passwords are salted and hashed with `scrypt`; raw session tokens and link/login tokens are stored only as cryptographic hashes (`SHA-256` in `sessions`, `account_link_tokens`, and `telegram_login_tokens`).
 - **Cookie & WebView Isolation:** Web authentication uses `HttpOnly`, `SameSite=Lax` cookies (`Secure` over HTTPS) paired with `Origin`/`Referer` validation on mutations. Telegram Mini App sessions avoid third-party cookie drops by keeping an in-memory Bearer token (never persisted to `localStorage`).
-- **Database Isolation:** Row-Level Security (`.enableRLS()`) is enabled across all 28 PostgreSQL tables so direct PostgREST/anon access is denied by default.
+- **Database Isolation:** Row-Level Security (`.enableRLS()`) is enabled across all PostgreSQL application tables so direct PostgREST/anon access is denied by default.
 - **Log Redaction:** Server structured logs (`pino`) automatically redact `Authorization` headers, `Cookie` headers, passwords, session tokens, and raw `initData`.
 - **Retention:** Order records and status audit events are retained to provide digital receipts, order history, and operational accounting; temporary authentication/linking tokens expire automatically within 5–30 minutes.
 

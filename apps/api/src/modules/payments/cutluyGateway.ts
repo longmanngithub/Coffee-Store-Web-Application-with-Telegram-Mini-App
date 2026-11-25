@@ -206,11 +206,19 @@ export function parseCutluyWebhookPayload(
 
   const bodyType =
     typeof parsed.type === 'string'
-      ? parsed.type
+      ? parsed.type.trim()
       : typeof parsed.event === 'string'
-        ? parsed.event
+        ? parsed.event.trim()
         : undefined;
-  const resolvedType = (eventHeader?.trim() || bodyType?.trim() || '') as CutluyWebhookEventType;
+  const headerType = eventHeader?.trim();
+  if (headerType && bodyType && headerType !== bodyType) {
+    throw new AppError(
+      400,
+      'INVALID_CUTLUY_EVENT',
+      `CutLuy webhook header event "${headerType}" disagrees with signed payload event "${bodyType}".`
+    );
+  }
+  const resolvedType = (bodyType || headerType || '') as CutluyWebhookEventType;
 
   if (!CUTLUY_WEBHOOK_EVENTS.has(resolvedType)) {
     throw new AppError(

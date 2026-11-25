@@ -5,7 +5,10 @@ import { useState } from 'react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AnimatedSelect } from '../src/design-system/AnimatedSelect.js';
+import { CustomDatePicker, CustomTimePicker } from '../src/design-system/DateTimeField.js';
+import { EmptyState } from '../src/design-system/Feedback.js';
 import { Checkbox, RadioGroup, ToggleSwitch } from '../src/design-system/FormControls.js';
+import { ModalDialog } from '../src/design-system/ModalDialog.js';
 import { ToastProvider } from '../src/design-system/ToastContext.js';
 import { StaffPosPage } from '../src/features/staff/StaffPosPage.js';
 import { api } from '../src/lib/apiClient.js';
@@ -72,6 +75,39 @@ describe('Custom cross-browser controls & redesigned StaffPosPage', () => {
     await user.click(screen.getByRole('radio', { name: /Large/i }));
 
     expect(screen.getByTestId('state')).toHaveTextContent('toul|true|true|large');
+  });
+
+  it('allows clicking CustomDatePicker and CustomTimePicker inside ModalDialog and centers EmptyState', async () => {
+    const user = userEvent.setup();
+    function ModalDateDemo() {
+      const [open, setOpen] = useState(true);
+      const [date, setDate] = useState('2026-11-15');
+      const [time, setTime] = useState('09:00');
+      return (
+        <div>
+          <ModalDialog open={open} onOpenChange={setOpen} title="Schedule Shift">
+            <CustomDatePicker aria-label="Shift Date" value={date} onChange={setDate} />
+            <CustomTimePicker aria-label="Shift Time" value={time} onChange={setTime} />
+            <div data-testid="modal-dt">{`${open}|${date}|${time}`}</div>
+          </ModalDialog>
+          {!open ? <EmptyState title="Nothing here" message="No items yet" /> : null}
+        </div>
+      );
+    }
+
+    renderWithProviders(<ModalDateDemo />);
+
+    await user.click(screen.getByRole('button', { name: 'Shift Date' }));
+    await user.click(await screen.findByRole('button', { name: 'Next month' }));
+    await user.click(await screen.findByRole('button', { name: '20' }));
+    expect(screen.getByTestId('modal-dt')).toHaveTextContent('true|2026-12-20|09:00');
+
+    await user.click(screen.getByRole('button', { name: 'Shift Time' }));
+    await user.click(await screen.findByRole('button', { name: '14:30' }));
+    expect(screen.getByTestId('modal-dt')).toHaveTextContent('true|2026-12-20|14:30');
+
+    await user.click(screen.getByRole('button', { name: 'Close dialog' }));
+    expect(await screen.findByRole('status')).toHaveClass('justify-center');
   });
 
   it('shows >24 menu items, computes cash change due, supports customization, demo pay, and CutLuy QR modal', async () => {

@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   bumpKdsTicketSchema,
@@ -6,6 +6,7 @@ import {
   updateBranchCapacitySchema,
   updateOrderPackagingSchema,
   updateOrderPrioritySchema,
+  type KdsStationCode,
   type KdsStationTicketDto,
   type KdsTicketStatus,
   type OrderPriorityLevel,
@@ -223,29 +224,91 @@ export function registerCapacityAndKdsRoutes(
       !query.branchId &&
       scoped.access.allowedBranchIds.length === 0
     ) {
-      return { tickets: [], syncedAt: new Date().toISOString() };
+      return {
+        tickets: [],
+        stationCounts: { espresso_bar: 0, cold_bar: 0, bakery_kitchen: 0, pack_handoff: 0 },
+        totalActiveCount: 0,
+        syncedAt: new Date().toISOString()
+      };
     }
 
+    const activeCountStatuses: KdsTicketStatus[] = ['queued', 'in_progress', 'ready'];
     const statusFilter: KdsTicketStatus[] = query.includeCompleted
       ? ['queued', 'in_progress', 'ready', 'packed']
-      : ['queued', 'in_progress', 'ready'];
+      : activeCountStatuses;
 
-    const rows = await db
-      .select()
-      .from(kdsOrderItemTickets)
-      .where(
-        and(
-          eq(kdsOrderItemTickets.merchantId, scoped.merchant.merchantId),
-          ...branchFilter,
-          ...(query.station ? [eq(kdsOrderItemTickets.stationCode, query.station)] : []),
-          inArray(kdsOrderItemTickets.status, statusFilter)
+    const stationCondition = query.station
+      ? query.station === 'pack_handoff'
+        ? [or(eq(kdsOrderItemTickets.stationCode, 'pack_handoff'), eq(kdsOrderItemTickets.status, 'ready'))]
+        : [eq(kdsOrderItemTickets.stationCode, query.station)]
+      : [];
+
+    const [rows, countRows] = await Promise.all([
+      db
+        .select()
+        .from(kdsOrderItemTickets)
+        .where(
+          and(
+            eq(kdsOrderItemTickets.merchantId, scoped.merchant.merchantId),
+            ...branchFilter,
+            ...stationCondition,
+            inArray(kdsOrderItemTickets.status, statusFilter)
+          )
         )
-      )
-      .orderBy(asc(kdsOrderItemTickets.createdAt), asc(kdsOrderItemTickets.sequenceNum))
-      .limit(300);
+        .orderBy(asc(kdsOrderItemTickets.createdAt), asc(kdsOrderItemTickets.sequenceNum))
+        .limit(300),
+      db
+        .select({
+          orderId: kdsOrderItemTickets.orderId,
+          stationCode: kdsOrderItemTickets.stationCode,
+          status: kdsOrderItemTickets.status
+        })
+        .from(kdsOrderItemTickets)
+        .where(
+          and(
+            eq(kdsOrderItemTickets.merchantId, scoped.merchant.merchantId),
+            ...branchFilter,
+            inArray(kdsOrderItemTickets.status, activeCountStatuses)
+          )
+        )
+    ]);
+
+    const stationCounts: Record<KdsStationCode, number> = {
+      espresso_bar: 0,
+      cold_bar: 0,
+      bakery_kitchen: 0,
+      pack_handoff: 0
+    };
+    let totalActiveCount = 0;
+
+    if (countRows.length > 0) {
+      const countOrderIds = Array.from(new Set(countRows.map((c) => c.orderId)));
+      const openOrderRows = await db
+        .select({ id: orders.id, status: orders.status })
+        .from(orders)
+        .where(inArray(orders.id, countOrderIds));
+      const openOrderSet = new Set(
+        openOrderRows.filter((o) => o.status !== 'canceled' && o.status !== 'completed').map((o) => o.id)
+      );
+      for (const c of countRows) {
+        if (!openOrderSet.has(c.orderId)) continue;
+        totalActiveCount += 1;
+        if (c.status === 'ready' || c.stationCode === 'pack_handoff') {
+          stationCounts.pack_handoff += 1;
+        }
+        if (c.stationCode !== 'pack_handoff' && (c.status === 'queued' || c.status === 'in_progress')) {
+          stationCounts[c.stationCode] += 1;
+        }
+      }
+    }
 
     if (rows.length === 0) {
-      return { tickets: [], syncedAt: new Date().toISOString() };
+      return {
+        tickets: [],
+        stationCounts,
+        totalActiveCount,
+        syncedAt: new Date().toISOString()
+      };
     }
 
     const orderIds = Array.from(new Set(rows.map((r) => r.orderId)));
@@ -319,7 +382,7 @@ export function registerCapacityAndKdsRoutes(
         return a.createdAt.localeCompare(b.createdAt);
       });
 
-    return { tickets, syncedAt: new Date().toISOString() };
+    return { tickets, stationCounts, totalActiveCount, syncedAt: new Date().toISOString() };
   });
 
   // Idempotent, optimistic-locked KDS station ticket bump

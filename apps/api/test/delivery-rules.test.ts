@@ -89,7 +89,7 @@ describe('Delivery rules & geometry', () => {
     expect(waived.deliveryFeeWaived).toBe(true);
   });
 
-  it('selects preparing branch deterministically: lowest fee -> shortest straight-line distance -> lowest load -> sortOrder', () => {
+  it('selects preparing branch deterministically: shortest straight-line distance -> lowest fee -> lowest load -> sortOrder', () => {
     const base: DeliveryBranchCandidate = {
       branchId: 'b-1',
       branchName: 'Branch 1',
@@ -119,7 +119,7 @@ describe('Delivery rules & geometry', () => {
       combinedLoadPct: 10
     };
 
-    expect(selectDeterministicBestBranch([base, cheaperFarther, sameFeeCloser])?.branchId).toBe('b-2');
+    expect(selectDeterministicBestBranch([base, cheaperFarther, sameFeeCloser])?.branchId).toBe('b-3');
     expect(selectDeterministicBestBranch([base, sameFeeCloser])?.branchId).toBe('b-3');
     expect(selectDeterministicBestBranch([base, sameFeeSameDistLowerLoad])?.branchId).toBe('b-4');
   });

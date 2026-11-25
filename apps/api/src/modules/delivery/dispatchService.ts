@@ -312,7 +312,8 @@ export async function assignOrReassignDriver(
     }
     if (
       orderRow.paymentClassification === 'real_external' &&
-      orderRow.verificationStatus !== 'staff_verified'
+      orderRow.verificationStatus !== 'staff_verified' &&
+      !orderRow.isCod
     ) {
       throw conflict(
         'PAYMENT_VERIFICATION_REQUIRED',
@@ -751,7 +752,8 @@ export async function reissueDeliveryHandoffPin(
     }
     if (
       orderRow.paymentClassification === 'real_external' &&
-      orderRow.verificationStatus !== 'staff_verified'
+      orderRow.verificationStatus !== 'staff_verified' &&
+      !orderRow.isCod
     ) {
       throw conflict(
         'PAYMENT_VERIFICATION_REQUIRED',
@@ -895,6 +897,8 @@ export async function completeDeliveryWithPin(
     driverMembershipId: string;
     actorUserId: string;
     note?: string;
+    codCollectedConfirmed?: boolean;
+    codCollectedAmountCents?: number;
     allowStagingLoyaltyRules?: boolean;
     realtimeHub?: OrderRealtimeHub;
     telegramNotifier?: TelegramNotifier;
@@ -996,13 +1000,23 @@ export async function completeDeliveryWithPin(
     }
     if (
       orderRow.paymentClassification === 'real_external' &&
-      orderRow.verificationStatus !== 'staff_verified'
+      orderRow.verificationStatus !== 'staff_verified' &&
+      !orderRow.isCod
     ) {
       return {
         ok: false,
         statusCode: 409,
         code: 'PAYMENT_VERIFICATION_REQUIRED',
         message: 'Staff payment verification is required before completing delivery handoff.'
+      };
+    }
+
+    if (orderRow.isCod && !params.codCollectedConfirmed) {
+      return {
+        ok: false,
+        statusCode: 400,
+        code: 'COD_COLLECTION_NOT_CONFIRMED',
+        message: `Confirm cash collection of $${((orderRow.codAmountCents || orderRow.totalCents) / 100).toFixed(2)} before completing this COD delivery.`
       };
     }
 
@@ -1149,12 +1163,24 @@ export async function completeDeliveryWithPin(
       lockedRows.filter((r) => isTrackableAssignmentForDriver(r, params.driverMembershipId))
     );
 
+    const codCollectedCents = orderRow.isCod
+      ? (params.codCollectedAmountCents ?? (orderRow.codAmountCents || orderRow.totalCents))
+      : null;
+
     const [updatedAssignment] = await tx
       .update(deliveryAssignments)
       .set({
         status: 'delivered',
         deliveredAt: now,
         primaryTrackingStartedAt: null,
+        ...(orderRow.isCod
+          ? {
+              codStatus: 'collected_by_driver' as const,
+              codCollectedAmountCents: codCollectedCents,
+              codCollectedAt: now,
+              codCollectedByMembershipId: params.driverMembershipId
+            }
+          : {}),
         version: assignment.version + 1,
         updatedAt: now
       })
@@ -1170,6 +1196,14 @@ export async function completeDeliveryWithPin(
         deliveryStatus: 'delivered',
         handoffCompletedAt: now,
         handoffVerifiedByUserId: params.actorUserId,
+        ...(orderRow.isCod
+          ? {
+              codStatus: 'collected_by_driver',
+              codCollectedAt: now,
+              codCollectedByMembershipId: params.driverMembershipId,
+              codCollectedAmountCents: codCollectedCents
+            }
+          : {}),
         version: orderRow.version + 1,
         updatedAt: now
       })
@@ -1638,6 +1672,11 @@ export async function hydrateDeliveryAssignmentsByOrderIds(
       returnedAt: a.returnedAt?.toISOString() ?? null,
       failureReason: a.failureReason,
       returnNote: a.returnNote,
+      codStatus: a.codStatus ?? 'not_applicable',
+      codCollectedAt: a.codCollectedAt?.toISOString() ?? null,
+      codCollectedAmountCents: a.codCollectedAmountCents ?? null,
+      codSettledAt: a.codSettledAt?.toISOString() ?? null,
+      codNotes: a.codNotes ?? null,
       version: a.version,
       createdAt: a.createdAt.toISOString(),
       updatedAt: a.updatedAt.toISOString()

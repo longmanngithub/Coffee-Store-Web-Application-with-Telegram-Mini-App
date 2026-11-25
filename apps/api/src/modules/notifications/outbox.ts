@@ -58,7 +58,7 @@ const TEMPLATES: Record<
       body: p.messageText ?? 'Branch equipment maintenance status was updated.'
     })
   },
-  km: {
+  kh: {
     'order.status_changed': (p) => ({
       subject: `បច្ចុប្បន្នភាពការកម្ម៉ង់ ${p.orderNumber ?? ''}`,
       body: p.messageText ?? `ការកម្ម៉ង់ ${p.orderNumber ?? ''} របស់អ្នកមានការផ្លាស់ប្តូរ។`
@@ -150,7 +150,7 @@ export async function dispatchTrackedNotification(
       )
       .limit(1);
     if (mc) {
-      if (!input.locale && (mc.preferredLocale === 'km' || mc.preferredLocale === 'en')) {
+      if (!input.locale && (mc.preferredLocale === 'kh' || mc.preferredLocale === 'en')) {
         effectiveLocale = mc.preferredLocale;
       }
       if (input.category === 'promotional' && mc.marketingConsentStatus !== 'opted_in') {

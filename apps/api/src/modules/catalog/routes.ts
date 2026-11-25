@@ -27,7 +27,7 @@ import {
 } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
-import { resolveProductImagePath } from '../../lib/storage.js';
+import { isInlineImageProxyUrl, resolveProductImagePath } from '../../lib/storage.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
@@ -906,15 +906,10 @@ export function registerCatalogRoutes(
   fastify.patch<{ Params: { productId: string } }>(
     '/api/staff/products/:productId/availability',
     async (request, reply) => {
-      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply);
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.availability.toggle', 'orders.fulfill', 'catalog.write']
+      });
       if (!scoped) return;
-      if (
-        !scoped.access.permissions.has('catalog.availability.toggle') &&
-        !scoped.access.permissions.has('orders.fulfill') &&
-        !scoped.access.permissions.has('catalog.write')
-      ) {
-        throw new AppError(403, 'PERMISSION_DENIED', 'Availability permission required.');
-      }
       const merchantId = scoped.merchant.merchantId;
       const productId = parseUuid(request.params.productId, 'productId');
       const body = parseBody(toggleAvailabilitySchema, request.body);
@@ -942,15 +937,10 @@ export function registerCatalogRoutes(
   fastify.patch<{ Params: { optionValueId: string } }>(
     '/api/staff/option-values/:optionValueId/availability',
     async (request, reply) => {
-      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply);
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.availability.toggle', 'orders.fulfill', 'catalog.write']
+      });
       if (!scoped) return;
-      if (
-        !scoped.access.permissions.has('catalog.availability.toggle') &&
-        !scoped.access.permissions.has('orders.fulfill') &&
-        !scoped.access.permissions.has('catalog.write')
-      ) {
-        throw new AppError(403, 'PERMISSION_DENIED', 'Availability permission required.');
-      }
       const merchantId = scoped.merchant.merchantId;
       const optionValueId = parseUuid(request.params.optionValueId, 'optionValueId');
       const body = parseBody(toggleAvailabilitySchema, request.body);
@@ -1150,6 +1140,9 @@ export function registerCatalogRoutes(
             ingredientName: item.ingredientName,
             unit: item.unit,
             quantityPerUnit: item.quantityPerUnit,
+            ruleType: item.ruleType ?? 'add',
+            ingredientSlot: item.ingredientSlot ?? null,
+            scaleFactor: item.scaleFactor ?? null,
             sortOrder: item.sortOrder ?? idx + 1
           }))
         );
@@ -1250,7 +1243,7 @@ export function registerCatalogRoutes(
           : undefined;
 
       const resolvedImagePath =
-        body.imagePath !== undefined
+        body.imagePath !== undefined && !isInlineImageProxyUrl(body.imagePath)
           ? await resolveProductImagePath(env, {
               merchantId,
               slug: body.slug ?? existing.slug,
@@ -1346,6 +1339,9 @@ export function registerCatalogRoutes(
                 ingredientName: item.ingredientName,
                 unit: item.unit,
                 quantityPerUnit: item.quantityPerUnit,
+                ruleType: item.ruleType ?? 'add',
+                ingredientSlot: item.ingredientSlot ?? null,
+                scaleFactor: item.scaleFactor ?? null,
                 sortOrder: item.sortOrder ?? idx + 1
               }))
             );

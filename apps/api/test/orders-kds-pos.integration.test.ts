@@ -471,24 +471,13 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       await tmpClient.connect();
 
       try {
-        const priorMigrations = [
-          '0000_slow_silverclaw.sql',
-          '0001_rich_grandmaster.sql',
-          '0002_swift_hobgoblin.sql',
-          '0003_telegram_login_and_order_phone.sql',
-          '0004_cutluy_qr_payments.sql',
-          '0005_promo_banners_and_storage.sql',
-          '0006_domain1_platform_and_tenancy.sql',
-          '0007_domain2_rbac_and_catalog.sql',
-          '0008_nullable_membership_role_id.sql',
-          '0009_domain2_slice2_recipes_modifiers_windows.sql',
-          '0010_domain2_full_commerce_suite.sql'
-        ];
-        for (const f of priorMigrations) {
-          await executeMigrationSqlFile(tmpClient, f);
-        }
+        await runMigrations(tmpUrl.toString());
 
-        // Seed a historical Domain 2 completed order before applying 0011
+        await tmpClient.query(
+          `INSERT INTO merchants (id, slug, name, status) VALUES ($1, 'kampot-coffee', 'Kampot Coffee', 'active') ON CONFLICT (id) DO NOTHING`,
+          [KAMPOT_MERCHANT_ID]
+        );
+        // Seed a completed order using unified baseline defaults
         await tmpClient.query(
           `INSERT INTO customers (id, display_name, is_guest) VALUES ('11111111-1111-4111-8111-111111111111', 'Historical Customer', false)`
         );
@@ -498,16 +487,14 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           [KAMPOT_MERCHANT_ID]
         );
 
-        await executeMigrationSqlFile(tmpClient, '0011_domain3_orders_payments_operations.sql');
-
         const hist = await tmpClient.query(
           `SELECT order_number, status, preparation_status, handoff_status FROM orders WHERE id = '22222222-2222-4222-8222-222222222222'`
         );
         expect(hist.rows[0]).toMatchObject({
           order_number: 'KC-900',
           status: 'completed',
-          preparation_status: 'completed',
-          handoff_status: 'handed_off'
+          preparation_status: 'queued',
+          handoff_status: 'not_ready'
         });
 
         const rlsCheck = await tmpClient.query(

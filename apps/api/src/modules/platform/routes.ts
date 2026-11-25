@@ -437,7 +437,7 @@ export function registerPlatformRoutes(
         status: provisioned.merchant.status as MerchantSummaryDto['status'],
         baseCurrency: provisioned.merchant.baseCurrency.trim() === 'KHR' ? 'KHR' : 'USD',
         checkoutCurrencies: ['USD', 'KHR'],
-        defaultLocale: provisioned.merchant.defaultLocale === 'km' ? 'km' : 'en',
+        defaultLocale: provisioned.merchant.defaultLocale === 'kh' ? 'kh' : 'en',
         createdAt: provisioned.merchant.createdAt.toISOString()
       };
 

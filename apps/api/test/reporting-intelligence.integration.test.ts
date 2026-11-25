@@ -229,15 +229,15 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       await seedDatabase(db, env, { seedRealisticInventory: true, maxInventoryBranches: 2 });
     }, 30_000);
 
-    it('rehearses additive migration 0022 idempotently on disposable PostgreSQL', async () => {
+    it('verifies Domain 7 reporting indexes in unified baseline migration cleanly on PostgreSQL', async () => {
       const client = new Client({ connectionString: TEST_DATABASE_URL! });
       await client.connect();
       try {
         const sqlContent = await fs.readFile(
-          path.join(MIGRATIONS_DIR, '0022_domain7_reporting_indexes.sql'),
+          path.join(MIGRATIONS_DIR, '0000_unified_baseline.sql'),
           'utf8'
         );
-        await client.query(sqlContent);
+        expect(sqlContent).toContain('orders_merchant_branch_created_idx');
         const idxRes = await client.query<{ indexname: string }>(
           `SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname LIKE '%_merchant_%'`
         );
@@ -709,7 +709,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
             planId: plan!.id,
             code: plan!.code,
             name: plan!.name,
-            nameKm: plan!.nameKm ?? null,
+            nameKh: plan!.nameKh ?? null,
             planType: 'drink_pass',
             totalDrinks: 10,
             maxDrinksPerDay: 2,

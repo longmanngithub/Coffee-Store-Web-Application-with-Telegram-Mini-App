@@ -865,7 +865,7 @@ export function StaffPosPage() {
                 <span className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   Tender Currency
                 </span>
-                <div className="inline-flex rounded-xl border p-0.5" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}>
+                <div className="inline-flex rounded-full border p-0.5" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}>
                   {(['USD', 'KHR'] as const).map((curr) => (
                     <button
                       key={curr}
@@ -874,7 +874,7 @@ export function StaffPosPage() {
                         setCheckoutCurrency(curr);
                         setCashReceivedInput('');
                       }}
-                      className="rounded-lg px-2.5 py-1 text-[0.75rem] font-bold cursor-pointer"
+                      className="rounded-full px-3 py-1 text-[0.75rem] font-bold cursor-pointer"
                       style={{
                         backgroundColor: checkoutCurrency === curr ? 'var(--accent-primary)' : 'transparent',
                         color: checkoutCurrency === curr ? 'var(--on-accent)' : 'var(--text-secondary)'
@@ -904,7 +904,7 @@ export function StaffPosPage() {
                         setPaymentMethod(m.id);
                         setPosCheckoutError(null);
                       }}
-                      className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border px-3 text-[0.8125rem] font-semibold cursor-pointer active:scale-[0.98]"
+                      className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-full border px-3 text-[0.8125rem] font-semibold cursor-pointer active:scale-[0.98]"
                       style={{
                         backgroundColor: active ? 'var(--accent-primary)' : 'var(--bg-canvas)',
                         borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
@@ -995,7 +995,7 @@ export function StaffPosPage() {
                             key={q.label}
                             type="button"
                             onClick={() => setCashReceivedInput(q.val)}
-                            className="min-h-[38px] rounded-xl border px-3 py-1.5 text-[0.75rem] font-bold cursor-pointer active:scale-95"
+                            className="min-h-[38px] rounded-full border px-3.5 py-1.5 text-[0.75rem] font-bold cursor-pointer active:scale-95"
                             style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
                           >
                             {q.label}
@@ -1011,7 +1011,7 @@ export function StaffPosPage() {
                             key={q.label}
                             type="button"
                             onClick={() => setCashReceivedInput(q.val)}
-                            className="min-h-[38px] rounded-xl border px-3 py-1.5 text-[0.75rem] font-bold cursor-pointer active:scale-95"
+                            className="min-h-[38px] rounded-full border px-3.5 py-1.5 text-[0.75rem] font-bold cursor-pointer active:scale-95"
                             style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
                           >
                             {q.label}
@@ -1364,7 +1364,7 @@ export function StaffPosPage() {
                   href={cutluyModal.payment.checkoutUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-[0.8125rem] font-semibold"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border px-4 text-[0.8125rem] font-semibold"
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />

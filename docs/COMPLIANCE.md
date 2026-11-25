@@ -27,7 +27,7 @@ Kampot Coffee uses **strictly essential cookies** solely for authentication, ses
 - **Better Auth session cookie** (`better-auth.session_token`) for Web customer and Staff/Admin sessions (`HttpOnly`, `SameSite=Lax`, `Secure` on HTTPS).
 - **Telegram Web session cookie** (`coffee_tg_web_sid`) when signing in on the Web via "Continue with Telegram" (`HttpOnly`, `SameSite=Lax`).
 - **Telegram Login nonce cookie** (`coffee_tg_login_nonce`, scoped to `/api/auth/telegram`, 5-minute TTL) to bind deep-link login polling to the originating browser session.
-- **Browser `localStorage`:** Stores only `kampot_pickup_location_id` so your preferred Phnom Penh branch persists across visits. Telegram Mini App Bearer session tokens are held exclusively in JavaScript memory and are never written to `localStorage`.
+- **Browser `localStorage`:** Stores interface preferences such as `kampot_pickup_location_id` (preferred Phnom Penh branch) and `kampot_locale` (`en` / `kh`) — plus `kampot_branch_kiosk_token` on dedicated paired branch tablets (`/staff/kiosk`). Telegram Mini App customer Bearer session tokens are held exclusively in JavaScript memory and are never written to `localStorage`.
 
 We do **not** use advertising pixels, cross-site behavioral trackers, or third-party analytics cookies.
 

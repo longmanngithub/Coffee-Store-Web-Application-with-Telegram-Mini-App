@@ -130,7 +130,7 @@ export function buildDemandForecast(input: {
 
   const sampleDaysCount = dayTotals.size;
   const methodSummaryEn = `Comparable-weekday mean across the trailing ${input.lookbackDays} ICT days (${input.windowStartDate} to ${input.windowEndDate}), falling back to overall active-day mean when a specific weekday lacks samples.`;
-  const methodSummaryKm = `មធ្យមភាគតាមថ្ងៃប្រហាក់ប្រហែលក្នុងរយៈពេល ${input.lookbackDays} ថ្ងៃចុងក្រោយ (${input.windowStartDate} ដល់ ${input.windowEndDate}) តាមម៉ោងភ្នំពេញ (ICT)។`;
+  const methodSummaryKh = `មធ្យមភាគតាមថ្ងៃប្រហាក់ប្រហែលក្នុងរយៈពេល ${input.lookbackDays} ថ្ងៃចុងក្រោយ (${input.windowStartDate} ដល់ ${input.windowEndDate}) តាមម៉ោងភ្នំពេញ (ICT)។`;
 
   if (sampleDaysCount < minimumRequiredDays) {
     return {
@@ -147,11 +147,11 @@ export function buildDemandForecast(input: {
       totalSampleOrdersCount,
       minimumRequiredDays,
       methodSummaryEn,
-      methodSummaryKm,
+      methodSummaryKh,
       dailyForecasts: [],
       hourlyDistribution: [],
       advisoryNotesEn: `Advisory only: found ${sampleDaysCount} active business day(s) in the lookback window; at least ${minimumRequiredDays} comparable business days of verified/non-sandbox orders are required to estimate demand.`,
-      advisoryNotesKm: `សម្រាប់តែការណែនាំ៖ មានទិន្នន័យសកម្មតែ ${sampleDaysCount} ថ្ងៃប៉ុណ្ណោះ។ ត្រូវការយ៉ាងតិច ${minimumRequiredDays} ថ្ងៃប្រវត្តិដើម្បីព្យាករណ៍តម្រូវការ។`
+      advisoryNotesKh: `សម្រាប់តែការណែនាំ៖ មានទិន្នន័យសកម្មតែ ${sampleDaysCount} ថ្ងៃប៉ុណ្ណោះ។ ត្រូវការយ៉ាងតិច ${minimumRequiredDays} ថ្ងៃប្រវត្តិដើម្បីព្យាករណ៍តម្រូវការ។`
     };
   }
 
@@ -184,7 +184,7 @@ export function buildDemandForecast(input: {
     dailyForecasts.push({
       localDate,
       weekdayLabelEn: WEEKDAY_LABELS_EN[wd] ?? 'Day',
-      weekdayLabelKm: WEEKDAY_LABELS_KM[wd] ?? 'ថ្ងៃ',
+      weekdayLabelKh: WEEKDAY_LABELS_KM[wd] ?? 'ថ្ងៃ',
       comparableSampleDays: wdSamples.length,
       usedFallbackAllDays,
       expectedOrders,
@@ -195,7 +195,7 @@ export function buildDemandForecast(input: {
       confidenceNoteEn: usedFallbackAllDays
         ? `No prior ${WEEKDAY_LABELS_EN[wd]} samples; estimated from ${sampleDaysCount} active days overall.`
         : `Based on ${wdSamples.length} prior ${WEEKDAY_LABELS_EN[wd]} business day(s).`,
-      confidenceNoteKm: usedFallbackAllDays
+      confidenceNoteKh: usedFallbackAllDays
         ? `មិនទាន់មានទិន្នន័យថ្ងៃ${WEEKDAY_LABELS_KM[wd]}មុនទេ; ប៉ាន់ស្មានពី ${sampleDaysCount} ថ្ងៃសកម្មសរុប។`
         : `ផ្អែកលើទិន្នន័យថ្ងៃ${WEEKDAY_LABELS_KM[wd]}មុនចំនួន ${wdSamples.length} ថ្ងៃ។`
     });
@@ -231,10 +231,10 @@ export function buildDemandForecast(input: {
     totalSampleOrdersCount,
     minimumRequiredDays,
     methodSummaryEn,
-    methodSummaryKm,
+    methodSummaryKh,
     dailyForecasts,
     hourlyDistribution,
     advisoryNotesEn: `Advisory staffing & prep guide based on ${sampleDaysCount} active ICT business day(s) (${totalSampleOrdersCount} non-sandbox orders). Peak ICT hours: ${peakHours.length > 0 ? peakHours.join(', ') : 'N/A'}.`,
-    advisoryNotesKm: `ការណែនាំសម្រាប់រៀបចំបុគ្គលិក និងវត្ថុធាតុដើម ផ្អែកលើ ${sampleDaysCount} ថ្ងៃសកម្ម (${totalSampleOrdersCount} កម្ម៉ង់)។ ម៉ោងមមាញឹក (ICT): ${peakHours.length > 0 ? peakHours.join(', ') : 'គ្មាន'}។`
+    advisoryNotesKh: `ការណែនាំសម្រាប់រៀបចំបុគ្គលិក និងវត្ថុធាតុដើម ផ្អែកលើ ${sampleDaysCount} ថ្ងៃសកម្ម (${totalSampleOrdersCount} កម្ម៉ង់)។ ម៉ោងមមាញឹក (ICT): ${peakHours.length > 0 ? peakHours.join(', ') : 'គ្មាន'}។`
   };
 }

@@ -32,9 +32,11 @@ import {
 } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
+import { UserAvatar } from '../../design-system/MediaPlaceholders.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import { ImageUploadField } from '../staff/ImageUploadField.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatform } from '../../platform/context.js';
 import { CustomerAddressesPanel } from './CustomerAddressesPanel.js';
@@ -51,16 +53,6 @@ function getSafeRedirect(raw: string | null): string {
     return '/';
   }
   return raw;
-}
-
-function getInitials(name: string): string {
-  const parts = name
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (parts.length === 0) return 'KC';
-  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
-  return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
 }
 
 const AUTH_METHOD_LABELS: Record<AuthMethodType, string> = {
@@ -455,7 +447,7 @@ function AuthenticatedAccountView({
   onTabChange?: (tab: AccountTab) => void;
   onLinked: (next: CustomerDto) => Promise<void>;
   onResendVerification: () => Promise<void>;
-  onUpdateProfile: (payload: { displayName?: string; phone?: string | null }) => Promise<CustomerDto>;
+  onUpdateProfile: (payload: { displayName?: string; phone?: string | null; image?: string | null }) => Promise<CustomerDto>;
   onRefreshCustomer: () => Promise<void>;
   onLogout: () => Promise<void>;
 }) {
@@ -469,6 +461,9 @@ function AuthenticatedAccountView({
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [savingPhone, setSavingPhone] = useState(false);
   const [requestingContact, setRequestingContact] = useState(false);
+  const [photoModalOpen, setPhotoModalOpen] = useState(false);
+  const [avatarDraft, setAvatarDraft] = useState(customer.image ?? '');
+  const [savingPhoto, setSavingPhoto] = useState(false);
 
   useEffect(() => {
     setPhoneInput(customer.phone ?? '');
@@ -564,26 +559,28 @@ function AuthenticatedAccountView({
         {/* Left Identity & Desktop Navigation Column (Borderless Profile Header) */}
         <div className="space-y-5 lg:col-span-4 lg:sticky lg:top-20">
           <header className="flex flex-col items-center px-2 pt-2 text-center">
-            {customer.image ? (
-              <img
-                src={customer.image}
-                alt={customer.displayName}
-                className="h-20 w-20 shrink-0 rounded-full border object-cover"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              />
-            ) : (
-              <div
-                className="flex h-20 w-20 shrink-0 items-center justify-center rounded-full font-display text-[1.625rem] font-semibold"
-                style={{
-                  backgroundColor: 'var(--bg-subtle)',
-                  color: 'var(--text-primary)',
-                  border: '1px solid var(--border-subtle)'
-                }}
-                aria-hidden="true"
-              >
-                {getInitials(customer.displayName)}
-              </div>
-            )}
+            <UserAvatar
+              name={customer.displayName}
+              src={customer.image}
+              className="!h-20 !w-20 !text-[1.625rem]"
+            />
+
+            <button
+              type="button"
+              onClick={() => {
+                setAvatarDraft(customer.image ?? '');
+                setPhotoModalOpen(true);
+              }}
+              className="mt-2 inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[0.75rem] font-semibold transition-colors hover:opacity-80 cursor-pointer"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-surface)',
+                color: 'var(--text-secondary)'
+              }}
+            >
+              <Pencil className="h-3 w-3" aria-hidden="true" />
+              <span>{customer.image ? 'Change photo' : 'Add photo'}</span>
+            </button>
 
             <div className="mt-3 w-full min-w-0">
               <h1 className="truncate font-display text-[1.375rem] font-bold tracking-tight lg:text-[1.5rem]">
@@ -669,7 +666,7 @@ function AuthenticatedAccountView({
           <div
             role="tablist"
             aria-label="Account sections"
-            className="no-scrollbar flex w-full items-center gap-1 overflow-x-auto rounded-2xl border p-1 lg:hidden"
+            className="no-scrollbar flex w-full items-center gap-1 overflow-x-auto rounded-full border p-1 lg:hidden"
             style={{
               backgroundColor: 'var(--bg-subtle)',
               borderColor: 'var(--border-subtle)'
@@ -685,7 +682,7 @@ function AuthenticatedAccountView({
                   role="tab"
                   aria-selected={selected}
                   onClick={() => onTabChange?.(item.id)}
-                  className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl px-3.5 text-[0.8125rem] font-semibold transition-all cursor-pointer"
+                  className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-full px-3.5 text-[0.8125rem] font-semibold transition-all cursor-pointer"
                   style={
                     selected
                       ? {
@@ -947,6 +944,47 @@ function AuthenticatedAccountView({
           ) : null}
         </div>
       </div>
+
+      <ModalDialog
+        open={photoModalOpen}
+        onOpenChange={setPhotoModalOpen}
+        title="Profile Picture"
+        description="Upload a photo to personalize your Kampot Coffee account."
+      >
+        <form
+          className="space-y-4"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSavingPhoto(true);
+            try {
+              await onUpdateProfile({ image: avatarDraft.trim() || '' });
+              setPhotoModalOpen(false);
+              showToast('Profile picture updated');
+            } catch (err) {
+              showToast(
+                err instanceof ApiClientError ? err.message : 'Unable to save profile picture.',
+                'error'
+              );
+            } finally {
+              setSavingPhoto(false);
+            }
+          }}
+        >
+          <ImageUploadField
+            label="Profile Picture"
+            value={avatarDraft}
+            onChange={setAvatarDraft}
+          />
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setPhotoModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={savingPhoto}>
+              Save Photo
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
     </div>
   );
 }
@@ -1209,7 +1247,7 @@ export function AuthPage() {
 
       <div className="surface-card rounded-2xl p-5 sm:p-6 space-y-5">
         <div
-          className="grid grid-cols-2 rounded-xl p-1"
+          className="grid grid-cols-2 rounded-full p-1"
           style={{ backgroundColor: 'var(--bg-subtle)' }}
           role="tablist"
         >
@@ -1223,7 +1261,7 @@ export function AuthPage() {
               setConfirmPassword('');
               setError(null);
             }}
-            className="min-h-[38px] rounded-lg text-[0.875rem] font-semibold transition-colors cursor-pointer"
+            className="min-h-[38px] rounded-full text-[0.875rem] font-semibold transition-colors cursor-pointer"
             style={{
               backgroundColor: mode === 'login' ? 'var(--bg-surface)' : 'transparent',
               color: mode === 'login' ? 'var(--text-primary)' : 'var(--text-secondary)'
@@ -1241,7 +1279,7 @@ export function AuthPage() {
               setConfirmPassword('');
               setError(null);
             }}
-            className="min-h-[38px] rounded-lg text-[0.875rem] font-semibold transition-colors cursor-pointer"
+            className="min-h-[38px] rounded-full text-[0.875rem] font-semibold transition-colors cursor-pointer"
             style={{
               backgroundColor: mode === 'register' ? 'var(--bg-surface)' : 'transparent',
               color: mode === 'register' ? 'var(--text-primary)' : 'var(--text-secondary)'

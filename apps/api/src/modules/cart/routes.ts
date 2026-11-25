@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   addBundleToCartSchema,
@@ -28,14 +28,16 @@ import {
   optionGroups,
   optionValues,
   pickupLocations,
-  products
+  products,
+  sessions
 } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import {
   evaluateUnifiedProductAvailability,
   loadBranchAvailabilityContext
 } from '../../lib/availability.js';
-import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
+import { hashToken } from '../../lib/crypto.js';
+import { AppError, badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import {
   allocateBundleComponentPrices,
   calculateCheckoutBreakdown,
@@ -43,7 +45,13 @@ import {
   validateAndPriceDrinkSelection
 } from '../../lib/pricing.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
-import { createAuthMiddleware } from '../../middleware/auth.js';
+import { toCacheableImageUrl } from '../../lib/storage.js';
+import { createAuthMiddleware, TELEGRAM_WEB_SESSION_COOKIE } from '../../middleware/auth.js';
+import {
+  evaluateMenuDiscounts,
+  loadActiveMerchantDiscountRules,
+  loadCustomerDiscountRedemptionCounts
+} from '../catalog/discountEngine.js';
 import {
   loadApprovedPricingAdjustment,
   loadMerchantPricingContext,
@@ -130,12 +138,84 @@ export interface CartBundleComponentCheckInput {
   rawBaseUnitPriceCents: number;
   modifierTotalCents: number;
   optionCount: number;
+  selectedOptionValueIds?: string[];
+  optionQuantities?: Record<string, number>;
   quantity: number;
   bundleId: string | null;
   bundleInstanceKey: string | null;
   bundleNameSnapshot: string | null;
   bundleSlotNameSnapshot: string | null;
   storedAllocatedUnitPriceCents: number | null;
+}
+
+function matchesBaristaPresetSelection(
+  selectedOptionValueIds: string[],
+  optionQuantities: Record<string, number> | undefined,
+  baristaDefaultIds: string[]
+): boolean {
+  if (selectedOptionValueIds.length === 0) return true;
+  const expectedSig = [...baristaDefaultIds].sort().join(',');
+  const actualSig = [...selectedOptionValueIds].sort().join(',');
+  if (actualSig !== expectedSig) return false;
+  if (optionQuantities) {
+    for (const id of selectedOptionValueIds) {
+      if ((optionQuantities[id] ?? 1) !== 1) return false;
+    }
+  }
+  return true;
+}
+
+function assertUnlockedBundleGroupSelections(params: {
+  bundleName: string;
+  productName: string;
+  baristaDefaultIds: string[];
+  unlockedOptionGroupIdsJson: string[] | null | undefined;
+  groups: Array<{ id: string; name: string; values: Array<{ id: string }> }>;
+  selectedOptionValueIds: string[];
+}): void {
+  const {
+    bundleName,
+    productName,
+    baristaDefaultIds,
+    unlockedOptionGroupIdsJson,
+    groups,
+    selectedOptionValueIds
+  } = params;
+  if (selectedOptionValueIds.length === 0) return;
+
+  const unlockedGroupSet = new Set(
+    Array.isArray(unlockedOptionGroupIdsJson) ? unlockedOptionGroupIdsJson : []
+  );
+  const baristaByGroupId = new Map<string, string>();
+  const selectedByGroupId = new Map<string, string[]>();
+  for (const grp of groups) {
+    const picked = grp.values.find((v) => baristaDefaultIds.includes(v.id));
+    if (picked) {
+      baristaByGroupId.set(grp.id, picked.id);
+    }
+    selectedByGroupId.set(
+      grp.id,
+      grp.values.filter((v) => selectedOptionValueIds.includes(v.id)).map((v) => v.id)
+    );
+  }
+  for (const grp of groups) {
+    if (unlockedGroupSet.has(grp.id)) continue;
+    const expectedDefaultId = baristaByGroupId.get(grp.id) ?? null;
+    const chosenIds = selectedByGroupId.get(grp.id) ?? [];
+    if (expectedDefaultId) {
+      if (chosenIds.length !== 1 || chosenIds[0] !== expectedDefaultId) {
+        throw badRequest(
+          'COMBO_OPTION_LOCKED',
+          `${grp.name} is locked by barista preset for ${productName} in ${bundleName}.`
+        );
+      }
+    } else if (chosenIds.length > 0) {
+      throw badRequest(
+        'COMBO_OPTION_LOCKED',
+        `${grp.name} is locked by barista preset for ${productName} in ${bundleName}.`
+      );
+    }
+  }
 }
 
 export interface CartBundleInstanceValidationResult {
@@ -213,6 +293,39 @@ export async function validateAndAllocateCartBundleInstances(
     arr.push(si);
     slotItemsBySlotId.set(si.slotId, arr);
   }
+
+  const lockedProductIdsNeedingPresetCheck = Array.from(
+    new Set(
+      params.components
+        .filter((comp) => {
+          const optCount = comp.selectedOptionValueIds?.length ?? comp.optionCount;
+          if (optCount === 0) return false;
+          const b = comp.bundleId ? bundleById.get(comp.bundleId) : undefined;
+          if (!b) return false;
+          const bSlots = slotsByBundleId.get(b.id) ?? [];
+          return bSlots.some(
+            (s) =>
+              s.slotName === comp.bundleSlotNameSnapshot &&
+              (slotItemsBySlotId.get(s.id) ?? []).some(
+                (si) => si.productId === comp.productId && !si.allowModifiers
+              )
+          );
+        })
+        .map((comp) => comp.productId)
+    )
+  );
+
+  const [lockedProductRows, lockedGroupsByProductId] =
+    lockedProductIdsNeedingPresetCheck.length > 0
+      ? await Promise.all([
+          dbOrTx
+            .select({ id: products.id, temperatureMode: products.temperatureMode })
+            .from(products)
+            .where(inArray(products.id, lockedProductIdsNeedingPresetCheck)),
+          loadOptionGroupsForProducts(dbOrTx as AppDb, lockedProductIdsNeedingPresetCheck)
+        ])
+      : [[], new Map()];
+  const lockedProductById = new Map(lockedProductRows.map((p) => [p.id, p]));
 
   for (const [bundleInstanceKey, groupItems] of grouped.entries()) {
     const bundleId = groupItems[0]!.bundleId!;
@@ -305,9 +418,34 @@ export async function validateAndAllocateCartBundleInstances(
         structuralError = `${item.productName} is no longer eligible in ${bundle.name}. Please change or remove this combo.`;
         break;
       }
-      if (!matchedEligible.allowModifiers && item.optionCount > 0) {
-        structuralError = `Custom modifiers are no longer allowed for ${item.productName} in ${bundle.name}.`;
-        break;
+      if (!matchedEligible.allowModifiers) {
+        const selectedIds = item.selectedOptionValueIds;
+        const hasStoredOptions = selectedIds ? selectedIds.length > 0 : item.optionCount > 0;
+        if (hasStoredOptions) {
+          if (!selectedIds) {
+            structuralError = `Custom modifiers are no longer allowed for ${item.productName} in ${bundle.name}.`;
+            break;
+          }
+          const prodMeta = lockedProductById.get(item.productId);
+          const prodGroups = lockedGroupsByProductId.get(item.productId) ?? [];
+          const baristaDefaultIds =
+            Array.isArray(matchedEligible.defaultOptionValueIdsJson) &&
+            matchedEligible.defaultOptionValueIdsJson.length > 0
+              ? matchedEligible.defaultOptionValueIdsJson
+              : prodMeta
+                ? resolveDefaultBundleOptionIds(
+                    {
+                      temperatureMode:
+                        (prodMeta.temperatureMode as TemperatureMode) ?? 'iced_only'
+                    },
+                    prodGroups
+                  )
+                : [];
+          if (!matchesBaristaPresetSelection(selectedIds, item.optionQuantities, baristaDefaultIds)) {
+            structuralError = `Custom modifiers are no longer allowed for ${item.productName} in ${bundle.name}.`;
+            break;
+          }
+        }
       }
 
       matchedCounts.set(matchedSlot.id, (matchedCounts.get(matchedSlot.id) ?? 0) + 1);
@@ -417,10 +555,11 @@ export async function buildCartDto(
   pricingPreviewOptions: {
     tipCents?: number;
     adjustmentCode?: string;
+    promoCode?: string;
     checkoutCurrency?: 'USD' | 'KHR';
     allowSyntheticTaxRules?: boolean;
   } = {}
-): Promise<CartDto> {
+): Promise<CartDto & { promoCodeError?: { code: string; message: string } | null }> {
   const cartId = await getOrCreateCartId(db, merchantId, customerId);
   const now = new Date();
 
@@ -473,7 +612,8 @@ export async function buildCartDto(
     scheduledMap,
     recipeMap,
     availCtx,
-    approvalRow
+    approvalRow,
+    activeDiscountRules
   ] = await Promise.all([
     db
       .select({
@@ -511,8 +651,18 @@ export async function buildCartDto(
     loadBranchAvailabilityContext(db, merchantId, productIds, branch?.id),
     pricingPreviewOptions.adjustmentCode
       ? loadApprovedPricingAdjustment(db, merchantId, pricingPreviewOptions.adjustmentCode)
-      : Promise.resolve(null)
+      : Promise.resolve(null),
+    loadActiveMerchantDiscountRules(db, merchantId)
   ]);
+
+  const customerRedemptions =
+    activeDiscountRules.length > 0
+      ? await loadCustomerDiscountRedemptionCounts(
+          db,
+          customerId,
+          activeDiscountRules.map((d) => d.id)
+        )
+      : new Map<string, number>();
 
   const overrideByProductId = new Map(
     overrideRows.map((ov) => [
@@ -537,6 +687,13 @@ export async function buildCartDto(
   }> = [];
 
   const items: CartItemDto[] = [];
+  const discountLines: Array<{
+    productId: string;
+    categoryId: string;
+    unitTotalCents: number;
+    quantity: number;
+    isBundleItem: boolean;
+  }> = [];
   const bundleCheckInputs: CartBundleComponentCheckInput[] = [];
   const preComputed = itemRows.map(({ cartItem, product }) => {
     const itemOptRows = rawOptsByItemId.get(cartItem.id) ?? [];
@@ -589,6 +746,8 @@ export async function buildCartDto(
         rawBaseUnitPriceCents: pricedBase.effectiveBasePriceCents,
         modifierTotalCents,
         optionCount: itemOptRows.length,
+        selectedOptionValueIds: selectedIds,
+        optionQuantities,
         quantity: cartItem.quantity,
         bundleId: cartItem.bundleId,
         bundleInstanceKey: cartItem.bundleInstanceKey,
@@ -729,13 +888,20 @@ export async function buildCartDto(
       taxCategoryCode: product.taxCategoryCode ?? null,
       bundleSavingsCents
     });
+    discountLines.push({
+      productId: product.id,
+      categoryId: product.categoryId,
+      unitTotalCents,
+      quantity: cartItem.quantity,
+      isBundleItem
+    });
 
     items.push({
       id: cartItem.id,
       productId: product.id,
       productSlug: product.slug,
       productName: product.name,
-      imagePath: product.imagePath,
+      imagePath: toCacheableImageUrl(product.imagePath, 'product', product.id, product.updatedAt),
       quantity: cartItem.quantity,
       basePriceCents: effectiveBasePriceCents,
       unitTotalCents,
@@ -757,6 +923,15 @@ export async function buildCartDto(
     });
   }
 
+  const discountEval = evaluateMenuDiscounts({
+    lines: discountLines,
+    branchId: branch?.id ?? null,
+    promoCode: pricingPreviewOptions.promoCode,
+    discounts: activeDiscountRules,
+    customerRedemptionsByDiscountId: customerRedemptions,
+    now
+  });
+
   const pricingBreakdown = calculateCheckoutBreakdown({
     currency: 'USD',
     checkoutCurrency: pricingPreviewOptions.checkoutCurrency ?? 'USD',
@@ -768,6 +943,8 @@ export async function buildCartDto(
     allowTips: pricingCtx.policy.allowTips,
     tipCents: pricingPreviewOptions.tipCents,
     manualDiscountCents: approvalRow ? approvalRow.discountCents : 0,
+    menuDiscountCents: discountEval.totalDiscountCents,
+    appliedMenuDiscounts: discountEval.appliedDiscounts,
     adjustmentCode: approvalRow ? approvalRow.code : null,
     exchangeRateKhrPerUsd: pricingCtx.exchangeRate.rate,
     khrRoundingStep: pricingCtx.exchangeRate.roundingStep,
@@ -781,7 +958,8 @@ export async function buildCartDto(
     items,
     subtotalCents,
     totalItemsCount,
-    pricingBreakdown
+    pricingBreakdown,
+    ...(discountEval.promoCodeError ? { promoCodeError: discountEval.promoCodeError } : {})
   };
 }
 
@@ -805,6 +983,7 @@ export function registerCartRoutes(
       branchId?: string;
       tipCents?: string;
       adjustmentCode?: string;
+      promoCode?: string;
       checkoutCurrency?: string;
     };
   }>('/api/cart', async (request, reply) => {
@@ -817,13 +996,60 @@ export function registerCartRoutes(
       request.query?.branchId
     );
     const parsedTip = Number.parseInt(request.query?.tipCents ?? '0', 10);
-    const cart = await buildCartDto(db, merchant.merchantId, auth.customerId, branch, {
-      tipCents: Number.isFinite(parsedTip) && parsedTip > 0 ? parsedTip : 0,
-      adjustmentCode: request.query?.adjustmentCode?.trim() || undefined,
-      checkoutCurrency: request.query?.checkoutCurrency === 'KHR' ? 'KHR' : 'USD',
-      allowSyntheticTaxRules: env.ALLOW_SYNTHETIC_TAX_RULES
-    });
-    return { cart };
+    const { promoCodeError, ...cart } = await buildCartDto(
+      db,
+      merchant.merchantId,
+      auth.customerId,
+      branch,
+      {
+        tipCents: Number.isFinite(parsedTip) && parsedTip > 0 ? parsedTip : 0,
+        adjustmentCode: request.query?.adjustmentCode?.trim() || undefined,
+        promoCode: request.query?.promoCode?.trim() || undefined,
+        checkoutCurrency: request.query?.checkoutCurrency === 'KHR' ? 'KHR' : 'USD',
+        allowSyntheticTaxRules: env.ALLOW_SYNTHETIC_TAX_RULES
+      }
+    );
+    return { cart, ...(promoCodeError ? { promoCodeError } : {}) };
+  });
+
+  fastify.post('/api/cart/promo-code', async (request, reply) => {
+    const auth = await authenticateCustomer(request);
+    const merchant = await requireActiveMerchant(db, request, reply);
+    if (!merchant) return;
+    const rawBody = (request.body ?? {}) as {
+      code?: string;
+      branchId?: string;
+      tipCents?: number;
+      checkoutCurrency?: string;
+    };
+    const code = typeof rawBody.code === 'string' ? rawBody.code.trim().toUpperCase() : '';
+    if (!code) {
+      throw badRequest('INVALID_PROMO_CODE', 'Enter a promo code to apply.');
+    }
+    const branch = await resolveVerifiedMerchantBranch(
+      db,
+      merchant.merchantId,
+      rawBody.branchId
+    );
+    const { promoCodeError, ...cart } = await buildCartDto(
+      db,
+      merchant.merchantId,
+      auth.customerId,
+      branch,
+      {
+        tipCents:
+          typeof rawBody.tipCents === 'number' && Number.isFinite(rawBody.tipCents) && rawBody.tipCents > 0
+            ? Math.round(rawBody.tipCents)
+            : 0,
+        promoCode: code,
+        checkoutCurrency: rawBody.checkoutCurrency === 'KHR' ? 'KHR' : 'USD',
+        allowSyntheticTaxRules: env.ALLOW_SYNTHETIC_TAX_RULES
+      }
+    );
+    if (promoCodeError) {
+      throw badRequest(promoCodeError.code, promoCodeError.message);
+    }
+    return { ok: true, code, cart };
   });
 
   fastify.post<{ Querystring: { branchId?: string } }>(
@@ -1080,10 +1306,25 @@ export function registerCartRoutes(
         );
       }
 
-      const resolvedOptionValueIds =
-        sel.optionValueIds.length > 0
-          ? sel.optionValueIds
+      const baristaDefaultIds =
+        Array.isArray(eligible.defaultOptionValueIdsJson) &&
+        eligible.defaultOptionValueIdsJson.length > 0
+          ? eligible.defaultOptionValueIdsJson
           : resolveDefaultBundleOptionIds(loaded.priceable, loaded.groups);
+
+      const resolvedOptionValueIds =
+        sel.optionValueIds.length > 0 ? sel.optionValueIds : baristaDefaultIds;
+
+      if (sel.optionValueIds.length > 0 && eligible.allowModifiers) {
+        assertUnlockedBundleGroupSelections({
+          bundleName: bundle.name,
+          productName: loaded.detail.name,
+          baristaDefaultIds,
+          unlockedOptionGroupIdsJson: eligible.unlockedOptionGroupIdsJson,
+          groups: loaded.groups,
+          selectedOptionValueIds: sel.optionValueIds
+        });
+      }
 
       const componentAvail = evaluateUnifiedProductAvailability({
         product: {
@@ -1116,7 +1357,14 @@ export function registerCartRoutes(
         );
       }
 
-      if (!eligible.allowModifiers && sel.optionValueIds.length > 0) {
+      if (
+        !eligible.allowModifiers &&
+        !matchesBaristaPresetSelection(
+          sel.optionValueIds,
+          sel.optionQuantities,
+          baristaDefaultIds
+        )
+      ) {
         throw badRequest(
           'MODIFIERS_NOT_ALLOWED',
           `Modifiers are disabled for ${loaded.detail.name} in ${bundle.name}.`
@@ -1341,6 +1589,31 @@ export function registerCartRoutes(
       throw badRequest('INVALID_GUEST_CART_SOURCE', 'Guest customer source is not eligible to merge.');
     }
 
+    const guestSessionToken = request.cookies?.[TELEGRAM_WEB_SESSION_COOKIE]?.trim();
+    if (!guestSessionToken) {
+      throw forbidden(
+        'GUEST_SESSION_PROOF_REQUIRED',
+        'A valid guest session cookie is required to merge this guest cart.'
+      );
+    }
+    const [guestSess] = await db
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.customerId, body.guestCustomerId),
+          eq(sessions.tokenHash, hashToken(guestSessionToken)),
+          gt(sessions.expiresAt, new Date())
+        )
+      )
+      .limit(1);
+    if (!guestSess) {
+      throw forbidden(
+        'INVALID_GUEST_SESSION_PROOF',
+        'Guest session proof does not match the requested guest cart.'
+      );
+    }
+
     const [guestCart] = await db
       .select({ id: carts.id })
       .from(carts)
@@ -1557,6 +1830,63 @@ export function registerCartRoutes(
         optionQuantities: effectiveOptionQuantities,
         quantity: nextQty
       });
+
+      if (
+        existing.bundleId &&
+        (body.optionValueIds !== undefined || body.optionQuantities !== undefined)
+      ) {
+        const [bundleRow] = await db
+          .select({ id: productBundles.id, name: productBundles.name })
+          .from(productBundles)
+          .where(eq(productBundles.id, existing.bundleId))
+          .limit(1);
+        if (bundleRow) {
+          const bundleSlots = await db
+            .select()
+            .from(productBundleSlots)
+            .where(eq(productBundleSlots.bundleId, bundleRow.id));
+          const matchingSlots = existing.bundleSlotNameSnapshot
+            ? bundleSlots.filter((s) => s.slotName === existing.bundleSlotNameSnapshot)
+            : bundleSlots;
+          if (matchingSlots.length > 0) {
+            const slotItems = await db
+              .select()
+              .from(productBundleSlotItems)
+              .where(inArray(productBundleSlotItems.slotId, matchingSlots.map((s) => s.id)));
+            const matchedEligible = slotItems.find((si) => si.productId === existing.productId);
+            if (matchedEligible) {
+              const baristaDefaultIds =
+                Array.isArray(matchedEligible.defaultOptionValueIdsJson) &&
+                matchedEligible.defaultOptionValueIdsJson.length > 0
+                  ? matchedEligible.defaultOptionValueIdsJson
+                  : resolveDefaultBundleOptionIds(loaded.priceable, loaded.groups);
+              if (
+                !matchedEligible.allowModifiers &&
+                !matchesBaristaPresetSelection(
+                  optionValueIds,
+                  effectiveOptionQuantities,
+                  baristaDefaultIds
+                )
+              ) {
+                throw badRequest(
+                  'MODIFIERS_NOT_ALLOWED',
+                  `Modifiers are disabled for ${loaded.detail.name} in ${bundleRow.name}.`
+                );
+              }
+              if (matchedEligible.allowModifiers) {
+                assertUnlockedBundleGroupSelections({
+                  bundleName: bundleRow.name,
+                  productName: loaded.detail.name,
+                  baristaDefaultIds,
+                  unlockedOptionGroupIdsJson: matchedEligible.unlockedOptionGroupIdsJson,
+                  groups: loaded.groups,
+                  selectedOptionValueIds: optionValueIds
+                });
+              }
+            }
+          }
+        }
+      }
 
       const resolvedPairs = pricing.selectedOptions.map((o) => ({
         optionValueId: o.optionValueId,

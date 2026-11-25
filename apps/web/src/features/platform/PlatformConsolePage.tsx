@@ -6,7 +6,7 @@ import { formatUsdCents } from '@coffee/shared';
 import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { BrandMark } from '../../design-system/BrandMark.js';
 import { Button } from '../../design-system/Button.js';
-import { ErrorBanner, SectionCard } from '../../design-system/Feedback.js';
+import { EmptyState, ErrorBanner, SectionCard } from '../../design-system/Feedback.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api } from '../../lib/apiClient.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
@@ -237,9 +237,10 @@ export function PlatformConsolePage() {
           <SectionCard title="Merchant Onboarding Applications">
             <div className="space-y-3">
               {(appsQuery.data?.applications ?? []).length === 0 ? (
-                <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-                  No merchant applications yet.
-                </p>
+                <EmptyState
+                  title="No merchant applications yet"
+                  message="Submitted onboarding requests from new coffee merchants will appear here."
+                />
               ) : (
                 (appsQuery.data?.applications ?? []).map((app) => (
                   <div

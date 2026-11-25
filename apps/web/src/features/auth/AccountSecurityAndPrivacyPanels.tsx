@@ -11,6 +11,7 @@ import {
 import { useMemo, useState } from 'react';
 import type { CustomerDto, MarketingConsentStatus, MfaSetupDto } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
+import { EmptyState } from '../../design-system/Feedback.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 
@@ -404,9 +405,10 @@ export function AccountSecurityAndPrivacyPanels({
           ))}
 
           {groupedSessions.current.length === 0 && groupedSessions.otherGroups.length === 0 ? (
-            <div className="px-4 py-4 text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-              No active sessions recorded yet.
-            </div>
+            <EmptyState
+              title="No active sessions recorded"
+              message="Your current signed-in sessions and connected devices will appear here."
+            />
           ) : null}
         </div>
       </section>

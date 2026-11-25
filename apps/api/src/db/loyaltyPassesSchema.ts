@@ -82,7 +82,7 @@ export const loyaltyProgramConfigs = pgTable(
     stampRewardLabel: text('stamp_reward_label')
       .notNull()
       .default('Free Regular Kampot Drink (Staging Fixture)'),
-    stampRewardLabelKm: text('stamp_reward_label_km').default(
+    stampRewardLabelKh: text('stamp_reward_label_kh').default(
       'ភេសជ្ជៈឥតគិតថ្លៃ ១ កែវ (សាកល្បង)'
     ),
     stampRewardCapCents: integer('stamp_reward_cap_cents').notNull().default(450),
@@ -123,11 +123,11 @@ export const loyaltyTiers = pgTable(
       .references(() => merchants.id, { onDelete: 'cascade' }),
     code: text('code').notNull(),
     name: text('name').notNull(),
-    nameKm: text('name_km'),
+    nameKh: text('name_kh'),
     minLifetimePoints: integer('min_lifetime_points').notNull().default(0),
     earnMultiplierBps: integer('earn_multiplier_bps').notNull().default(10000),
     perksSummary: text('perks_summary'),
-    perksSummaryKm: text('perks_summary_km'),
+    perksSummaryKh: text('perks_summary_kh'),
     sortOrder: integer('sort_order').notNull().default(0),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -214,9 +214,9 @@ export const passPlans = pgTable(
       .references(() => merchants.id, { onDelete: 'cascade' }),
     code: text('code').notNull(),
     name: text('name').notNull(),
-    nameKm: text('name_km'),
+    nameKh: text('name_kh'),
     description: text('description'),
-    descriptionKm: text('description_km'),
+    descriptionKh: text('description_kh'),
     planType: text('plan_type').$type<PassPlanType>().notNull().default('drink_pass'),
     priceCents: integer('price_cents').notNull(),
     currency: char('currency', { length: 3 }).notNull().default('USD'),

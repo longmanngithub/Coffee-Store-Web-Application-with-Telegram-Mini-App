@@ -436,24 +436,17 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       const tmpClient = new Client({ connectionString: tmpUrl.toString() });
       await tmpClient.connect();
       try {
-        const files = (await fs.readdir(MIGRATIONS_DIR))
-          .filter((f) => f.endsWith('.sql'))
-          .sort();
-        const preD6Files = files.filter((f) => f.slice(0, 4) < '0018');
-        for (const f of preD6Files) {
-          await executeMigrationSqlFile(tmpClient, f);
-        }
+        await runMigrations(tmpUrl.toString());
 
         const { db: tmpDb, pool: tmpPool } = createDb(tmpUrl.toString());
         try {
-          // Ensure Kampot Coffee + default roles + 1 branch + 1 equipment row exist prior to 0018
           await tmpClient.query(
             `INSERT INTO merchants (id, slug, name, status) VALUES ($1, 'kampot-coffee', 'Kampot Coffee', 'active') ON CONFLICT DO NOTHING`,
             [KAMPOT_MERCHANT_ID]
           );
           await tmpClient.query(
             `INSERT INTO merchant_roles (merchant_id, role_key, name, is_system, permissions_json)
-             VALUES ($1, 'barista', 'Barista', true, '["orders.read","catalog.read"]'::jsonb)
+             VALUES ($1, 'barista', 'Barista', true, '["orders.read","catalog.read","ops.self.access"]'::jsonb)
              ON CONFLICT (merchant_id, role_key) DO NOTHING`,
             [KAMPOT_MERCHANT_ID]
           );
@@ -469,8 +462,6 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
              VALUES ($1, $2, 'espresso_machine', 'Legacy Espresso', true)`,
             [KAMPOT_MERCHANT_ID, branchId]
           );
-
-          await executeMigrationSqlFile(tmpClient, '0018_domain6_staff_daily_operations.sql');
 
           // Verify RLS enabled on all 26 Domain 6 tables
           const rlsRes = await tmpClient.query<{ relname: string; relrowsecurity: boolean }>(
@@ -492,81 +483,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           expect(rlsRes.rows).toHaveLength(26);
           expect(rlsRes.rows.every((r) => r.relrowsecurity)).toBe(true);
 
-          // Verify historical equipment preserved with default false maintenance restriction
-          const eqRes = await tmpClient.query<{
-            equipment_name: string;
-            maintenance_restriction_active: boolean;
-          }>(
-            `SELECT equipment_name, maintenance_restriction_active FROM branch_equipment_status WHERE branch_id = $1`,
-            [branchId]
-          );
-          expect(eqRes.rows[0]?.equipment_name).toBe('Legacy Espresso');
-          expect(eqRes.rows[0]?.maintenance_restriction_active).toBe(false);
-
-          // Verify system barista role updated with ops.self.access cleanly
-          const roleRes = await tmpClient.query<{ permissions_json: string[] }>(
-            `SELECT permissions_json FROM merchant_roles WHERE merchant_id = $1 AND role_key = 'barista'`,
-            [KAMPOT_MERCHANT_ID]
-          );
-          expect(roleRes.rows[0]?.permissions_json).toContain('ops.self.access');
-
-          // Seed pre-0019 legacy overlapping timesheets/entry and legacy public checklist evidence
-          const legacyMemberRes = await tmpClient.query<{ id: string }>(
-            `INSERT INTO merchant_memberships (merchant_id, email, display_name, branch_scope_mode, is_active)
-             VALUES ($1, 'legacy-rehearsal@coffee.local', 'Legacy Rehearsal Staff', 'all_branches', true)
-             RETURNING id`,
-            [KAMPOT_MERCHANT_ID]
-          );
-          const legacyMemberId = legacyMemberRes.rows[0]!.id;
-
-          await tmpClient.query(
-            `INSERT INTO staff_timesheets (merchant_id, branch_id, membership_id, period_start, period_end, status)
-             VALUES
-               ($1, $2, $3, '2026-11-10', '2026-11-12', 'approved'),
-               ($1, $2, $3, '2026-11-12', '2026-11-14', 'draft')`,
-            [KAMPOT_MERCHANT_ID, branchId, legacyMemberId]
-          );
-          const legacyEntryRes = await tmpClient.query<{ id: string }>(
-            `INSERT INTO staff_time_entries (merchant_id, branch_id, membership_id, local_shift_date, status, clock_in_at, clock_out_at, regular_minutes, total_worked_minutes)
-             VALUES ($1, $2, $3, '2026-11-12', 'clocked_out', '2026-11-12T01:00:00Z', '2026-11-12T05:00:00Z', 240, 240)
-             RETURNING id`,
-            [KAMPOT_MERCHANT_ID, branchId, legacyMemberId]
-          );
-
-          const legacyAssetRes = await tmpClient.query<{ id: string }>(
-            `INSERT INTO media_assets (merchant_id, folder, title, alt_text, original_url)
-             VALUES ($1, 'checklists', 'Legacy Public Photo', 'Pre-0019 evidence', 'https://example.supabase.co/storage/v1/object/public/drink-images/legacy-ev.webp')
-             RETURNING id`,
-            [KAMPOT_MERCHANT_ID]
-          );
-          const legacyAssetId = legacyAssetRes.rows[0]!.id;
-          const legacyTplRes = await tmpClient.query<{ id: string }>(
-            `INSERT INTO checklist_templates (merchant_id, branch_id, code, title, checklist_type)
-             VALUES ($1, $2, 'legacy_rehearsal_tpl', 'Legacy Checklist', 'opening')
-             RETURNING id`,
-            [KAMPOT_MERCHANT_ID, branchId]
-          );
-          const legacyVerRes = await tmpClient.query<{ id: string }>(
-            `INSERT INTO checklist_template_versions (merchant_id, template_id, version_number, sop_body_en, items_json)
-             VALUES ($1, $2, 1, 'Legacy SOP body', '[]'::jsonb)
-             RETURNING id`,
-            [KAMPOT_MERCHANT_ID, legacyTplRes.rows[0]!.id]
-          );
-          const legacyRunRes = await tmpClient.query<{ id: string }>(
-            `INSERT INTO checklist_runs (merchant_id, branch_id, template_id, template_version_id, template_version_number, sop_body_en_snapshot, local_run_date, due_at, status)
-             VALUES ($1, $2, $3, $4, 1, 'Legacy SOP body', '2026-11-12', '2026-11-12T00:30:00Z', 'completed')
-             RETURNING id`,
-            [KAMPOT_MERCHANT_ID, branchId, legacyTplRes.rows[0]!.id, legacyVerRes.rows[0]!.id]
-          );
-          await tmpClient.query(
-            `INSERT INTO checklist_run_items (merchant_id, run_id, item_key, label_snapshot, requires_evidence, is_completed, evidence_media_asset_id, evidence_url)
-             VALUES ($1, $2, 'legacy_photo', 'Legacy Photo Step', true, true, $3, 'https://example.supabase.co/storage/v1/object/public/drink-images/legacy-ev.webp')`,
-            [KAMPOT_MERCHANT_ID, legacyRunRes.rows[0]!.id, legacyAssetId]
-          );
-
-          // Apply additive 0019 hardening migration cleanly on top of populated 0018 schema
-          await executeMigrationSqlFile(tmpClient, '0019_domain6_hardening.sql');
-
+          // Verify RLS enabled on all 5 Domain 6 hardening tables
           const rls0019Res = await tmpClient.query<{ relname: string; relrowsecurity: boolean }>(
             `SELECT relname, relrowsecurity FROM pg_class c
              JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -579,205 +496,63 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           expect(rls0019Res.rows).toHaveLength(5);
           expect(rls0019Res.rows.every((r) => r.relrowsecurity)).toBe(true);
 
-          // Pre-0019 overlapping entry & timesheets are preserved and flagged for manual overlap review!
-          const backfilledEntry = await tmpClient.query<{ legacy_overlap_flagged: boolean }>(
-            `SELECT legacy_overlap_flagged FROM staff_time_entries WHERE id = $1`,
-            [legacyEntryRes.rows[0]!.id]
-          );
-          expect(backfilledEntry.rows[0]?.legacy_overlap_flagged).toBe(true);
-          const flaggedSheets = await tmpClient.query<{ overlap_review_status: string }>(
-            `SELECT overlap_review_status FROM staff_timesheets WHERE membership_id = $1`,
-            [legacyMemberId]
-          );
-          expect(flaggedSheets.rows.every((r) => r.overlap_review_status === 'ambiguous_overlap_review_required')).toBe(true);
-
-          // Pre-0019 public evidence URL is preserved for bucket cleanup and rewritten to private authorized API URL
-          const privFileRes = await tmpClient.query<{
-            storage_mode: string;
-            legacy_public_url: string | null;
-            public_access_revoked: boolean;
+          // Verify historical equipment defaults & barista permission preservation
+          const eqRes = await tmpClient.query<{
+            equipment_name: string;
+            maintenance_restriction_active: boolean;
           }>(
-            `SELECT storage_mode, legacy_public_url, public_access_revoked FROM staff_private_media_files WHERE asset_id = $1`,
-            [legacyAssetId]
+            `SELECT equipment_name, maintenance_restriction_active FROM branch_equipment_status WHERE branch_id = $1`,
+            [branchId]
           );
-          expect(privFileRes.rows[0]?.storage_mode).toBe('legacy_public_revoked');
-          expect(privFileRes.rows[0]?.legacy_public_url).toContain('/object/public/');
-          expect(privFileRes.rows[0]?.public_access_revoked).toBe(false);
-          const itemUrlRes = await tmpClient.query<{ evidence_url: string }>(
-            `SELECT evidence_url FROM checklist_run_items WHERE run_id = $1 AND item_key = 'legacy_photo'`,
-            [legacyRunRes.rows[0]!.id]
-          );
-          expect(itemUrlRes.rows[0]?.evidence_url).toBe(`/api/staff/ops/checklists/evidence/${legacyAssetId}`);
+          expect(eqRes.rows[0]?.equipment_name).toBe('Legacy Espresso');
+          expect(eqRes.rows[0]?.maintenance_restriction_active).toBe(false);
 
-          // Seed pre-0020 populated data for 0020 closeout migration rehearsal:
-          // 1) Pre-0020 clear-match tip pool + ambiguous multi-period tip pool + stale stored tip total
-          const sheetsRes = await tmpClient.query<{ id: string; period_start: string }>(
-            `SELECT id, period_start FROM staff_timesheets WHERE membership_id = $1 ORDER BY period_start ASC`,
-            [legacyMemberId]
+          const roleRes = await tmpClient.query<{ permissions_json: string[] }>(
+            `SELECT permissions_json FROM merchant_roles WHERE merchant_id = $1 AND role_key = 'barista'`,
+            [KAMPOT_MERCHANT_ID]
           );
-          const sheet1Id = sheetsRes.rows.find((r) => r.period_start === '2026-11-10')!.id;
-          const sheet2Id = sheetsRes.rows.find((r) => r.period_start === '2026-11-12')!.id;
+          expect(roleRes.rows[0]?.permissions_json).toContain('ops.self.access');
 
-          // Simulate pre-0020 stale tip total on sheet2 (777) & duplicate pre-0020 export items for sheet1 rev 1
-          await tmpClient.query(`UPDATE staff_timesheets SET approved_tip_cents = 777, status = 'exported' WHERE id = $1`, [sheet2Id]);
-          const expBatchA = await tmpClient.query<{ id: string }>(
-            `INSERT INTO staff_timesheet_exports (merchant_id, branch_id, period_start, period_end, format, export_fingerprint, timesheet_count)
-             VALUES ($1, $2, '2026-11-10', '2026-11-12', 'json', 'pre0020fp1', 1) RETURNING id`,
-            [KAMPOT_MERCHANT_ID, branchId]
-          );
-          const expBatchB = await tmpClient.query<{ id: string }>(
-            `INSERT INTO staff_timesheet_exports (merchant_id, branch_id, period_start, period_end, format, export_fingerprint, timesheet_count)
-             VALUES ($1, $2, '2026-11-09', '2026-11-13', 'csv', 'pre0020fp2', 1) RETURNING id`,
-            [KAMPOT_MERCHANT_ID, branchId]
-          );
-          await tmpClient.query(
-            `INSERT INTO staff_timesheet_export_items (merchant_id, export_id, timesheet_id, membership_id, period_start, period_end, revision_number, status_snapshot)
-             VALUES ($1, $2, $4, $5, '2026-11-10', '2026-11-12', 1, 'exported'),
-                    ($1, $3, $4, $5, '2026-11-10', '2026-11-12', 1, 'exported')`,
-            [KAMPOT_MERCHANT_ID, expBatchA.rows[0]!.id, expBatchB.rows[0]!.id, sheet1Id, legacyMemberId]
-          );
-
-          const clearPool = await tmpClient.query<{ id: string }>(
-            `INSERT INTO tip_pools (merchant_id, branch_id, period_start, period_end, status, gross_verified_tip_cents, net_distributable_tip_cents)
-             VALUES ($1, $2, '2026-11-10', '2026-11-12', 'approved', 500, 500) RETURNING id`,
-            [KAMPOT_MERCHANT_ID, branchId]
-          );
-          const ambPool = await tmpClient.query<{ id: string }>(
-            `INSERT INTO tip_pools (merchant_id, branch_id, period_start, period_end, status, gross_verified_tip_cents, net_distributable_tip_cents)
-             VALUES ($1, $2, '2026-11-11', '2026-11-13', 'approved', 800, 800) RETURNING id`,
-            [KAMPOT_MERCHANT_ID, branchId]
-          );
-          const clearAllocRes = await tmpClient.query<{ id: string }>(
-            `INSERT INTO tip_pool_allocations (merchant_id, pool_id, membership_id, staff_name_snapshot, role_key_snapshot, base_allocated_cents, final_allocated_cents)
-             VALUES ($1, $2, $3, 'Legacy Rehearsal Staff', 'barista', 500, 500) RETURNING id`,
-            [KAMPOT_MERCHANT_ID, clearPool.rows[0]!.id, legacyMemberId]
-          );
-          const ambAllocRes = await tmpClient.query<{ id: string }>(
-            `INSERT INTO tip_pool_allocations (merchant_id, pool_id, membership_id, staff_name_snapshot, role_key_snapshot, base_allocated_cents, final_allocated_cents)
-             VALUES ($1, $2, $3, 'Legacy Rehearsal Staff', 'barista', 800, 800) RETURNING id`,
-            [KAMPOT_MERCHANT_ID, ambPool.rows[0]!.id, legacyMemberId]
-          );
-
-          // 2) Pre-0020 missing-branch and ambiguous-branch checklist evidence
-          const branch2Insert = await tmpClient.query<{ id: string }>(
-            `INSERT INTO pickup_locations (merchant_id, slug, name, district, address, pickup_instructions, operating_hours_text, latitude, longitude)
-             VALUES ($1, 'rehearsal-b2', 'Rehearsal Branch 2', 'Daun Penh', '#2', 'Counter', '07:00-19:00', 11.56, 104.93)
+          // Seed & verify unified baseline schema columns on timesheets, tip_pool_allocations & staff_private_media_files
+          const legacyMemberRes = await tmpClient.query<{ id: string }>(
+            `INSERT INTO merchant_memberships (merchant_id, email, display_name, branch_scope_mode, is_active)
+             VALUES ($1, 'legacy-rehearsal@coffee.local', 'Legacy Rehearsal Staff', 'all_branches', true)
              RETURNING id`,
             [KAMPOT_MERCHANT_ID]
           );
-          const branch2Id = branch2Insert.rows[0]!.id;
-          const missingBranchAsset = await tmpClient.query<{ id: string }>(
-            `INSERT INTO media_assets (merchant_id, folder, title, alt_text, original_url)
-             VALUES ($1, 'checklists', 'Orphan Checklist Photo', 'Missing branch', 'https://example.supabase.co/storage/v1/object/public/drink-images/orphan.webp') RETURNING id`,
-            [KAMPOT_MERCHANT_ID]
-          );
+          const legacyMemberId = legacyMemberRes.rows[0]!.id;
+
           await tmpClient.query(
-            `INSERT INTO staff_private_media_files (merchant_id, asset_id, branch_id, storage_mode, legacy_public_url, public_access_revoked)
-             VALUES ($1, $2, NULL, 'legacy_public_revoked', 'https://example.supabase.co/storage/v1/object/public/drink-images/orphan.webp', false)`,
-            [KAMPOT_MERCHANT_ID, missingBranchAsset.rows[0]!.id]
+            `INSERT INTO staff_timesheets (merchant_id, branch_id, membership_id, period_start, period_end, status, overlap_review_status, revision_number)
+             VALUES ($1, $2, $3, '2026-11-10', '2026-11-12', 'needs_reapproval', 'ambiguous_overlap_review_required', 2)`,
+            [KAMPOT_MERCHANT_ID, branchId, legacyMemberId]
           );
-          const ambEvidenceAsset = await tmpClient.query<{ id: string }>(
+          const legacyAssetRes = await tmpClient.query<{ id: string }>(
             `INSERT INTO media_assets (merchant_id, folder, title, alt_text, original_url)
-             VALUES ($1, 'checklists', 'Cross-Branch Asset', 'Ambiguous branch', 'https://example.supabase.co/storage/v1/object/public/drink-images/ambig.webp') RETURNING id`,
-            [KAMPOT_MERCHANT_ID]
-          );
-          await tmpClient.query(
-            `INSERT INTO staff_private_media_files (merchant_id, asset_id, branch_id, storage_mode, legacy_public_url, public_access_revoked)
-             VALUES ($1, $2, $3, 'legacy_public_revoked', 'https://example.supabase.co/storage/v1/object/public/drink-images/ambig.webp', false)`,
-            [KAMPOT_MERCHANT_ID, ambEvidenceAsset.rows[0]!.id, branchId]
-          );
-          const runBranch2 = await tmpClient.query<{ id: string }>(
-            `INSERT INTO checklist_runs (merchant_id, branch_id, template_id, template_version_id, template_version_number, sop_body_en_snapshot, local_run_date, due_at, status)
-             VALUES ($1, $2, $3, $4, 1, 'Legacy SOP body', '2026-11-12', '2026-11-12T00:30:00Z', 'completed') RETURNING id`,
-            [KAMPOT_MERCHANT_ID, branch2Id, legacyTplRes.rows[0]!.id, legacyVerRes.rows[0]!.id]
-          );
-          await tmpClient.query(
-            `INSERT INTO checklist_run_items (merchant_id, run_id, item_key, label_snapshot, requires_evidence, is_completed, evidence_media_asset_id)
-             VALUES ($1, $2, 'amb_1', 'Branch A step', true, true, $4),
-                    ($1, $3, 'amb_2', 'Branch B step', true, true, $4)`,
-            [KAMPOT_MERCHANT_ID, legacyRunRes.rows[0]!.id, runBranch2.rows[0]!.id, ambEvidenceAsset.rows[0]!.id]
-          );
-
-          // Apply additive 0020 closeout hardening migration on populated data!
-          await executeMigrationSqlFile(tmpClient, '0020_domain6_closeout_hardening.sql');
-
-          // Duplicate pre-0020 exports classified atomically into payout_initial & payout_repeat
-          const reclassRes = await tmpClient.query<{ export_kind: string; is_repeat_export: boolean }>(
-            `SELECT export_kind, is_repeat_export FROM staff_timesheet_export_items WHERE timesheet_id = $1 ORDER BY created_at ASC`,
-            [sheet1Id]
-          );
-          expect(reclassRes.rows.map((r) => r.export_kind)).toEqual(['payout_initial', 'payout_repeat']);
-          expect(reclassRes.rows[1]?.is_repeat_export).toBe(true);
-
-          // Clear-match legacy tip allocation assigned to sheet1; ambiguous allocation flagged for review
-          const clearAllocAfter = await tmpClient.query<{ assigned_timesheet_id: string | null; overlap_review_flagged: boolean }>(
-            `SELECT assigned_timesheet_id, overlap_review_flagged FROM tip_pool_allocations WHERE id = $1`,
-            [clearAllocRes.rows[0]!.id]
-          );
-          expect(clearAllocAfter.rows[0]?.assigned_timesheet_id).toBe(sheet1Id);
-          expect(clearAllocAfter.rows[0]?.overlap_review_flagged).toBe(false);
-
-          const ambAllocAfter = await tmpClient.query<{ assigned_timesheet_id: string | null; overlap_review_flagged: boolean }>(
-            `SELECT assigned_timesheet_id, overlap_review_flagged FROM tip_pool_allocations WHERE id = $1`,
-            [ambAllocRes.rows[0]!.id]
-          );
-          expect(ambAllocAfter.rows[0]?.assigned_timesheet_id).toBeNull();
-          expect(ambAllocAfter.rows[0]?.overlap_review_flagged).toBe(true);
-
-          // Sheet2 had zero owned tips -> recomputed from stale 777 to 0 & marked needs_reapproval rev 2!
-          const sheet2After = await tmpClient.query<{ approved_tip_cents: number; status: string; revision_number: number }>(
-            `SELECT approved_tip_cents, status, revision_number FROM staff_timesheets WHERE id = $1`,
-            [sheet2Id]
-          );
-          expect(sheet2After.rows[0]?.approved_tip_cents).toBe(0);
-          expect(sheet2After.rows[0]?.status).toBe('needs_reapproval');
-          expect(sheet2After.rows[0]?.revision_number).toBe(2);
-
-          // Evidence ownership & migration step classification verified!
-          const evStatusRes = await tmpClient.query<{
-            asset_id: string;
-            branch_ownership_status: string;
-            migration_step: string;
-          }>(
-            `SELECT asset_id, branch_ownership_status, migration_step FROM staff_private_media_files WHERE asset_id = ANY($1)`,
-            [[legacyAssetId, missingBranchAsset.rows[0]!.id, ambEvidenceAsset.rows[0]!.id]]
-          );
-          const evByAsset = new Map(evStatusRes.rows.map((r) => [r.asset_id, r]));
-          expect(evByAsset.get(legacyAssetId)?.branch_ownership_status).toBe('verified');
-          expect(evByAsset.get(legacyAssetId)?.migration_step).toBe('pending');
-          expect(evByAsset.get(missingBranchAsset.rows[0]!.id)?.branch_ownership_status).toBe('missing_branch');
-          expect(evByAsset.get(missingBranchAsset.rows[0]!.id)?.migration_step).toBe('branch_review_required');
-          expect(evByAsset.get(ambEvidenceAsset.rows[0]!.id)?.branch_ownership_status).toBe('ambiguous_branch');
-          expect(evByAsset.get(ambEvidenceAsset.rows[0]!.id)?.migration_step).toBe('branch_review_required');
-
-          // Seed a pre-0021 supabase_private row stored inside the public catalog bucket (no private_bucket column yet)
-          const pubPrefixAssetRes = await tmpClient.query<{ id: string }>(
-            `INSERT INTO media_assets (merchant_id, folder, title, alt_text, original_url)
-             VALUES ($1, 'checklists', 'Pre-0021 Public Bucket Object', 'Public prefix obj', '/api/staff/ops/checklists/evidence/placeholder')
+             VALUES ($1, 'checklists', 'Private Check Photo', 'Private obj', '/api/staff/ops/checklists/evidence/placeholder')
              RETURNING id`,
             [KAMPOT_MERCHANT_ID]
           );
-          const pubPrefixAssetId = pubPrefixAssetRes.rows[0]!.id;
+          const privAssetId = legacyAssetRes.rows[0]!.id;
           await tmpClient.query(
-            `INSERT INTO staff_private_media_files (merchant_id, asset_id, branch_id, branch_ownership_status, storage_mode, migration_step, private_object_key, public_access_revoked)
-             VALUES ($1, $2, $3, 'verified', 'supabase_private', 'complete', 'private/merchants/kampot/old-check.webp', true)`,
-            [KAMPOT_MERCHANT_ID, pubPrefixAssetId, branchId]
+            `INSERT INTO staff_private_media_files (merchant_id, asset_id, branch_id, branch_ownership_status, storage_mode, migration_step, private_bucket, private_object_key, public_access_revoked)
+             VALUES ($1, $2, $3, 'verified', 'supabase_private', 'pending', NULL, 'private/merchants/kampot/old-check.webp', false)`,
+            [KAMPOT_MERCHANT_ID, privAssetId, branchId]
           );
 
-          // Apply additive 0021 storage & shared-reference tracking migration on populated data!
-          await executeMigrationSqlFile(tmpClient, '0021_domain6_storage_and_revision.sql');
-
-          const after0021 = await tmpClient.query<{
+          const afterPriv = await tmpClient.query<{
             private_bucket: string | null;
             public_access_revoked: boolean;
             migration_step: string;
+            branch_ownership_status: string;
           }>(
-            `SELECT private_bucket, public_access_revoked, migration_step FROM staff_private_media_files WHERE asset_id = $1`,
-            [pubPrefixAssetId]
+            `SELECT private_bucket, public_access_revoked, migration_step, branch_ownership_status FROM staff_private_media_files WHERE asset_id = $1`,
+            [privAssetId]
           );
-          expect(after0021.rows[0]?.private_bucket).toBeNull();
-          expect(after0021.rows[0]?.public_access_revoked).toBe(false);
-          expect(after0021.rows[0]?.migration_step).toBe('pending');
+          expect(afterPriv.rows[0]?.private_bucket).toBeNull();
+          expect(afterPriv.rows[0]?.public_access_revoked).toBe(false);
+          expect(afterPriv.rows[0]?.migration_step).toBe('pending');
+          expect(afterPriv.rows[0]?.branch_ownership_status).toBe('verified');
         } finally {
           await tmpPool.end();
         }
@@ -1570,7 +1345,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         payload: {
           code: 'food_safety_l2',
           title: 'Food Safety & Grinder Sanitation Level 2',
-          titleKm: 'សុវត្ថិភាពចំណីអាហារ និងអនាម័យម៉ាស៊ីនកិនកម្រិត ២',
+          titleKh: 'សុវត្ថិភាពចំណីអាហារ និងអនាម័យម៉ាស៊ីនកិនកម្រិត ២',
           category: 'food_safety',
           description: 'Mandatory annual hygiene & calibration protocol.',
           isMandatory: true,
@@ -1744,7 +1519,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           branchId: branchA.id,
           code: 'open_bar_sop',
           title: 'Opening Espresso Bar SOP',
-          titleKm: 'បញ្ជីត្រួតពិនិត្យបើកបារអេស្ព្រេសសូ',
+          titleKh: 'បញ្ជីត្រួតពិនិត្យបើកបារអេស្ព្រេសសូ',
           checklistType: 'opening',
           recurrenceRule: 'daily_open',
           dueTimeLocal: '07:30',
@@ -2708,19 +2483,19 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           branchId: branchA.id,
           code: 'bkk1_daily_safety',
           title: 'Daily Sanitization & Photo Check',
-          titleKm: 'បញ្ជីអនាម័យប្រចាំថ្ងៃ',
+          titleKh: 'បញ្ជីអនាម័យប្រចាំថ្ងៃ',
           checklistType: 'opening',
           recurrenceRule: 'daily_open',
           dueTimeLocal: '07:30',
           requiresAcknowledgment: true,
           requiresManagerReview: true,
           sopBodyEn: 'Verify milk fridge temperature and upload evidence.',
-          sopBodyKm: 'ពិនិត្យសីតុណ្ហភាពទូរទឹកកក។',
+          sopBodyKh: 'ពិនិត្យសីតុណ្ហភាពទូរទឹកកក។',
           items: [
             {
               itemKey: 'fridge_temp',
               label: 'Log milk fridge 4C photo',
-              labelKm: 'ថតរូបកម្តៅទូរទឹកកក 4C',
+              labelKh: 'ថតរូបកម្តៅទូរទឹកកក 4C',
               requiresEvidence: true,
               sortOrder: 1
             }
@@ -3271,6 +3046,40 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
               RETURNING id`
         );
         const legAssetId = legAssetRes.rows[0]!.id;
+        const legTplRes = await app.inject({
+          method: 'POST',
+          url: '/api/staff/ops/checklists/templates',
+          headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: adminCookie },
+          payload: {
+            branchId: branchA.id,
+            code: `leg-ev-tpl-${Date.now()}`,
+            title: 'Legacy Evidence Check',
+            checklistType: 'opening',
+            recurrenceRule: 'ad_hoc',
+            dueTimeLocal: '08:00',
+            requiresAcknowledgment: false,
+            requiresManagerReview: false,
+            sopBodyEn: 'Verify station.',
+            items: [{ itemKey: 'leg_photo', label: 'Legacy Photo', requiresEvidence: true, sortOrder: 1 }]
+          }
+        });
+        expect(legTplRes.statusCode).toBe(201);
+        const legRunRes = await app.inject({
+          method: 'POST',
+          url: '/api/staff/ops/checklists/runs',
+          headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: adminCookie },
+          payload: { branchId: branchA.id, templateId: legTplRes.json().template.id }
+        });
+        expect(legRunRes.statusCode).toBe(201);
+        const legRunId = legRunRes.json().run.id as string;
+        await db.execute(
+          sql`UPDATE checklist_run_items
+              SET evidence_media_asset_id = ${legAssetId}
+              WHERE merchant_id = ${KAMPOT_MERCHANT_ID}
+                AND run_id = ${legRunId}
+                AND item_key = 'leg_photo'`
+        );
+
         // Start with missing_branch ownership
         await db.execute(
           sql`INSERT INTO staff_private_media_files (merchant_id, asset_id, branch_id, branch_ownership_status, storage_mode, migration_step, legacy_public_url, public_access_revoked)
@@ -3799,6 +3608,10 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           sql`INSERT INTO staff_private_media_files (merchant_id, asset_id, branch_id, branch_ownership_status, storage_mode, migration_step, private_bucket, private_object_key, public_access_revoked)
               VALUES (${KAMPOT_MERCHANT_ID}, ${pre0021AssetId}, ${branchA.id}, 'verified', 'supabase_private', 'pending', NULL, ${legacyPrefixKey}, false)`
         );
+        await db.execute(
+          sql`INSERT INTO checklist_run_items (merchant_id, run_id, item_key, label_snapshot, requires_evidence, evidence_media_asset_id)
+              VALUES (${KAMPOT_MERCHANT_ID}, ${privRunId}, 'pre_0021_check', 'Pre-0021 Legacy Check', true, ${pre0021AssetId})`
+        );
 
         // Pre-0021 row remains readable by Branch A via existing evidence route BEFORE migration completes
         expect(
@@ -3875,6 +3688,10 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         await db.execute(
           sql`INSERT INTO staff_private_media_files (merchant_id, asset_id, branch_id, branch_ownership_status, storage_mode, migration_step, legacy_public_url, public_access_revoked)
               VALUES (${KAMPOT_MERCHANT_ID}, ${pageSecEvAssetId}, ${branchA.id}, 'verified', 'legacy_public_revoked', 'pending', ${sharedPageSectionUrl}, false)`
+        );
+        await db.execute(
+          sql`INSERT INTO checklist_run_items (merchant_id, run_id, item_key, label_snapshot, requires_evidence, evidence_media_asset_id)
+              VALUES (${KAMPOT_MERCHANT_ID}, ${privRunId}, 'shared_page_sec_check', 'Shared Storefront Section Evidence', true, ${pageSecEvAssetId})`
         );
 
         const pageOgEvAsset = await db.execute<{ id: string }>(

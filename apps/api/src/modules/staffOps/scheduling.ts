@@ -9,8 +9,10 @@ import {
   decideShiftSwapRequestSchema,
   publishStaffShiftsSchema,
   toBranchLocalDate,
+  updateOpsSignoffSchema,
   updateStaffOpsPolicySchema,
   updateStaffShiftSchema,
+  type OpsSignoffDto,
   type SchedulingConflictShiftSummaryDto,
   type StaffLeaveRequestDto,
   type StaffShiftDto,
@@ -18,6 +20,7 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
+import { merchants } from '../../db/merchantsSchema.js';
 import { merchantMemberships, merchantRoles } from '../../db/platformTenancySchema.js';
 import {
   staffLeaveRequests,
@@ -262,6 +265,93 @@ export function registerStaffOpsSchedulingRoutes(
   betterAuth: BetterAuthInstance,
   deps: { emailSender?: EmailSender; telegramNotifier?: TelegramNotifier }
 ): void {
+  fastify.get('/api/staff/ops/signoff', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: 'ops.self.access'
+    });
+    if (!scoped) return;
+    const merchantId = scoped.merchant.merchantId;
+    const [[merchantRow], policy] = await Promise.all([
+      db
+        .select({
+          opsSignoffStatus: merchants.opsSignoffStatus,
+          opsSignedOffAt: merchants.opsSignedOffAt,
+          opsSignedOffBy: merchants.opsSignedOffBy
+        })
+        .from(merchants)
+        .where(eq(merchants.id, merchantId))
+        .limit(1),
+      getOrCreateStaffOpsPolicy(db, merchantId)
+    ]);
+    const isApproved =
+      merchantRow?.opsSignoffStatus === 'approved' || policy.policyApprovalStatus === 'approved_live';
+    const signoff: OpsSignoffDto = {
+      status: isApproved ? 'approved' : 'staging',
+      signedOffAt: merchantRow?.opsSignedOffAt?.toISOString() ?? null,
+      signedOffBy: merchantRow?.opsSignedOffBy ?? null
+    };
+    return { signoff };
+  });
+
+  fastify.patch('/api/staff/ops/signoff', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['ops.payroll.manage', 'ops.schedules.manage']
+    });
+    if (!scoped) return;
+    const body = parseBody(updateOpsSignoffSchema, request.body);
+    const merchantId = scoped.merchant.merchantId;
+    const now = new Date();
+    const isApproved = body.status === 'approved';
+    await getOrCreateStaffOpsPolicy(db, merchantId);
+
+    const [updatedMerchant] = await db.transaction(async (tx) => {
+      const mRows = await tx
+        .update(merchants)
+        .set({
+          opsSignoffStatus: body.status,
+          opsSignedOffAt: isApproved ? now : null,
+          opsSignedOffBy: isApproved ? scoped.staff.displayName : null,
+          updatedAt: now
+        })
+        .where(eq(merchants.id, merchantId))
+        .returning({
+          opsSignoffStatus: merchants.opsSignoffStatus,
+          opsSignedOffAt: merchants.opsSignedOffAt,
+          opsSignedOffBy: merchants.opsSignedOffBy
+        });
+
+      await tx
+        .update(staffOpsPolicyConfigs)
+        .set({
+          policyApprovalStatus: isApproved
+            ? 'approved_live'
+            : 'configured_staging_pending_approval',
+          updatedByUserId: scoped.staff.staffUserId,
+          updatedAt: now
+        })
+        .where(eq(staffOpsPolicyConfigs.merchantId, merchantId));
+
+      return mRows;
+    });
+
+    await recordAuditLog(db, {
+      merchantId,
+      actorUserId: scoped.staff.staffUserId,
+      actorType: 'merchant_staff',
+      action: isApproved ? 'staff_ops.signoff.approved' : 'staff_ops.signoff.reverted_staging',
+      targetType: 'merchants',
+      targetId: merchantId,
+      metadata: { status: body.status }
+    });
+
+    const signoff: OpsSignoffDto = {
+      status: updatedMerchant?.opsSignoffStatus === 'approved' ? 'approved' : 'staging',
+      signedOffAt: updatedMerchant?.opsSignedOffAt?.toISOString() ?? null,
+      signedOffBy: updatedMerchant?.opsSignedOffBy ?? null
+    };
+    return { signoff };
+  });
+
   fastify.get('/api/staff/ops/policy', async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
       permission: 'ops.self.access'
@@ -329,6 +419,19 @@ export function registerStaffOpsSchedulingRoutes(
       })
       .where(eq(staffOpsPolicyConfigs.merchantId, merchantId))
       .returning();
+
+    if (body.policyApprovalStatus !== undefined) {
+      const isApproved = body.policyApprovalStatus === 'approved_live';
+      await db
+        .update(merchants)
+        .set({
+          opsSignoffStatus: isApproved ? 'approved' : 'staging',
+          opsSignedOffAt: isApproved ? new Date() : null,
+          opsSignedOffBy: isApproved ? scoped.staff.displayName : null,
+          updatedAt: new Date()
+        })
+        .where(eq(merchants.id, merchantId));
+    }
 
     await recordAuditLog(db, {
       merchantId,

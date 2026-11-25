@@ -1,4 +1,5 @@
 import type { HTMLAttributes } from 'react';
+import { SkeletonBlock, SkeletonMedia, SkeletonScope, SkeletonText } from './ReactiveSkeleton.js';
 
 export function Skeleton({
   className = '',
@@ -53,12 +54,12 @@ export function MenuPageSkeleton() {
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div
-            className="inline-flex items-center gap-1.5 rounded-2xl p-1.5"
+            className="inline-flex items-center gap-1.5 rounded-full p-1.5"
             style={{ backgroundColor: 'var(--bg-subtle)' }}
           >
-            <Skeleton className="h-8 w-20 rounded-xl" />
-            <Skeleton className="h-8 w-24 rounded-xl" />
-            <Skeleton className="h-8 w-20 rounded-xl" />
+            <Skeleton className="h-8 w-20 rounded-full" />
+            <Skeleton className="h-8 w-24 rounded-full" />
+            <Skeleton className="h-8 w-20 rounded-full" />
           </div>
           <Skeleton className="h-4 w-28 rounded-full" />
         </div>
@@ -484,11 +485,11 @@ export function AuthPageSkeleton() {
           <Skeleton className="h-4 w-56 rounded-md" />
         </div>
         <div
-          className="grid grid-cols-2 gap-1.5 rounded-2xl p-1"
+          className="grid grid-cols-2 gap-1.5 rounded-full p-1"
           style={{ backgroundColor: 'var(--bg-subtle)' }}
         >
-          <Skeleton className="h-9 rounded-xl" />
-          <Skeleton className="h-9 rounded-xl" />
+          <Skeleton className="h-9 rounded-full" />
+          <Skeleton className="h-9 rounded-full" />
         </div>
         <div className="space-y-3.5">
           <div className="space-y-1.5">
@@ -1125,5 +1126,165 @@ export function StaffInventorySkeleton() {
         ))}
       </div>
     </div>
+  );
+}
+
+/** Reactive layout skeleton matching LoyaltyPage (Wallet hero cards, pass plans & ledger) */
+export function LoyaltyPageSkeleton() {
+  return (
+    <SkeletonScope loading label="Loading rewards" className="mx-auto w-full max-w-5xl space-y-8">
+      <div className="space-y-2">
+        <SkeletonText widthClass="w-56" heightClass="h-8" />
+        <SkeletonText widthClass="w-80 max-w-full" heightClass="h-4" />
+      </div>
+      <div className="grid gap-4 md:grid-cols-3">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="surface-card flex h-44 flex-col justify-between rounded-[24px] p-5">
+            <SkeletonText widthClass="w-24" heightClass="h-5" />
+            <SkeletonText widthClass="w-36" heightClass="h-9" />
+            <SkeletonText widthClass="w-40" heightClass="h-4" />
+          </div>
+        ))}
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        {[0, 1].map((i) => (
+          <div key={i} className="surface-card space-y-3 rounded-[24px] p-5">
+            <SkeletonMedia className="h-5 w-44 rounded-lg" />
+            <SkeletonText lines={2} />
+            <SkeletonBlock skeletonClassName="h-10 w-full rounded-full" />
+          </div>
+        ))}
+      </div>
+    </SkeletonScope>
+  );
+}
+
+/** Reactive layout skeleton matching StaffRolesPage (metric strip + master-detail roles workspace) */
+export function StaffRolesSkeleton() {
+  return (
+    <SkeletonScope loading label="Loading roles and permissions" className="w-full space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-2">
+          <SkeletonText widthClass="w-52" heightClass="h-7" />
+          <SkeletonText widthClass="w-96 max-w-full" heightClass="h-4" />
+        </div>
+        <SkeletonBlock skeletonClassName="h-11 w-40 rounded-full" />
+      </div>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <SkeletonBlock key={i} skeletonClassName="h-24 w-full rounded-3xl" />
+        ))}
+      </div>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[290px_1fr]">
+        <div className="space-y-2">
+          <SkeletonBlock skeletonClassName="h-10 w-full rounded-full" />
+          {[0, 1, 2, 3, 4].map((i) => (
+            <SkeletonBlock key={i} skeletonClassName="h-12 w-full rounded-2xl" />
+          ))}
+        </div>
+        <div className="surface-card space-y-4 rounded-3xl p-6">
+          <SkeletonBlock skeletonClassName="h-12 w-72 rounded-2xl" />
+          <SkeletonBlock skeletonClassName="h-10 w-full rounded-full" />
+          {[0, 1, 2, 3].map((i) => (
+            <SkeletonBlock key={i} skeletonClassName="h-16 w-full rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    </SkeletonScope>
+  );
+}
+
+/** Reactive layout skeleton matching StaffKdsPage (station stage pills & ticket lanes) */
+export function StaffKdsSkeleton() {
+  return (
+    <SkeletonScope loading label="Loading kitchen display" className="w-full space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-2">
+          <SkeletonText widthClass="w-40" heightClass="h-7" />
+          <SkeletonText widthClass="w-80 max-w-full" heightClass="h-4" />
+        </div>
+        <div className="flex gap-2">
+          <SkeletonBlock skeletonClassName="h-10 w-44 rounded-full" />
+          <SkeletonBlock skeletonClassName="h-10 w-24 rounded-full" />
+        </div>
+      </div>
+      <SkeletonBlock skeletonClassName="h-12 w-full rounded-full" />
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        {[0, 1, 2].map((col) => (
+          <div key={col} className="surface-card space-y-3 rounded-3xl p-4">
+            <SkeletonText widthClass="w-32" heightClass="h-5" />
+            {[0, 1].map((card) => (
+              <SkeletonBlock key={card} skeletonClassName="h-36 w-full rounded-2xl" />
+            ))}
+          </div>
+        ))}
+      </div>
+    </SkeletonScope>
+  );
+}
+
+/** Reactive layout skeleton matching StaffDeliveryDispatchPage (fleet map & queue canvas) */
+export function StaffDeliverySkeleton() {
+  return (
+    <SkeletonScope loading label="Loading delivery dispatch" className="w-full space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-2">
+          <SkeletonText widthClass="w-56" heightClass="h-7" />
+          <SkeletonText widthClass="w-72 max-w-full" heightClass="h-4" />
+        </div>
+        <SkeletonBlock skeletonClassName="h-10 w-48 rounded-full" />
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {[0, 1, 2, 3].map((i) => (
+          <SkeletonBlock key={i} skeletonClassName="h-10 w-28 rounded-full" />
+        ))}
+      </div>
+      <SkeletonBlock skeletonClassName="h-[520px] w-full rounded-3xl" />
+    </SkeletonScope>
+  );
+}
+
+/** Reactive layout skeleton matching StaffReportsPage (filter pills, KPI strip, charts & breakdown) */
+export function StaffReportsSkeleton() {
+  return (
+    <SkeletonScope loading label="Loading reports" className="w-full space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SkeletonBlock skeletonClassName="h-10 w-80 max-w-full rounded-full" />
+        <SkeletonBlock skeletonClassName="h-10 w-36 rounded-full" />
+      </div>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <SkeletonBlock key={i} skeletonClassName="h-24 w-full rounded-3xl" />
+        ))}
+      </div>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <SkeletonBlock skeletonClassName="h-64 w-full rounded-3xl" />
+        <SkeletonBlock skeletonClassName="h-64 w-full rounded-3xl" />
+      </div>
+    </SkeletonScope>
+  );
+}
+
+/** Reactive layout skeleton matching StaffOperationsPage (branch selector, ops sub-tabs, cards) */
+export function StaffOperationsSkeleton() {
+  return (
+    <SkeletonScope loading label="Loading staff operations" className="w-full space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-2">
+          <SkeletonText widthClass="w-52" heightClass="h-7" />
+          <SkeletonText widthClass="w-80 max-w-full" heightClass="h-4" />
+        </div>
+        <SkeletonBlock skeletonClassName="h-10 w-48 rounded-full" />
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <SkeletonBlock key={i} skeletonClassName="h-10 w-32 rounded-full" />
+        ))}
+      </div>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <SkeletonBlock skeletonClassName="h-56 w-full rounded-3xl" />
+        <SkeletonBlock skeletonClassName="h-56 w-full rounded-3xl" />
+      </div>
+    </SkeletonScope>
   );
 }

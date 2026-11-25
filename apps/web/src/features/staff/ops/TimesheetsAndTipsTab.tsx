@@ -16,6 +16,7 @@ import {
   type TipAllocationMethod
 } from '@coffee/shared';
 import { AnimatedSelect } from '../../../design-system/AnimatedSelect.js';
+import { CustomDatePicker, CustomDateTimePicker } from '../../../design-system/DateTimeField.js';
 import { SectionCard } from '../../../design-system/Feedback.js';
 import { ModalDialog } from '../../../design-system/ModalDialog.js';
 import { useToast } from '../../../design-system/ToastContext.js';
@@ -290,26 +291,24 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
               <label htmlFor="payroll-period-start" className="mb-1 block text-[0.75rem] font-semibold">
                 Period Start
               </label>
-              <input
+              <CustomDatePicker
                 id="payroll-period-start"
-                type="date"
+                aria-label="Period Start"
                 value={periodStart}
-                onChange={(e) => setPeriodStart(e.target.value)}
-                className="min-h-[44px] rounded-xl border px-3 text-[0.875rem] tabular-nums"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                onChange={setPeriodStart}
+                clearable={false}
               />
             </div>
             <div>
               <label htmlFor="payroll-period-end" className="mb-1 block text-[0.75rem] font-semibold">
                 Period End
               </label>
-              <input
+              <CustomDatePicker
                 id="payroll-period-end"
-                type="date"
+                aria-label="Period End"
                 value={periodEnd}
-                onChange={(e) => setPeriodEnd(e.target.value)}
-                className="min-h-[44px] rounded-xl border px-3 text-[0.875rem] tabular-nums"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                onChange={setPeriodEnd}
+                clearable={false}
               />
             </div>
           </div>
@@ -318,7 +317,7 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
             <button
               type="button"
               onClick={() => detectMissedMutation.mutate()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border px-4 text-[0.8125rem] font-semibold cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
             >
               <ShieldAlert className="h-4 w-4" aria-hidden="true" />
@@ -328,7 +327,7 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
               type="button"
               disabled={!activeBranchId || genTimesheetsMutation.isPending}
               onClick={() => genTimesheetsMutation.mutate()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-[0.8125rem] font-semibold cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full px-4 text-[0.8125rem] font-semibold cursor-pointer"
               style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
             >
               <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
@@ -338,7 +337,7 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
               type="button"
               disabled={!activeBranchId || exportCsvMutation.isPending}
               onClick={() => exportCsvMutation.mutate()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border px-4 text-[0.8125rem] font-semibold cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
             >
               <Download className="h-4 w-4" aria-hidden="true" />
@@ -413,7 +412,7 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
                         <button
                           type="button"
                           onClick={() => openResolveModal(ts)}
-                          className="min-h-[38px] rounded-xl border px-3 text-[0.75rem] font-semibold cursor-pointer"
+                          className="min-h-[38px] rounded-full border px-3.5 text-[0.75rem] font-semibold cursor-pointer"
                           style={{
                             borderColor: 'var(--border-subtle)',
                             backgroundColor: 'var(--bg-surface)'
@@ -428,7 +427,7 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
                         type="button"
                         disabled={overlapFlagged || approveTimesheetMutation.isPending}
                         onClick={() => approveTimesheetMutation.mutate(ts.id)}
-                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-[0.8125rem] font-semibold cursor-pointer disabled:opacity-50"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-4 text-[0.8125rem] font-semibold cursor-pointer disabled:opacity-50"
                         style={{ backgroundColor: 'var(--signal-ready)', color: '#ffffff' }}
                       >
                         <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
@@ -611,7 +610,7 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
             type="button"
             disabled={!activeBranchId || createPoolMutation.isPending}
             onClick={() => createPoolMutation.mutate()}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-[0.875rem] font-semibold cursor-pointer"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-full px-4 text-[0.875rem] font-semibold cursor-pointer"
             style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
           >
             <Coins className="h-4 w-4" aria-hidden="true" />
@@ -651,7 +650,7 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
                 <button
                   type="button"
                   onClick={() => approvePoolMutation.mutate(pool.id)}
-                  className="min-h-[44px] rounded-xl px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
+                  className="min-h-[44px] rounded-full px-4 text-[0.8125rem] font-semibold cursor-pointer"
                   style={{ backgroundColor: 'var(--signal-ready)', color: '#ffffff' }}
                 >
                   {t('ops.approve_tips')}
@@ -686,13 +685,11 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
             <label htmlFor="corr-out-input" className="mb-1 block text-[0.8125rem] font-semibold">
               Corrected Clock-Out (UTC ISO prefix or local date-time)
             </label>
-            <input
+            <CustomDateTimePicker
               id="corr-out-input"
-              type="datetime-local"
+              aria-label="Corrected Clock-Out"
               value={corrOutIso}
-              onChange={(e) => setCorrOutIso(e.target.value)}
-              className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+              onChange={setCorrOutIso}
             />
           </div>
           <div>
@@ -730,7 +727,7 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
             <button
               type="button"
               onClick={() => setCorrectingEntry(null)}
-              className="min-h-[44px] rounded-xl border px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[44px] rounded-full border px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               Cancel
@@ -738,7 +735,7 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
             <button
               type="submit"
               disabled={correctEntryMutation.isPending || corrReason.trim().length < 5}
-              className="min-h-[44px] rounded-xl px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[44px] rounded-full px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
             >
               Save Audited Correction
@@ -889,7 +886,7 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
             <button
               type="button"
               onClick={() => setResolvingTs(null)}
-              className="min-h-[44px] rounded-xl border px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[44px] rounded-full border px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               Cancel
@@ -897,7 +894,7 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
             <button
               type="submit"
               disabled={resolveOverlapMutation.isPending || resolveNote.trim().length < 5}
-              className="min-h-[44px] rounded-xl px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[44px] rounded-full px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
             >
               Mark Overlap Resolved

@@ -27,12 +27,15 @@ import {
 } from '@coffee/shared';
 import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { Button } from '../../design-system/Button.js';
-import { ErrorBanner } from '../../design-system/Feedback.js';
+import { CustomDatePicker } from '../../design-system/DateTimeField.js';
+import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
+import { InfiniteScrollSentinel, useInfiniteScroll } from '../../design-system/InfiniteScrollList.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
-import { StaffDashboardSkeleton } from '../../design-system/PageSkeletons.js';
+import { StaffReportsSkeleton } from '../../design-system/PageSkeletons.js';
 import { api } from '../../lib/apiClient.js';
 import { useI18n } from '../../lib/i18n.js';
 import { useStaffAuth } from './StaffAuthContext.js';
+import { useOptionalStaffBranch } from './StaffBranchContext.js';
 import {
   canStaffExportReportTab,
   canStaffViewReportTab,
@@ -107,18 +110,31 @@ export function StaffReportsPage() {
     staleTime: 30_000
   });
 
+  const staffBranch = useOptionalStaffBranch();
+  const workspaceBranchId = staffBranch?.activeBranchId ?? '';
+  const isWorkspaceBranchLocked = staffBranch?.isLocked ?? false;
+
   const accessibleBranches = useMemo(
     () => filterAccessibleBranches(storeQuery.data?.locations ?? [], staff),
     [storeQuery.data?.locations, staff]
   );
 
   const effectiveBranchId = useMemo(() => {
+    if (isWorkspaceBranchLocked && workspaceBranchId) return workspaceBranchId;
+    if (selectedBranchId === '__all__') return undefined;
     if (selectedBranchId) return selectedBranchId;
+    if (workspaceBranchId) return workspaceBranchId;
     if (staff?.branchScopeMode === 'selected_branches' && accessibleBranches.length === 1) {
       return accessibleBranches[0]!.id;
     }
     return undefined;
-  }, [selectedBranchId, staff?.branchScopeMode, accessibleBranches]);
+  }, [
+    isWorkspaceBranchLocked,
+    workspaceBranchId,
+    selectedBranchId,
+    staff?.branchScopeMode,
+    accessibleBranches
+  ]);
 
   const applyPreset = (next: Exclude<ReportingPreset, 'custom'>) => {
     setPreset(next);
@@ -307,7 +323,7 @@ export function StaffReportsPage() {
               type="button"
               aria-pressed={preset === opt.id}
               onClick={() => applyPreset(opt.id)}
-              className="min-h-[36px] cursor-pointer rounded-xl border px-3 text-[0.8125rem] font-semibold transition-colors"
+              className="min-h-[36px] cursor-pointer rounded-full border px-3.5 text-[0.8125rem] font-semibold transition-colors"
               style={{
                 backgroundColor: preset === opt.id ? 'var(--accent-primary)' : 'var(--bg-surface)',
                 borderColor: preset === opt.id ? 'var(--accent-primary)' : 'var(--border-subtle)',
@@ -327,20 +343,16 @@ export function StaffReportsPage() {
           >
             {t('reports.filter.from_date')}
           </label>
-          <input
+          <CustomDatePicker
             id="reports-from-date"
-            type="date"
+            aria-label={t('reports.filter.from_date')}
             value={fromDate}
-            onChange={(e) => {
+            onChange={(val) => {
               setPreset('custom');
-              setFromDate(e.target.value);
+              setFromDate(val);
             }}
-            className="min-h-[36px] rounded-xl border px-2.5 text-[0.8125rem]"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-primary)'
-            }}
+            clearable={false}
+            className="min-w-[165px]"
           />
         </div>
 
@@ -352,20 +364,16 @@ export function StaffReportsPage() {
           >
             {t('reports.filter.to_date')}
           </label>
-          <input
+          <CustomDatePicker
             id="reports-to-date"
-            type="date"
+            aria-label={t('reports.filter.to_date')}
             value={toDate}
-            onChange={(e) => {
+            onChange={(val) => {
               setPreset('custom');
-              setToDate(e.target.value);
+              setToDate(val);
             }}
-            className="min-h-[36px] rounded-xl border px-2.5 text-[0.8125rem]"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-primary)'
-            }}
+            clearable={false}
+            className="min-w-[165px]"
           />
         </div>
 
@@ -381,12 +389,18 @@ export function StaffReportsPage() {
             id="reports-branch-select"
             size="sm"
             searchable
+            disabled={isWorkspaceBranchLocked}
             aria-label={t('reports.filter.branch')}
-            value={effectiveBranchId ?? ''}
-            onChange={setSelectedBranchId}
+            value={effectiveBranchId ?? '__all__'}
+            onChange={(val) => {
+              setSelectedBranchId(val);
+              if (val !== '__all__' && staffBranch) {
+                staffBranch.setActiveBranchId(val);
+              }
+            }}
             options={[
               ...(staff?.branchScopeMode !== 'selected_branches'
-                ? [{ value: '', label: t('reports.filter.all_branches') }]
+                ? [{ value: '__all__', label: t('reports.filter.all_branches') }]
                 : []),
               ...accessibleBranches.map((loc) => ({ value: loc.id, label: loc.name }))
             ]}
@@ -398,7 +412,7 @@ export function StaffReportsPage() {
             {t('reports.filter.currency')}
           </span>
           <div
-            className="inline-flex rounded-xl border p-0.5"
+            className="inline-flex rounded-full border p-1"
             style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
             role="group"
             aria-label={t('reports.filter.currency')}
@@ -415,7 +429,7 @@ export function StaffReportsPage() {
                 type="button"
                 aria-pressed={currencyMode === c.id}
                 onClick={() => setCurrencyMode(c.id)}
-                className="min-h-[30px] cursor-pointer rounded-lg px-2.5 text-[0.75rem] font-semibold"
+                className="min-h-[30px] cursor-pointer rounded-full px-3 text-[0.75rem] font-semibold transition-colors"
                 style={{
                   backgroundColor: currencyMode === c.id ? 'var(--bg-surface)' : 'transparent',
                   color: currencyMode === c.id ? 'var(--text-primary)' : 'var(--text-secondary)'
@@ -469,7 +483,7 @@ export function StaffReportsPage() {
       {/* Tab Panels */}
       {activeTab === 'sales' ? (
         salesQuery.isLoading ? (
-          <StaffDashboardSkeleton />
+          <StaffReportsSkeleton />
         ) : salesQuery.data ? (
           <SalesReportView
             report={salesQuery.data}
@@ -483,7 +497,7 @@ export function StaffReportsPage() {
 
       {activeTab === 'operations' ? (
         opsQuery.isLoading ? (
-          <StaffDashboardSkeleton />
+          <StaffReportsSkeleton />
         ) : opsQuery.data ? (
           <OperationsReportView
             report={opsQuery.data}
@@ -496,7 +510,7 @@ export function StaffReportsPage() {
 
       {activeTab === 'inventory_margin' ? (
         invQuery.isLoading ? (
-          <StaffDashboardSkeleton />
+          <StaffReportsSkeleton />
         ) : invQuery.data ? (
           <InventoryMarginView
             report={invQuery.data}
@@ -510,7 +524,7 @@ export function StaffReportsPage() {
 
       {activeTab === 'forecast' ? (
         forecastQuery.isLoading ? (
-          <StaffDashboardSkeleton />
+          <StaffReportsSkeleton />
         ) : forecastQuery.data ? (
           <DemandForecastView forecast={forecastQuery.data} locale={locale} t={t} />
         ) : null
@@ -518,7 +532,7 @@ export function StaffReportsPage() {
 
       {activeTab === 'delivery' ? (
         deliveryReportQuery.isLoading ? (
-          <StaffDashboardSkeleton />
+          <StaffReportsSkeleton />
         ) : deliveryReportQuery.data ? (
           <DeliveryReportView
             report={deliveryReportQuery.data}
@@ -550,7 +564,7 @@ export function StaffReportsPage() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold">
-                    {locale === 'km' ? def.labelKm : def.labelEn}
+                    {locale === 'kh' ? def.labelKh : def.labelEn}
                   </span>
                   <span
                     className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold uppercase"
@@ -627,9 +641,10 @@ export function StaffReportsPage() {
               </span>
             </div>
             {drilldownQuery.data.rows.length === 0 ? (
-              <p className="py-6 text-center text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-                No matching records in this filter window.
-              </p>
+              <EmptyState
+                title="No matching records"
+                message="Adjust your date range or selected branch filter to inspect report rows."
+              />
             ) : (
               <div className="max-h-[55dvh] overflow-auto rounded-2xl border" style={{ borderColor: 'var(--border-subtle)' }}>
                 <table className="w-full border-collapse text-left text-[0.8125rem]">
@@ -637,7 +652,7 @@ export function StaffReportsPage() {
                     <tr style={{ backgroundColor: 'var(--bg-subtle)' }}>
                       {drilldownQuery.data.columns.map((col) => (
                         <th key={col.key} className="whitespace-nowrap px-3 py-2 font-semibold">
-                          {locale === 'km' ? col.labelKm : col.labelEn}
+                          {locale === 'kh' ? col.labelKh : col.labelEn}
                         </th>
                       ))}
                     </tr>
@@ -909,7 +924,7 @@ function SalesReportView({
               {report.paymentMethodBreakdown.map((row) => (
                 <tr key={row.method}>
                   <td className="py-2.5 pr-4 font-semibold">
-                    {locale === 'km' ? row.labelKm : row.labelEn}
+                    {locale === 'kh' ? row.labelKh : row.labelEn}
                   </td>
                   <td className="tabular-nums py-2.5 pr-4">{row.orderOrPurchaseCount}</td>
                   <td className="py-2.5 pr-4">
@@ -1206,7 +1221,7 @@ function InventoryMarginView({
             <div>
               <div className="text-[0.875rem] font-bold">{t('reports.margin_incomplete_title')}</div>
               <p className="mt-0.5 text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                {locale === 'km' ? m.warningMessageKm : m.warningMessageEn}
+                {locale === 'kh' ? m.warningMessageKh : m.warningMessageEn}
               </p>
             </div>
           </div>
@@ -1481,7 +1496,7 @@ function DemandForecastView({
             </span>
           </div>
           <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-            {locale === 'km' ? forecast.methodSummaryKm : forecast.methodSummaryEn}
+            {locale === 'kh' ? forecast.methodSummaryKh : forecast.methodSummaryEn}
           </p>
           <p className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
             Sample size: {forecast.sampleDaysCount} active ICT business day(s) ({forecast.totalSampleOrdersCount} non-sandbox orders; minimum required: {forecast.minimumRequiredDays})
@@ -1497,13 +1512,13 @@ function DemandForecastView({
           <BarChart3 className="h-8 w-8" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
           <h2 className="text-[1.0625rem] font-bold">{t('reports.forecast_insufficient_title')}</h2>
           <p className="max-w-xl text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-            {locale === 'km' ? forecast.advisoryNotesKm : forecast.advisoryNotesEn}
+            {locale === 'kh' ? forecast.advisoryNotesKh : forecast.advisoryNotesEn}
           </p>
         </section>
       ) : (
         <section className="surface-card space-y-4 rounded-3xl p-5">
           <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-            {locale === 'km' ? forecast.advisoryNotesKm : forecast.advisoryNotesEn}
+            {locale === 'kh' ? forecast.advisoryNotesKh : forecast.advisoryNotesEn}
           </p>
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-[0.8125rem]">
@@ -1521,7 +1536,7 @@ function DemandForecastView({
                 {forecast.dailyForecasts.map((day) => (
                   <tr key={day.localDate}>
                     <td className="tabular-nums py-2.5 pr-4 font-semibold">
-                      {day.localDate} ({locale === 'km' ? day.weekdayLabelKm : day.weekdayLabelEn})
+                      {day.localDate} ({locale === 'kh' ? day.weekdayLabelKh : day.weekdayLabelEn})
                     </td>
                     <td className="tabular-nums py-2.5 pr-4">{day.comparableSampleDays}</td>
                     <td className="tabular-nums py-2.5 pr-4 font-bold">
@@ -1530,7 +1545,7 @@ function DemandForecastView({
                     <td className="tabular-nums py-2.5 pr-4">{day.expectedItems}</td>
                     <td className="tabular-nums py-2.5 pr-4">{day.suggestedBaristas}</td>
                     <td className="py-2.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                      {locale === 'km' ? day.confidenceNoteKm : day.confidenceNoteEn}
+                      {locale === 'kh' ? day.confidenceNoteKh : day.confidenceNoteEn}
                     </td>
                   </tr>
                 ))}

@@ -629,6 +629,8 @@ export function StoreMapPage() {
                 src="/assets/brand/logo-dark.svg"
                 alt=""
                 aria-hidden="true"
+                loading="lazy"
+                decoding="async"
                 className="h-9 w-9 object-contain"
               />
             </div>

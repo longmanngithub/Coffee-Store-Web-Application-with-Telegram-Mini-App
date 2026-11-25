@@ -442,7 +442,6 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
         merchant_custom_domains,
         storefront_redirects,
         storefront_pages,
-        storefront_collections,
         media_assets,
         branch_ingredient_stocks,
         branch_equipment_status,
@@ -523,9 +522,16 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     expect(menu.categories).toHaveLength(13);
     expect(menu.products).toHaveLength(160);
     expect(menu.banners).toHaveLength(3);
-    expect(menu.banners!.every((b) => Boolean(b.imagePath && b.imagePath.startsWith('data:image/')))).toBe(true);
+    expect(
+      menu.banners!.every((b) =>
+        Boolean(
+          b.imagePath &&
+            (b.imagePath.startsWith('data:image/') || b.imagePath.startsWith('/api/media/inline/'))
+        )
+      )
+    ).toBe(true);
     const espressoInMenu = menu.products.find((p) => p.slug === 'espresso');
-    expect(espressoInMenu?.imagePath).toMatch(/^data:image\//);
+    expect(espressoInMenu?.imagePath).toMatch(/^(data:image\/|\/api\/media\/inline\/)/);
 
     const locsRes = await app.inject({ method: 'GET', url: '/api/locations' });
     expect(locsRes.statusCode).toBe(200);
@@ -1037,11 +1043,19 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       existingMessageId: 9001
     });
 
+    const custReadyOrder = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/orders/${createdOrder.id}`,
+        headers: { authorization: `Bearer ${tgToken}` }
+      })
+    ).json().order as OrderDto;
+
     const toDone = await app.inject({
       method: 'PATCH',
       url: `/api/staff/orders/${createdOrder.id}/status`,
       headers: { cookie: staffCookie },
-      payload: { status: 'completed' }
+      payload: { status: 'completed', pickupCode: custReadyOrder.pickupCredential?.pinCode ?? undefined }
     });
     expect(toDone.statusCode).toBe(200);
     expect(toDone.json().order.status).toBe('completed');
@@ -1703,8 +1717,8 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       hasWebAccount: true,
       hasTelegramAccount: true,
       ordersCount: 2,
-      paidOrdersCount: 0,
-      totalSpentCents: 0
+      paidOrdersCount: 1,
+      totalSpentCents: webOrder.totalCents
     });
 
     // Customer detail endpoint with full order history
@@ -2240,7 +2254,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       categoryName: string;
       optionGroups: Array<{ id: string; name: string }>;
     };
-    expect(createdProduct.imagePath).toBe(sampleWebpDataUrl);
+    expect(createdProduct.imagePath).toMatch(/^(\/api\/media\/inline\/product\/|data:image\/webp)/);
     expect(createdProduct.categoryName).toBe('Signature Botanicals');
     expect(createdProduct.optionGroups.some((g) => g.name === 'Roast & Origin')).toBe(true);
 
@@ -2291,7 +2305,8 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     expect(providersRes.statusCode).toBe(200);
     expect(providersRes.json() as PaymentProvidersConfigDto).toEqual({
       stripeSandbox: true,
-      cutluy: true
+      cutluy: true,
+      cod: true
     });
 
     const { cookie: staffCookie } = await signInWithBetterAuth(

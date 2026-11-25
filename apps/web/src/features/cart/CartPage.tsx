@@ -24,6 +24,7 @@ import {
 } from '../../lib/inventorySync.js';
 import { buildMerchantPath } from '../../lib/tenantPath.js';
 import { usePlatform } from '../../platform/context.js';
+import { useI18n } from '../../lib/i18n.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
 import { PickupLocationPickerModal } from '../map/PickupLocationPickerModal.js';
@@ -32,6 +33,7 @@ export function CartPage() {
   const navigate = useNavigate();
   const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
   const toTenant = (p: string) => buildMerchantPath(p, merchantSlug);
+  const { t } = useI18n();
   const qc = useQueryClient();
   const { isTelegram } = usePlatform();
   const { customer, isLoading: authLoading, continueAsGuest } = useCustomerAuth();
@@ -330,7 +332,7 @@ export function CartPage() {
     <div className="w-full space-y-6">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-[1.625rem] font-extrabold tracking-tight">Your Bag</h1>
+          <h1 className="font-display text-[1.625rem] font-extrabold tracking-tight">{t('cart.title')}</h1>
           <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
             {cart.totalItemsCount} {cart.totalItemsCount === 1 ? 'drink' : 'drinks'} ready for
             pickup
@@ -346,7 +348,7 @@ export function CartPage() {
           }}
         >
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Add More</span>
+          <span>{t('cart.add_more')}</span>
         </Link>
       </div>
 
@@ -448,6 +450,17 @@ export function CartPage() {
                         const compModifiers = comp.options.map((o) =>
                           o.groupCode === 'addon' ? `+${o.label}` : o.label
                         );
+                        const matchedBundle = entry.bundleId
+                          ? bundles.find((b) => b.id === entry.bundleId)
+                          : undefined;
+                        const matchedSlot = matchedBundle?.slots.find(
+                          (s) => s.slotName === comp.bundleSlotNameSnapshot
+                        );
+                        const matchedSlotItem = matchedSlot?.items.find(
+                          (si) => si.productId === comp.productId
+                        );
+                        const canEditCompModifiers =
+                          !matchedSlotItem || matchedSlotItem.allowModifiers !== false;
                         return (
                           <div key={comp.id} className="flex items-start justify-between gap-2.5">
                             <div className="flex min-w-0 items-start gap-2.5">
@@ -470,18 +483,20 @@ export function CartPage() {
                                 ) : null}
                               </div>
                             </div>
-                            <Link
-                              to={toTenant(`/drink/${comp.productSlug}?editItem=${comp.id}`)}
-                              aria-label={`Edit modifiers for ${comp.productName}`}
-                              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[0.75rem] font-semibold transition-colors"
-                              style={{
-                                backgroundColor: 'var(--bg-surface)',
-                                color: 'var(--text-primary)'
-                              }}
-                            >
-                              <Pencil className="h-3 w-3" aria-hidden="true" />
-                              <span>Edit</span>
-                            </Link>
+                            {canEditCompModifiers ? (
+                              <Link
+                                to={toTenant(`/drink/${comp.productSlug}?editItem=${comp.id}`)}
+                                aria-label={`Edit modifiers for ${comp.productName}`}
+                                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[0.75rem] font-semibold transition-colors"
+                                style={{
+                                  backgroundColor: 'var(--bg-surface)',
+                                  color: 'var(--text-primary)'
+                                }}
+                              >
+                                <Pencil className="h-3 w-3" aria-hidden="true" />
+                                <span>Edit</span>
+                              </Link>
+                            ) : null}
                           </div>
                         );
                       })}
@@ -720,6 +735,21 @@ export function CartPage() {
                   <span className="tabular-nums font-semibold" style={{ color: 'var(--accent-primary)' }}>
                     -{formatUsdCents(cart.pricingBreakdown!.bundleSavingsCents)}
                   </span>
+                </div>
+              ) : null}
+              {(cart.pricingBreakdown?.menuDiscountCents ?? 0) > 0 ? (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[0.8125rem]">
+                    <span style={{ color: 'var(--signal-ready)' }}>
+                      Menu Discount
+                      {cart.pricingBreakdown?.appliedMenuDiscounts?.length
+                        ? ` (${cart.pricingBreakdown.appliedMenuDiscounts.map((d) => d.name).join(', ')})`
+                        : ''}
+                    </span>
+                    <span className="tabular-nums font-semibold" style={{ color: 'var(--signal-ready)' }}>
+                      -{formatUsdCents(cart.pricingBreakdown!.menuDiscountCents!)}
+                    </span>
+                  </div>
                 </div>
               ) : null}
               {(cart.pricingBreakdown?.serviceChargeCents ?? 0) > 0 ? (

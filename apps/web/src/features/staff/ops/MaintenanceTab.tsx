@@ -284,7 +284,7 @@ export function MaintenanceTab({ activeBranchId }: { activeBranchId: string }) {
             <button
               type="submit"
               disabled={!activeBranchId || createTicketMutation.isPending || issueSummary.trim().length < 5}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-[0.875rem] font-semibold cursor-pointer disabled:opacity-50"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full px-4 text-[0.875rem] font-semibold cursor-pointer disabled:opacity-50"
               style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
             >
               <Wrench className="h-4 w-4" aria-hidden="true" />
@@ -380,7 +380,7 @@ export function MaintenanceTab({ activeBranchId }: { activeBranchId: string }) {
               </div>
               <button
                 type="submit"
-                className="min-h-[44px] rounded-xl border px-4 text-[0.875rem] font-semibold cursor-pointer"
+                className="min-h-[44px] rounded-full border px-4 text-[0.875rem] font-semibold cursor-pointer"
                 style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
               >
                 Save PM Schedule
@@ -421,7 +421,7 @@ export function MaintenanceTab({ activeBranchId }: { activeBranchId: string }) {
               <button
                 type="submit"
                 disabled={inspSummary.trim().length < 3}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-4 text-[0.875rem] font-semibold cursor-pointer"
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full border px-4 text-[0.875rem] font-semibold cursor-pointer"
                 style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
               >
                 <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
@@ -527,7 +527,7 @@ export function MaintenanceTab({ activeBranchId }: { activeBranchId: string }) {
             <button
               type="button"
               onClick={() => setClosingTicket(null)}
-              className="min-h-[44px] rounded-xl border px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[44px] rounded-full border px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               Cancel
@@ -535,7 +535,7 @@ export function MaintenanceTab({ activeBranchId }: { activeBranchId: string }) {
             <button
               type="submit"
               disabled={closeTicketMutation.isPending || resolutionText.trim().length < 5}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ backgroundColor: 'var(--signal-ready)', color: '#ffffff' }}
             >
               <ShieldAlert className="h-4 w-4" aria-hidden="true" />

@@ -1,4 +1,5 @@
-import { and, desc, eq, ne, or } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
+import { and, desc, eq, ne } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   createMediaAssetSchema,
@@ -9,11 +10,16 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { mediaAssets, storefrontCollections } from '../../db/catalogRecipesSchema.js';
-import { products, promoBanners } from '../../db/schema.js';
+import { mediaAssets, productBundles } from '../../db/catalogRecipesSchema.js';
+import { inventoryItems } from '../../db/inventoryProcurementSchema.js';
+import { authUsers, customers, products, promoBanners } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
-import { conflict, notFound } from '../../lib/errors.js';
-import { generateResponsiveImageVariants } from '../../lib/storage.js';
+import { conflict, notFound, badRequest } from '../../lib/errors.js';
+import {
+  generateResponsiveImageVariants,
+  parseImageDataUrl,
+  type InlineImageKind
+} from '../../lib/storage.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
@@ -29,7 +35,7 @@ function mapMediaAssetDto(
     folder: row.folder as MediaFolder,
     title: row.title,
     altText: row.altText,
-    altTextKm: row.altTextKm ?? null,
+    altTextKh: row.altTextKh ?? null,
     tags: Array.isArray(row.tagsJson) ? row.tagsJson : [],
     originalUrl: row.originalUrl,
     variants: row.variantsJson ?? {},
@@ -50,7 +56,7 @@ async function countAssetReferences(
   assetId: string,
   originalUrl: string
 ): Promise<number> {
-  const [prodRefs, bannerRefs, colRefs] = await Promise.all([
+  const [prodRefs, bannerRefs] = await Promise.all([
     db
       .select({ id: products.id })
       .from(products)
@@ -58,22 +64,10 @@ async function countAssetReferences(
     db
       .select({ id: promoBanners.id })
       .from(promoBanners)
-      .where(and(eq(promoBanners.merchantId, merchantId), eq(promoBanners.imagePath, originalUrl))),
-    db
-      .select({ id: storefrontCollections.id })
-      .from(storefrontCollections)
-      .where(
-        and(
-          eq(storefrontCollections.merchantId, merchantId),
-          or(
-            eq(storefrontCollections.heroMediaAssetId, assetId),
-            eq(storefrontCollections.heroImagePath, originalUrl)
-          )
-        )
-      )
+      .where(and(eq(promoBanners.merchantId, merchantId), eq(promoBanners.imagePath, originalUrl)))
   ]);
 
-  return prodRefs.length + bannerRefs.length + colRefs.length;
+  return prodRefs.length + bannerRefs.length;
 }
 
 export function registerMediaRoutes(
@@ -147,7 +141,9 @@ export function registerMediaRoutes(
           ? 'banners'
           : body.folder === 'foods'
             ? 'foods'
-            : 'drinks',
+            : body.folder === 'ingredients'
+              ? 'ingredients'
+              : 'drinks',
       merchantId,
       slug: body.title,
       imagePath: body.imagePath
@@ -160,7 +156,7 @@ export function registerMediaRoutes(
         folder: body.folder,
         title: body.title,
         altText: body.altText,
-        altTextKm: body.altTextKm ?? null,
+        altTextKh: body.altTextKh ?? null,
         tagsJson: body.tags,
         originalUrl: processed.originalUrl,
         variantsJson: processed.variants,
@@ -196,18 +192,31 @@ export function registerMediaRoutes(
       const assetId = parseUuid(request.params.assetId, 'assetId');
       const body = parseBody(updateMediaAssetSchema, request.body);
 
+      if (body.folder === 'checklists') {
+        throw badRequest(
+          'INVALID_MEDIA_FOLDER',
+          'Catalog media assets cannot be moved into the private checklists folder.'
+        );
+      }
+
       const [updated] = await db
         .update(mediaAssets)
         .set({
           ...(body.folder !== undefined ? { folder: body.folder } : {}),
           ...(body.title !== undefined ? { title: body.title } : {}),
           ...(body.altText !== undefined ? { altText: body.altText } : {}),
-          ...(body.altTextKm !== undefined ? { altTextKm: body.altTextKm } : {}),
+          ...(body.altTextKh !== undefined ? { altTextKh: body.altTextKh } : {}),
           ...(body.tags !== undefined ? { tagsJson: body.tags } : {}),
           ...(body.isArchived !== undefined ? { isArchived: body.isArchived } : {}),
           updatedAt: new Date()
         })
-        .where(and(eq(mediaAssets.id, assetId), eq(mediaAssets.merchantId, merchantId)))
+        .where(
+          and(
+            eq(mediaAssets.id, assetId),
+            eq(mediaAssets.merchantId, merchantId),
+            ne(mediaAssets.folder, 'checklists')
+          )
+        )
         .returning();
 
       if (!updated) {
@@ -233,7 +242,13 @@ export function registerMediaRoutes(
       const [existing] = await db
         .select()
         .from(mediaAssets)
-        .where(and(eq(mediaAssets.id, assetId), eq(mediaAssets.merchantId, merchantId)))
+        .where(
+          and(
+            eq(mediaAssets.id, assetId),
+            eq(mediaAssets.merchantId, merchantId),
+            ne(mediaAssets.folder, 'checklists')
+          )
+        )
         .limit(1);
       if (!existing) {
         throw notFound('MEDIA_ASSET_NOT_FOUND', 'Media asset not found.');
@@ -262,7 +277,7 @@ export function registerMediaRoutes(
             height: processed.height,
             byteSize: processed.byteSize,
             ...(body.altText !== undefined ? { altText: body.altText } : {}),
-            ...(body.altTextKm !== undefined ? { altTextKm: body.altTextKm } : {}),
+            ...(body.altTextKh !== undefined ? { altTextKh: body.altTextKh } : {}),
             updatedAt: new Date()
           })
           .where(and(eq(mediaAssets.id, assetId), eq(mediaAssets.merchantId, merchantId)))
@@ -290,19 +305,6 @@ export function registerMediaRoutes(
             );
         }
 
-        await tx
-          .update(storefrontCollections)
-          .set({ heroImagePath: processed.originalUrl, updatedAt: new Date() })
-          .where(
-            and(
-              eq(storefrontCollections.merchantId, merchantId),
-              or(
-                eq(storefrontCollections.heroMediaAssetId, assetId),
-                eq(storefrontCollections.heroImagePath, existing.originalUrl)
-              )
-            )
-          );
-
         return saved!;
       });
 
@@ -324,7 +326,13 @@ export function registerMediaRoutes(
       const [existing] = await db
         .select()
         .from(mediaAssets)
-        .where(and(eq(mediaAssets.id, assetId), eq(mediaAssets.merchantId, merchantId)))
+        .where(
+          and(
+            eq(mediaAssets.id, assetId),
+            eq(mediaAssets.merchantId, merchantId),
+            ne(mediaAssets.folder, 'checklists')
+          )
+        )
         .limit(1);
       if (!existing) {
         throw notFound('MEDIA_ASSET_NOT_FOUND', 'Media asset not found.');
@@ -341,9 +349,135 @@ export function registerMediaRoutes(
 
       await db
         .delete(mediaAssets)
-        .where(and(eq(mediaAssets.id, assetId), eq(mediaAssets.merchantId, merchantId), ne(mediaAssets.id, '00000000-0000-0000-0000-000000000000')));
+        .where(
+          and(
+            eq(mediaAssets.id, assetId),
+            eq(mediaAssets.merchantId, merchantId),
+            ne(mediaAssets.folder, 'checklists'),
+            ne(mediaAssets.id, '00000000-0000-0000-0000-000000000000')
+          )
+        );
 
       return { ok: true };
+    }
+  );
+
+  const ALLOWED_INLINE_KINDS = new Set<InlineImageKind>([
+    'product',
+    'ingredient',
+    'banner',
+    'bundle',
+    'staff-avatar',
+    'customer-avatar'
+  ]);
+  const STAFF_TEXT_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
+
+  fastify.get<{ Params: { kind: string; id: string }; Querystring: { v?: string } }>(
+    '/api/media/inline/:kind/:id',
+    { config: { rateLimit: false } },
+    async (request, reply) => {
+      const kind = request.params.kind as InlineImageKind;
+      if (!ALLOWED_INLINE_KINDS.has(kind)) {
+        throw badRequest('INVALID_MEDIA_KIND', 'Unsupported inline media category.');
+      }
+
+      const rawId = request.params.id;
+      const entityId =
+        kind === 'staff-avatar'
+          ? (() => {
+              if (!STAFF_TEXT_ID_RE.test(rawId)) {
+                throw badRequest('INVALID_USER_ID', 'Invalid staff user ID format.');
+              }
+              return rawId;
+            })()
+          : parseUuid(rawId, 'id');
+
+      let rawDataUrl: string | null = null;
+      let updatedAt: Date | null = null;
+
+      if (kind === 'product') {
+        const [row] = await db
+          .select({ imagePath: products.imagePath, updatedAt: products.updatedAt })
+          .from(products)
+          .where(eq(products.id, entityId))
+          .limit(1);
+        rawDataUrl = row?.imagePath ?? null;
+        updatedAt = row?.updatedAt ?? null;
+      } else if (kind === 'ingredient') {
+        const [row] = await db
+          .select({ imagePath: inventoryItems.imagePath, updatedAt: inventoryItems.updatedAt })
+          .from(inventoryItems)
+          .where(eq(inventoryItems.id, entityId))
+          .limit(1);
+        rawDataUrl = row?.imagePath ?? null;
+        updatedAt = row?.updatedAt ?? null;
+      } else if (kind === 'banner') {
+        const [row] = await db
+          .select({ imagePath: promoBanners.imagePath, updatedAt: promoBanners.updatedAt })
+          .from(promoBanners)
+          .where(eq(promoBanners.id, entityId))
+          .limit(1);
+        rawDataUrl = row?.imagePath ?? null;
+        updatedAt = row?.updatedAt ?? null;
+      } else if (kind === 'bundle') {
+        const [row] = await db
+          .select({ imagePath: productBundles.imagePath, updatedAt: productBundles.updatedAt })
+          .from(productBundles)
+          .where(eq(productBundles.id, entityId))
+          .limit(1);
+        rawDataUrl = row?.imagePath ?? null;
+        updatedAt = row?.updatedAt ?? null;
+      } else if (kind === 'staff-avatar') {
+        const [row] = await db
+          .select({ imagePath: authUsers.image, updatedAt: authUsers.updatedAt })
+          .from(authUsers)
+          .where(eq(authUsers.id, entityId))
+          .limit(1);
+        rawDataUrl = row?.imagePath ?? null;
+        updatedAt = row?.updatedAt ?? null;
+      } else {
+        const [row] = await db
+          .select({ imagePath: customers.avatarUrl, updatedAt: customers.updatedAt })
+          .from(customers)
+          .where(eq(customers.id, entityId))
+          .limit(1);
+        rawDataUrl = row?.imagePath ?? null;
+        updatedAt = row?.updatedAt ?? null;
+      }
+
+      if (!rawDataUrl || !rawDataUrl.startsWith('data:image/')) {
+        throw notFound('MEDIA_ASSET_NOT_FOUND', 'Inline image not found.');
+      }
+
+      const parsed = parseImageDataUrl(rawDataUrl);
+      if (!parsed) {
+        throw notFound('MEDIA_ASSET_NOT_FOUND', 'Inline image payload is invalid.');
+      }
+
+      const etagHash = createHash('sha1')
+        .update(`${kind}:${entityId}:${updatedAt?.getTime() ?? 0}:`)
+        .update(parsed.buffer)
+        .digest('base64url')
+        .slice(0, 20);
+      const etag = `"${etagHash}"`;
+
+      const ifNoneMatch = request.headers['if-none-match'];
+      if (typeof ifNoneMatch === 'string' && ifNoneMatch.split(',').some((t) => t.trim() === etag)) {
+        return reply.code(304).send();
+      }
+
+      const hasVersion = Boolean(request.query?.v);
+      reply.header('Content-Type', parsed.mimeType);
+      reply.header('ETag', etag);
+      reply.header(
+        'Cache-Control',
+        hasVersion
+          ? 'public, max-age=31536000, immutable'
+          : 'public, max-age=3600, stale-while-revalidate=86400'
+      );
+      reply.header('X-Content-Type-Options', 'nosniff');
+      reply.header('Cross-Origin-Resource-Policy', 'same-site');
+      return reply.send(parsed.buffer);
     }
   );
 

@@ -385,6 +385,9 @@ interface SalesWindowAggregation {
   pendingOrderCount: number;
   pendingOrderUsdCents: number;
   pendingOrderKhrRiel: number;
+  pendingCodCount: number;
+  pendingCodUsdCents: number;
+  pendingCodKhrRiel: number;
   pendingPassCount: number;
   pendingPassUsdCents: number;
   pendingPassKhrRiel: number;
@@ -437,6 +440,9 @@ async function computeSalesWindowAggregation(
       pendingOrderCount: 0,
       pendingOrderUsdCents: 0,
       pendingOrderKhrRiel: 0,
+      pendingCodCount: 0,
+      pendingCodUsdCents: 0,
+      pendingCodKhrRiel: 0,
       pendingPassCount: 0,
       pendingPassUsdCents: 0,
       pendingPassKhrRiel: 0,
@@ -600,6 +606,7 @@ async function computeSalesWindowAggregation(
     cash: { count: 0, grossUsd: 0, grossKhr: 0, refundUsd: 0, refundKhr: 0 },
     external_khqr: { count: 0, grossUsd: 0, grossKhr: 0, refundUsd: 0, refundKhr: 0 },
     cutluy: { count: 0, grossUsd: 0, grossKhr: 0, refundUsd: 0, refundKhr: 0 },
+    stripe: { count: 0, grossUsd: 0, grossKhr: 0, refundUsd: 0, refundKhr: 0 },
     pass_or_points_zero_due: { count: 0, grossUsd: 0, grossKhr: 0, refundUsd: 0, refundKhr: 0 }
   };
 
@@ -665,6 +672,9 @@ async function computeSalesWindowAggregation(
   let pendingOrderCount = 0;
   let pendingOrderUsdCents = 0;
   let pendingOrderKhrRiel = 0;
+  let pendingCodCount = 0;
+  let pendingCodUsdCents = 0;
+  let pendingCodKhrRiel = 0;
   let sandboxOrderCount = 0;
   let sandboxOrderUsdCents = 0;
   let sandboxOrderKhrRiel = 0;
@@ -729,7 +739,9 @@ async function computeSalesWindowAggregation(
             ? 'cash'
             : provider === 'cutluy'
               ? 'cutluy'
-              : 'external_khqr';
+              : provider === 'stripe'
+                ? 'stripe'
+                : 'external_khqr';
         methodBuckets[methodKey].count += 1;
         methodBuckets[methodKey].grossUsd += o.totalCents;
         methodBuckets[methodKey].grossKhr += orderKhr;
@@ -739,6 +751,11 @@ async function computeSalesWindowAggregation(
       const khr = orderAmountToKhr(o, o.totalCents, rate);
       pendingOrderUsdCents += o.totalCents;
       pendingOrderKhrRiel += khr;
+      if (o.isCod && o.codStatus !== 'handed_over_verified') {
+        pendingCodCount += 1;
+        pendingCodUsdCents += o.codAmountCents || o.totalCents;
+        pendingCodKhrRiel += orderAmountToKhr(o, o.codAmountCents || o.totalCents, rate);
+      }
       br.pendingCount += 1;
       br.pendingUsd += o.totalCents;
       br.pendingKhr += khr;
@@ -762,7 +779,9 @@ async function computeSalesWindowAggregation(
         ? 'cash'
         : r.refundMethod === 'cutluy_khqr'
           ? 'cutluy'
-          : 'external_khqr';
+          : r.refundMethod === 'stripe'
+            ? 'stripe'
+            : 'external_khqr';
     methodBuckets[methodKey].refundUsd += r.amountCents;
     methodBuckets[methodKey].refundKhr += refundKhr;
 
@@ -868,15 +887,16 @@ async function computeSalesWindowAggregation(
   const paymentMethodMeta: Array<{
     method: PaymentMethodBreakdownRowDto['method'];
     labelEn: string;
-    labelKm: string;
+    labelKh: string;
   }> = [
-    { method: 'cash', labelEn: 'Counter Cash', labelKm: 'សាច់ប្រាក់នៅបញ្ជរ' },
-    { method: 'external_khqr', labelEn: 'External KHQR / Bank', labelKm: 'KHQR ខាងក្រៅ / ធនាគារ' },
-    { method: 'cutluy', labelEn: 'CutLuy Bakong KHQR', labelKm: 'CutLuy Bakong KHQR' },
+    { method: 'cash', labelEn: 'Counter Cash', labelKh: 'សាច់ប្រាក់នៅបញ្ជរ' },
+    { method: 'external_khqr', labelEn: 'External KHQR / Bank', labelKh: 'KHQR ខាងក្រៅ / ធនាគារ' },
+    { method: 'cutluy', labelEn: 'CutLuy Bakong KHQR', labelKh: 'CutLuy Bakong KHQR' },
+    { method: 'stripe', labelEn: 'Stripe Card / Wallet', labelKh: 'កាត Stripe' },
     {
       method: 'pass_or_points_zero_due',
       labelEn: 'Prepaid Pass / Loyalty ($0.00 Due)',
-      labelKm: 'Pass ឬ ពិន្ទុ ($0.00 ត្រូវបង់)'
+      labelKh: 'Pass ឬ ពិន្ទុ ($0.00 ត្រូវបង់)'
     }
   ];
 
@@ -885,7 +905,7 @@ async function computeSalesWindowAggregation(
     return {
       method: m.method,
       labelEn: m.labelEn,
-      labelKm: m.labelKm,
+      labelKh: m.labelKh,
       orderOrPurchaseCount: b.count,
       grossAmount: toDualCurrency(b.grossUsd, b.grossKhr, rate),
       refundedAmount: toDualCurrency(b.refundUsd, b.refundKhr, rate),
@@ -949,6 +969,9 @@ async function computeSalesWindowAggregation(
     pendingOrderCount,
     pendingOrderUsdCents,
     pendingOrderKhrRiel,
+    pendingCodCount,
+    pendingCodUsdCents,
+    pendingCodKhrRiel,
     pendingPassCount,
     pendingPassUsdCents,
     pendingPassKhrRiel,
@@ -1391,6 +1414,8 @@ export async function getSalesAndPaymentsReport(
         cur.pendingPassKhrRiel,
         rate
       ),
+      pendingCodCount: cur.pendingCodCount,
+      pendingCodAmount: toDualCurrency(cur.pendingCodUsdCents, cur.pendingCodKhrRiel, rate),
       sandboxOrderCount: cur.sandboxOrderCount,
       sandboxOrderAmount: toDualCurrency(cur.sandboxOrderUsdCents, cur.sandboxOrderKhrRiel, rate),
       duplicateSettlementClaimsPreventedOrFlagged: cur.duplicateSettlementFlagsCount,
@@ -1912,7 +1937,7 @@ export async function getInventoryMarginReport(
         unresolvedOpeningCostLayersCount: 0,
         unresolvedOpeningCostInventoryQuantity: 0,
         warningMessageEn: null,
-        warningMessageKm: null
+        warningMessageKh: null
       },
       ingredientUsage: [],
       wasteByReason: [],
@@ -2344,14 +2369,14 @@ export async function getInventoryMarginReport(
   let marginStatus: 'complete' | 'partial_missing_costs' | 'unavailable' = 'complete';
   let marginBasis: 'complete_period' | 'costed_subset_only' | 'unavailable' = 'complete_period';
   let warningMessageEn: string | null = null;
-  let warningMessageKm: string | null = null;
+  let warningMessageKh: string | null = null;
 
   if (verifiedDrinkOrdersCount === 0 || costedVerifiedDrinkOrdersCount === 0) {
     marginStatus = 'unavailable';
     marginBasis = 'unavailable';
     if (verifiedDrinkOrdersCount > 0) {
       warningMessageEn = `Margin unavailable: 0 of ${verifiedDrinkOrdersCount} verified drink orders have complete FIFO layer cost allocations (${unresolvedOpeningCostItemsCount} catalog items / ${unresolvedOpeningCostLayersCount} stock layers carry unresolved opening costs).`;
-      warningMessageKm = `មិនអាចគណនាប្រាក់ចំណេញដុលបានទេ៖ 0 នៃ ${verifiedDrinkOrdersCount} កម្ម៉ង់មានថ្លៃដើម FIFO ពេញលេញ (${unresolvedOpeningCostItemsCount} មុខទំនិញ និង ${unresolvedOpeningCostLayersCount} ស្រទាប់ស្តុកមិនទាន់កំណត់ថ្លៃដើមដំបូង)។`;
+      warningMessageKh = `មិនអាចគណនាប្រាក់ចំណេញដុលបានទេ៖ 0 នៃ ${verifiedDrinkOrdersCount} កម្ម៉ង់មានថ្លៃដើម FIFO ពេញលេញ (${unresolvedOpeningCostItemsCount} មុខទំនិញ និង ${unresolvedOpeningCostLayersCount} ស្រទាប់ស្តុកមិនទាន់កំណត់ថ្លៃដើមដំបូង)។`;
     }
   } else if (
     uncostedVerifiedDrinkOrdersCount > 0 ||
@@ -2362,10 +2387,10 @@ export async function getInventoryMarginReport(
     marginBasis = uncostedVerifiedDrinkOrdersCount > 0 ? 'costed_subset_only' : 'complete_period';
     if (uncostedVerifiedDrinkOrdersCount > 0) {
       warningMessageEn = `Partial margin on costed subset only (${costCoveragePct}% coverage: ${costedVerifiedDrinkOrdersCount}/${verifiedDrinkOrdersCount} verified orders): excludes ${uncostedVerifiedDrinkOrdersCount} order(s) with missing, partial, or unresolved FIFO cost allocations.`;
-      warningMessageKm = `ប្រាក់ចំណេញផ្នែកខ្លះគិតតែលើការកម្ម៉ង់ដែលមានថ្លៃដើម (${costCoveragePct}% — ${costedVerifiedDrinkOrdersCount}/${verifiedDrinkOrdersCount} កម្ម៉ង់)៖ ដកចេញ ${uncostedVerifiedDrinkOrdersCount} កម្ម៉ង់ដែលខ្វះ ឬមិនទាន់ពេញលេញថ្លៃដើម FIFO។`;
+      warningMessageKh = `ប្រាក់ចំណេញផ្នែកខ្លះគិតតែលើការកម្ម៉ង់ដែលមានថ្លៃដើម (${costCoveragePct}% — ${costedVerifiedDrinkOrdersCount}/${verifiedDrinkOrdersCount} កម្ម៉ង់)៖ ដកចេញ ${uncostedVerifiedDrinkOrdersCount} កម្ម៉ង់ដែលខ្វះ ឬមិនទាន់ពេញលេញថ្លៃដើម FIFO។`;
     } else {
       warningMessageEn = `100% of verified drink orders have complete FIFO allocations, while ${unresolvedOpeningCostItemsCount} catalog item(s) / ${unresolvedOpeningCostLayersCount} active layer(s) still carry unresolved opening costs.`;
-      warningMessageKm = `១០០% នៃការកម្ម៉ង់មានថ្លៃដើម FIFO ពេញលេញ ប៉ុន្តែនៅសល់ ${unresolvedOpeningCostItemsCount} មុខទំនិញ / ${unresolvedOpeningCostLayersCount} ស្រទាប់ស្តុកមិនទាន់កំណត់ថ្លៃដើមដំបូង។`;
+      warningMessageKh = `១០០% នៃការកម្ម៉ង់មានថ្លៃដើម FIFO ពេញលេញ ប៉ុន្តែនៅសល់ ${unresolvedOpeningCostItemsCount} មុខទំនិញ / ${unresolvedOpeningCostLayersCount} ស្រទាប់ស្តុកមិនទាន់កំណត់ថ្លៃដើមដំបូង។`;
     }
   }
 
@@ -2476,7 +2501,7 @@ export async function getInventoryMarginReport(
       unresolvedOpeningCostLayersCount,
       unresolvedOpeningCostInventoryQuantity,
       warningMessageEn,
-      warningMessageKm
+      warningMessageKh
     },
     ingredientUsage,
     wasteByReason,
@@ -2698,16 +2723,16 @@ export async function getReportDrilldown(
     }));
 
   const orderColumns = [
-    { key: 'orderNumber', labelEn: 'Order #', labelKm: 'លេខកម្ម៉ង់' },
-    { key: 'localDateIct', labelEn: 'Date (ICT)', labelKm: 'កាលបរិច្ឆេទ (ICT)' },
-    { key: 'branchName', labelEn: 'Branch', labelKm: 'សាខា' },
-    { key: 'channel', labelEn: 'Channel', labelKm: 'បណ្តាញ' },
-    { key: 'status', labelEn: 'Status', labelKm: 'ស្ថានភាព' },
-    { key: 'verificationStatus', labelEn: 'Verification', labelKm: 'ការផ្ទៀងផ្ទាត់' },
+    { key: 'orderNumber', labelEn: 'Order #', labelKh: 'លេខកម្ម៉ង់' },
+    { key: 'localDateIct', labelEn: 'Date (ICT)', labelKh: 'កាលបរិច្ឆេទ (ICT)' },
+    { key: 'branchName', labelEn: 'Branch', labelKh: 'សាខា' },
+    { key: 'channel', labelEn: 'Channel', labelKh: 'បណ្តាញ' },
+    { key: 'status', labelEn: 'Status', labelKh: 'ស្ថានភាព' },
+    { key: 'verificationStatus', labelEn: 'Verification', labelKh: 'ការផ្ទៀងផ្ទាត់' },
     ...(canViewFinancials
       ? [
-          { key: 'totalUsdCents', labelEn: 'USD (cents)', labelKm: 'USD (សេន)' },
-          { key: 'totalKhrRiel', labelEn: 'KHR (Riel)', labelKm: 'KHR (រៀល)' }
+          { key: 'totalUsdCents', labelEn: 'USD (cents)', labelKh: 'USD (សេន)' },
+          { key: 'totalKhrRiel', labelEn: 'KHR (Riel)', labelKh: 'KHR (រៀល)' }
         ]
       : [])
   ];
@@ -2867,14 +2892,14 @@ export async function getReportDrilldown(
       offset,
       piiRedacted: true,
       columns: [
-        { key: 'sourceLabel', labelEn: 'Source', labelKm: 'ប្រភព' },
-        { key: 'orderNumber', labelEn: 'Reference #', labelKm: 'លេខយោង' },
-        { key: 'localDateIct', labelEn: 'Date (ICT)', labelKm: 'កាលបរិច្ឆេទ (ICT)' },
-        { key: 'branchName', labelEn: 'Branch', labelKm: 'សាខា' },
-        { key: 'channel', labelEn: 'Method / Channel', labelKm: 'វិធី / បណ្តាញ' },
-        { key: 'verificationStatus', labelEn: 'Verification', labelKm: 'ការផ្ទៀងផ្ទាត់' },
-        { key: 'totalUsdCents', labelEn: 'USD (cents)', labelKm: 'USD (សេន)' },
-        { key: 'totalKhrRiel', labelEn: 'KHR (Riel)', labelKm: 'KHR (រៀល)' }
+        { key: 'sourceLabel', labelEn: 'Source', labelKh: 'ប្រភព' },
+        { key: 'orderNumber', labelEn: 'Reference #', labelKh: 'លេខយោង' },
+        { key: 'localDateIct', labelEn: 'Date (ICT)', labelKh: 'កាលបរិច្ឆេទ (ICT)' },
+        { key: 'branchName', labelEn: 'Branch', labelKh: 'សាខា' },
+        { key: 'channel', labelEn: 'Method / Channel', labelKh: 'វិធី / បណ្តាញ' },
+        { key: 'verificationStatus', labelEn: 'Verification', labelKh: 'ការផ្ទៀងផ្ទាត់' },
+        { key: 'totalUsdCents', labelEn: 'USD (cents)', labelKh: 'USD (សេន)' },
+        { key: 'totalKhrRiel', labelEn: 'KHR (Riel)', labelKh: 'KHR (រៀល)' }
       ],
       rows: pageRes.rows.map((r) => {
         const ts = r.sort_ts instanceof Date ? r.sort_ts : new Date(String(r.sort_ts));
@@ -2995,14 +3020,14 @@ export async function getReportDrilldown(
       offset,
       piiRedacted: true,
       columns: [
-        { key: 'sourceLabel', labelEn: 'Source', labelKm: 'ប្រភព' },
-        { key: 'refundNumber', labelEn: 'Refund #', labelKm: 'លេខសងប្រាក់' },
-        { key: 'orderNumber', labelEn: 'Order / Pass', labelKm: 'កម្ម៉ង់ / Pass' },
-        { key: 'branchName', labelEn: 'Branch', labelKm: 'សាខា' },
-        { key: 'refundMethod', labelEn: 'Method', labelKm: 'វិធីសាស្ត្រ' },
-        { key: 'amountUsdCents', labelEn: 'USD (cents)', labelKm: 'USD (សេន)' },
-        { key: 'amountKhrRiel', labelEn: 'KHR (Riel)', labelKm: 'KHR (រៀល)' },
-        { key: 'reason', labelEn: 'Reason', labelKm: 'មូលហេតុ' }
+        { key: 'sourceLabel', labelEn: 'Source', labelKh: 'ប្រភព' },
+        { key: 'refundNumber', labelEn: 'Refund #', labelKh: 'លេខសងប្រាក់' },
+        { key: 'orderNumber', labelEn: 'Order / Pass', labelKh: 'កម្ម៉ង់ / Pass' },
+        { key: 'branchName', labelEn: 'Branch', labelKh: 'សាខា' },
+        { key: 'refundMethod', labelEn: 'Method', labelKh: 'វិធីសាស្ត្រ' },
+        { key: 'amountUsdCents', labelEn: 'USD (cents)', labelKh: 'USD (សេន)' },
+        { key: 'amountKhrRiel', labelEn: 'KHR (Riel)', labelKh: 'KHR (រៀល)' },
+        { key: 'reason', labelEn: 'Reason', labelKh: 'មូលហេតុ' }
       ],
       rows: pageRes.rows.map((r) => {
         const ts = r.sort_ts instanceof Date ? r.sort_ts : new Date(String(r.sort_ts));
@@ -3056,12 +3081,12 @@ export async function getReportDrilldown(
       offset,
       piiRedacted: true,
       columns: [
-        { key: 'branchName', labelEn: 'Branch', labelKm: 'សាខា' },
-        { key: 'registerCode', labelEn: 'Register', labelKm: 'កេះប្រាក់' },
-        { key: 'status', labelEn: 'Status', labelKm: 'ស្ថានភាព' },
-        { key: 'expectedCashCents', labelEn: 'Expected (cents)', labelKm: 'រំពឹងទុក (សេន)' },
-        { key: 'countedCashCents', labelEn: 'Counted (cents)', labelKm: 'រាប់ជាក់ស្តែង (សេន)' },
-        { key: 'discrepancyCents', labelEn: 'Discrepancy (cents)', labelKm: 'ភាពខុសគ្នា (សេន)' }
+        { key: 'branchName', labelEn: 'Branch', labelKh: 'សាខា' },
+        { key: 'registerCode', labelEn: 'Register', labelKh: 'កេះប្រាក់' },
+        { key: 'status', labelEn: 'Status', labelKh: 'ស្ថានភាព' },
+        { key: 'expectedCashCents', labelEn: 'Expected (cents)', labelKh: 'រំពឹងទុក (សេន)' },
+        { key: 'countedCashCents', labelEn: 'Counted (cents)', labelKh: 'រាប់ជាក់ស្តែង (សេន)' },
+        { key: 'discrepancyCents', labelEn: 'Discrepancy (cents)', labelKh: 'ភាពខុសគ្នា (សេន)' }
       ],
       rows: rows.map((s) => ({
         sessionId: s.id,
@@ -3102,10 +3127,10 @@ export async function getReportDrilldown(
       offset,
       piiRedacted: true,
       columns: [
-        { key: 'localRunDate', labelEn: 'Run Date (ICT)', labelKm: 'ថ្ងៃអនុវត្ត (ICT)' },
-        { key: 'branchName', labelEn: 'Branch', labelKm: 'សាខា' },
-        { key: 'status', labelEn: 'Status', labelKm: 'ស្ថានភាព' },
-        { key: 'dueAt', labelEn: 'Due At', labelKm: 'កាលកំណត់' }
+        { key: 'localRunDate', labelEn: 'Run Date (ICT)', labelKh: 'ថ្ងៃអនុវត្ត (ICT)' },
+        { key: 'branchName', labelEn: 'Branch', labelKh: 'សាខា' },
+        { key: 'status', labelEn: 'Status', labelKh: 'ស្ថានភាព' },
+        { key: 'dueAt', labelEn: 'Due At', labelKh: 'កាលកំណត់' }
       ],
       rows: rows.map((r) => ({
         runId: r.id,
@@ -3147,11 +3172,11 @@ export async function getReportDrilldown(
       offset,
       piiRedacted: true,
       columns: [
-        { key: 'ticketNumber', labelEn: 'Ticket #', labelKm: 'លេខសំណើជួសជុល' },
-        { key: 'branchName', labelEn: 'Branch', labelKm: 'សាខា' },
-        { key: 'equipmentName', labelEn: 'Equipment', labelKm: 'ឧបករណ៍' },
-        { key: 'status', labelEn: 'Status', labelKm: 'ស្ថានភាព' },
-        { key: 'issueSummary', labelEn: 'Issue', labelKm: 'បញ្ហា' }
+        { key: 'ticketNumber', labelEn: 'Ticket #', labelKh: 'លេខសំណើជួសជុល' },
+        { key: 'branchName', labelEn: 'Branch', labelKh: 'សាខា' },
+        { key: 'equipmentName', labelEn: 'Equipment', labelKh: 'ឧបករណ៍' },
+        { key: 'status', labelEn: 'Status', labelKh: 'ស្ថានភាព' },
+        { key: 'issueSummary', labelEn: 'Issue', labelKh: 'បញ្ហា' }
       ],
       rows: rows.map((t) => ({
         ticketId: t.id,
@@ -3192,13 +3217,13 @@ export async function getReportDrilldown(
       offset,
       piiRedacted: true,
       columns: [
-        { key: 'itemCode', labelEn: 'Item Code', labelKm: 'កូដទំនិញ' },
-        { key: 'itemName', labelEn: 'Item', labelKm: 'ឈ្មោះ' },
-        { key: 'reason', labelEn: 'Reason', labelKm: 'មូលហេតុ' },
-        { key: 'quantity', labelEn: 'Qty', labelKm: 'បរិមាណ' },
-        { key: 'unit', labelEn: 'Unit', labelKm: 'ឯកតា' },
+        { key: 'itemCode', labelEn: 'Item Code', labelKh: 'កូដទំនិញ' },
+        { key: 'itemName', labelEn: 'Item', labelKh: 'ឈ្មោះ' },
+        { key: 'reason', labelEn: 'Reason', labelKh: 'មូលហេតុ' },
+        { key: 'quantity', labelEn: 'Qty', labelKh: 'បរិមាណ' },
+        { key: 'unit', labelEn: 'Unit', labelKh: 'ឯកតា' },
         ...(canViewFinancials
-          ? [{ key: 'totalCostCents', labelEn: 'Cost (cents)', labelKm: 'ថ្លៃដើម (សេន)' }]
+          ? [{ key: 'totalCostCents', labelEn: 'Cost (cents)', labelKh: 'ថ្លៃដើម (សេន)' }]
           : [])
       ],
       rows: rows.map((w) => ({
@@ -3242,11 +3267,11 @@ export async function getReportDrilldown(
       offset,
       piiRedacted: true,
       columns: [
-        { key: 'itemCode', labelEn: 'Item Code', labelKm: 'កូដទំនិញ' },
-        { key: 'branchName', labelEn: 'Branch', labelKm: 'សាខា' },
-        { key: 'sourceType', labelEn: 'Source', labelKm: 'ប្រភព' },
-        { key: 'remainingQuantity', labelEn: 'Remaining Qty', labelKm: 'បរិមាណនៅសល់' },
-        { key: 'costStatus', labelEn: 'Cost Status', labelKm: 'ស្ថានភាពថ្លៃដើម' }
+        { key: 'itemCode', labelEn: 'Item Code', labelKh: 'កូដទំនិញ' },
+        { key: 'branchName', labelEn: 'Branch', labelKh: 'សាខា' },
+        { key: 'sourceType', labelEn: 'Source', labelKh: 'ប្រភព' },
+        { key: 'remainingQuantity', labelEn: 'Remaining Qty', labelKh: 'បរិមាណនៅសល់' },
+        { key: 'costStatus', labelEn: 'Cost Status', labelKh: 'ស្ថានភាពថ្លៃដើម' }
       ],
       rows: rows.map((l) => ({
         layerId: l.id,
@@ -3286,10 +3311,10 @@ export async function getReportDrilldown(
       offset,
       piiRedacted: true,
       columns: [
-        { key: 'entryType', labelEn: 'Entry Type', labelKm: 'ប្រភេទកំណត់ត្រា' },
-        { key: 'pointsDelta', labelEn: 'Points (pts)', labelKm: 'ពិន្ទុ (pts)' },
-        { key: 'stampsDelta', labelEn: 'Stamps', labelKm: 'ត្រា' },
-        { key: 'reason', labelEn: 'Reason', labelKm: 'មូលហេតុ' }
+        { key: 'entryType', labelEn: 'Entry Type', labelKh: 'ប្រភេទកំណត់ត្រា' },
+        { key: 'pointsDelta', labelEn: 'Points (pts)', labelKh: 'ពិន្ទុ (pts)' },
+        { key: 'stampsDelta', labelEn: 'Stamps', labelKh: 'ត្រា' },
+        { key: 'reason', labelEn: 'Reason', labelKh: 'មូលហេតុ' }
       ],
       rows: rows.map((e) => ({
         entryId: e.id,
@@ -3328,12 +3353,12 @@ export async function getReportDrilldown(
       offset,
       piiRedacted: true,
       columns: [
-        { key: 'status', labelEn: 'Status', labelKm: 'ស្ថានភាព' },
-        { key: 'drinksCount', labelEn: 'Drinks', labelKm: 'ចំនួនកែវ' },
+        { key: 'status', labelEn: 'Status', labelKh: 'ស្ថានភាព' },
+        { key: 'drinksCount', labelEn: 'Drinks', labelKh: 'ចំនួនកែវ' },
         ...(canViewFinancials
           ? [
-              { key: 'coveredAmountCents', labelEn: 'Covered (cents)', labelKm: 'គ្របដណ្តប់ (សេន)' },
-              { key: 'upgradeChargeCents', labelEn: 'Upgrade (cents)', labelKm: 'ថ្លៃបន្ថែម (សេន)' }
+              { key: 'coveredAmountCents', labelEn: 'Covered (cents)', labelKh: 'គ្របដណ្តប់ (សេន)' },
+              { key: 'upgradeChargeCents', labelEn: 'Upgrade (cents)', labelKh: 'ថ្លៃបន្ថែម (សេន)' }
             ]
           : [])
       ],
@@ -3382,9 +3407,9 @@ export async function getReportDrilldown(
       piiRedacted: true,
       columns: [
         ...orderColumns,
-        { key: 'deliveryStatus', labelEn: 'Delivery Status', labelKm: 'ស្ថានភាពដឹកជញ្ជូន' },
+        { key: 'deliveryStatus', labelEn: 'Delivery Status', labelKh: 'ស្ថានភាពដឹកជញ្ជូន' },
         ...(canViewFinancials
-          ? [{ key: 'deliveryFeeCents', labelEn: 'Delivery Fee (cents)', labelKm: 'ថ្លៃដឹកជញ្ជូន (សេន)' }]
+          ? [{ key: 'deliveryFeeCents', labelEn: 'Delivery Fee (cents)', labelKh: 'ថ្លៃដឹកជញ្ជូន (សេន)' }]
           : [])
       ],
       rows: makeOrderRows(rows).map((row, idx) => ({
@@ -3421,11 +3446,11 @@ export async function getReportDrilldown(
     offset,
     piiRedacted: true,
     columns: [
-      { key: 'itemCode', labelEn: 'Item Code', labelKm: 'កូដទំនិញ' },
-      { key: 'movementType', labelEn: 'Movement', labelKm: 'ចលនាស្តុក' },
-      { key: 'quantityDelta', labelEn: 'Qty Delta', labelKm: 'បម្រែបម្រួលបរិមាណ' },
+      { key: 'itemCode', labelEn: 'Item Code', labelKh: 'កូដទំនិញ' },
+      { key: 'movementType', labelEn: 'Movement', labelKh: 'ចលនាស្តុក' },
+      { key: 'quantityDelta', labelEn: 'Qty Delta', labelKh: 'បម្រែបម្រួលបរិមាណ' },
       ...(canViewFinancials
-        ? [{ key: 'totalCostCents', labelEn: 'Cost (cents)', labelKm: 'ថ្លៃដើម (សេន)' }]
+        ? [{ key: 'totalCostCents', labelEn: 'Cost (cents)', labelKh: 'ថ្លៃដើម (សេន)' }]
         : [])
     ],
     rows: movRows.map((m) => ({

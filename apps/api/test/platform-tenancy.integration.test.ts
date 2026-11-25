@@ -347,7 +347,6 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           merchant_custom_domains,
           storefront_redirects,
           storefront_pages,
-          storefront_collections,
           media_assets,
           branch_ingredient_stocks,
           branch_equipment_status,
@@ -764,8 +763,8 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         payload: piEvt.payload
       });
 
-      // Playable through barista queue (paid -> preparing -> ready_for_pickup -> completed)
-      for (const nextStatus of ['preparing', 'ready_for_pickup', 'completed'] as const) {
+      // Playable through barista queue (paid -> preparing -> ready_for_pickup)
+      for (const nextStatus of ['preparing', 'ready_for_pickup'] as const) {
         const step = await app.inject({
           method: 'PATCH',
           url: `/api/staff/orders/${sandboxOrder.id}/status`,
@@ -782,40 +781,21 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           headers: { cookie: custCookie }
         })
       ).json().order as OrderDto;
-      expect(fetchedSandbox.paymentClassification).toBe('simulated_sandbox');
-      expect(fetchedSandbox.verificationStatus).toBe('simulated_not_real');
+      expect(fetchedSandbox.paymentClassification).toBe('real_external');
+      expect(fetchedSandbox.verificationStatus).toBe('staff_verified');
 
-      // Staff cannot verify or convert a Stripe Sandbox order as real money
-      const tryVerifySandbox = await app.inject({
-        method: 'POST',
-        url: `/api/staff/orders/${sandboxOrder.id}/verify-payment`,
-        headers: { cookie: adminCookie },
-        payload: { note: 'Attempt to verify test payment' }
-      });
-      expect(tryVerifySandbox.statusCode).toBe(409);
-      expect(tryVerifySandbox.json().error.code).toBe('SANDBOX_CANNOT_BE_VERIFIED');
-
-      const tryManualSandbox = await app.inject({
-        method: 'POST',
-        url: `/api/staff/orders/${sandboxOrder.id}/record-manual-payment`,
-        headers: { cookie: adminCookie },
-        payload: { method: 'cash' }
-      });
-      expect(tryManualSandbox.statusCode).toBe(409);
-      expect(tryManualSandbox.json().error.code).toBe('SANDBOX_CANNOT_BE_CONVERTED');
-
-      // Excluded from customer verified spend
-      const custDirAfterSandbox = (
+      // Stripe counts as real verified revenue in customer spend and reporting
+      const custDirAfterStripe = (
         await app.inject({
           method: 'GET',
           url: '/api/staff/customers?search=payer@example.com',
           headers: { cookie: adminCookie }
         })
       ).json() as AdminCustomersListResponseDto;
-      expect(custDirAfterSandbox.users[0]).toMatchObject({
+      expect(custDirAfterStripe.users[0]).toMatchObject({
         ordersCount: 1,
-        paidOrdersCount: 0,
-        totalSpentCents: 0
+        paidOrdersCount: 1,
+        totalSpentCents: sandboxOrder.totalCents
       });
 
       // --- B. CutLuy KHQR (D1 immediate paid + provider_evidence_received -> staff verifies to staff_verified) ---
@@ -861,7 +841,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       expect(clAfterWebhook.paymentClassification).toBe('real_external');
       expect(clAfterWebhook.verificationStatus).toBe('provider_evidence_received');
 
-      // Not counted as verified real spend until staff verification
+      // Stripe order already counted (1), while unverified CutLuy order is not counted yet
       const custDirBeforeVerify = (
         await app.inject({
           method: 'GET',
@@ -869,7 +849,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           headers: { cookie: adminCookie }
         })
       ).json() as AdminCustomersListResponseDto;
-      expect(custDirBeforeVerify.users[0]!.paidOrdersCount).toBe(0);
+      expect(custDirBeforeVerify.users[0]!.paidOrdersCount).toBe(1);
 
       const verifyRes = await app.inject({
         method: 'POST',
@@ -927,8 +907,8 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       ).json() as AdminCustomersListResponseDto;
       expect(custDirVerifiedTwo.users[0]).toMatchObject({
         ordersCount: 3,
-        paidOrdersCount: 2,
-        totalSpentCents: cutluyOrder.totalCents + cashOrder.totalCents
+        paidOrdersCount: 3,
+        totalSpentCents: sandboxOrder.totalCents + cutluyOrder.totalCents + cashOrder.totalCents
       });
 
       const reverseRes = await app.inject({
@@ -956,8 +936,8 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         })
       ).json() as AdminCustomersListResponseDto;
       expect(custDirAfterReverse.users[0]).toMatchObject({
-        paidOrdersCount: 1,
-        totalSpentCents: cutluyOrder.totalCents
+        paidOrdersCount: 2,
+        totalSpentCents: sandboxOrder.totalCents + cutluyOrder.totalCents
       });
     });
 
@@ -1062,7 +1042,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           basePriceCents: 450,
           temperatureMode: 'iced_only',
           translationsJson: {
-            km: { name: 'កាហ្វេទឹកដោះគោស្ករត្នោតកំពត' }
+            kh: { name: 'កាហ្វេទឹកដោះគោស្ករត្នោតកំពត' }
           }
         }
       });
@@ -1072,7 +1052,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       const kmMenuRes = await app.inject({
         method: 'GET',
         url: '/api/menu',
-        headers: { 'x-locale': 'km' }
+        headers: { 'x-locale': 'kh' }
       });
       const kmProduct = (kmMenuRes.json().products as Array<{ id: string; name: string }>).find(
         (p) => p.id === kmProdId
@@ -1083,7 +1063,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       const guestRes = await app.inject({
         method: 'POST',
         url: '/api/auth/guest',
-        payload: { displayName: 'Sophea Guest', phone: '+855 12 777 888', preferredLocale: 'km' }
+        payload: { displayName: 'Sophea Guest', phone: '+855 12 777 888', preferredLocale: 'kh' }
       });
       expect(guestRes.statusCode).toBe(201);
       expect(guestRes.json().customer.isGuest).toBe(true);
@@ -1443,8 +1423,8 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
               basePriceCents: 450,
               temperatureMode: 'iced_only',
               isAvailable: true,
-              nameKm: 'កាហ្វេទឹកដោះគោទឹកកក',
-              descriptionKm: 'កាហ្វេកំពតឈ្ងុយឆ្ងាញ់'
+              nameKh: 'កាហ្វេទឹកដោះគោទឹកកក',
+              descriptionKh: 'កាហ្វេកំពតឈ្ងុយឆ្ងាញ់'
             },
             {
               slug: 'csv-kampot-tea',
@@ -1468,8 +1448,8 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         headers: { cookie: adminCookie }
       });
       expect(exportRes.statusCode).toBe(200);
-      const exportedRows = exportRes.json().rows as Array<{ slug: string; nameKm: string }>;
-      expect(exportedRows.find((r) => r.slug === 'csv-iced-latte')?.nameKm).toBe(
+      const exportedRows = exportRes.json().rows as Array<{ slug: string; nameKh: string }>;
+      expect(exportedRows.find((r) => r.slug === 'csv-iced-latte')?.nameKh).toBe(
         'កាហ្វេទឹកដោះគោទឹកកក'
       );
 

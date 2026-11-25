@@ -73,6 +73,7 @@ export function StaffDriverWorkspacePage() {
   const { t } = useI18n();
 
   const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
+  const [codConfirmedByAssignment, setCodConfirmedByAssignment] = useState<Record<string, boolean>>({});
   const [safetyBranchId, setSafetyBranchId] = useState('');
   const [brakesOk, setBrakesOk] = useState(true);
   const [lightsOk, setLightsOk] = useState(true);
@@ -161,8 +162,24 @@ export function StaffDriverWorkspacePage() {
   });
 
   const verifyPinMutation = useMutation({
-    mutationFn: ({ assignmentId, pinCode }: { assignmentId: string; pinCode: string }) =>
-      api.staffDriver.verifyPin(assignmentId, pinCode),
+    mutationFn: ({
+      assignmentId,
+      pinCode,
+      codCollectedConfirmed,
+      codCollectedAmountCents
+    }: {
+      assignmentId: string;
+      pinCode: string;
+      codCollectedConfirmed?: boolean;
+      codCollectedAmountCents?: number;
+    }) =>
+      api.staffDriver.verifyPin(
+        assignmentId,
+        pinCode,
+        undefined,
+        codCollectedConfirmed,
+        codCollectedAmountCents
+      ),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['driver-me'] });
       showToast('Delivery completed with customer PIN!');
@@ -283,7 +300,7 @@ export function StaffDriverWorkspacePage() {
           <div
             role="radiogroup"
             aria-label={t('driver.availability_title')}
-            className="grid grid-cols-3 rounded-2xl border p-1"
+            className="grid grid-cols-3 rounded-full border p-1"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-subtle)'
@@ -298,7 +315,7 @@ export function StaffDriverWorkspacePage() {
                   role="radio"
                   aria-checked={active}
                   onClick={() => availabilityMutation.mutate(st)}
-                  className="min-h-[38px] rounded-xl px-4 text-[0.8125rem] font-bold capitalize transition-all cursor-pointer"
+                  className="min-h-[38px] rounded-full px-4 text-[0.8125rem] font-bold capitalize transition-all cursor-pointer"
                   style={{
                     backgroundColor: active ? 'var(--accent-primary)' : 'transparent',
                     color: active ? 'var(--on-accent)' : 'var(--text-secondary)'
@@ -547,6 +564,30 @@ export function StaffDriverWorkspacePage() {
                           <KeyRound className="h-4 w-4" aria-hidden="true" />
                           <span>{t('driver.verify_pin_title')}</span>
                         </label>
+                        {order.isCod ? (
+                          <div
+                            className="space-y-2 rounded-xl border p-3"
+                            style={{
+                              borderColor: 'var(--signal-preparing)',
+                              backgroundColor: 'var(--signal-preparing-bg)'
+                            }}
+                          >
+                            <div className="text-[0.8125rem] font-bold">
+                              Cash on Delivery: Collect {formatUsdCents(order.totalCents)} from customer
+                            </div>
+                            <Checkbox
+                              checked={Boolean(codConfirmedByAssignment[assignment.id])}
+                              onChange={(checked) =>
+                                setCodConfirmedByAssignment((prev) => ({
+                                  ...prev,
+                                  [assignment.id]: checked
+                                }))
+                              }
+                              label={`I have collected ${formatUsdCents(order.totalCents)} cash from the customer`}
+                            />
+                          </div>
+                        ) : null}
+
                         <div className="flex flex-col gap-2 sm:flex-row">
                           <input
                             id={`pin-${assignment.id}`}
@@ -569,12 +610,21 @@ export function StaffDriverWorkspacePage() {
                           />
                           <Button
                             className="min-h-[48px] px-5"
-                            disabled={pinValue.length !== 6}
+                            disabled={
+                              pinValue.length !== 6 ||
+                              (Boolean(order.isCod) && !codConfirmedByAssignment[assignment.id])
+                            }
                             loading={verifyPinMutation.isPending}
                             onClick={() =>
                               verifyPinMutation.mutate({
                                 assignmentId: assignment.id,
-                                pinCode: pinValue
+                                pinCode: pinValue,
+                                ...(order.isCod
+                                  ? {
+                                      codCollectedConfirmed: true,
+                                      codCollectedAmountCents: order.totalCents
+                                    }
+                                  : {})
                               })
                             }
                           >

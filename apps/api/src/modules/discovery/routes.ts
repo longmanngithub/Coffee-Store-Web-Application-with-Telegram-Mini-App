@@ -166,19 +166,19 @@ export function registerDiscoveryRoutes(fastify: FastifyInstance, db: AppDb): vo
       let matchedQuery = q.length === 0;
       let textRelevancePoints = 0;
       if (q.length > 0) {
-        const kmStore =
+        const khStore =
           store.translationsJson &&
-          typeof store.translationsJson.km === 'object' &&
-          store.translationsJson.km !== null
-            ? (store.translationsJson.km as Record<string, unknown>)
+          typeof store.translationsJson.kh === 'object' &&
+          store.translationsJson.kh !== null
+            ? (store.translationsJson.kh as Record<string, unknown>)
             : {};
         const merchantHaystack = [
           m.name,
           m.slug,
           storeName,
           tagline,
-          typeof kmStore.storeName === 'string' ? kmStore.storeName : '',
-          typeof kmStore.tagline === 'string' ? kmStore.tagline : '',
+          typeof khStore.storeName === 'string' ? khStore.storeName : '',
+          typeof khStore.tagline === 'string' ? khStore.tagline : '',
           ...branches.map((b) => `${b.name} ${b.district}`)
         ]
           .join(' ')
@@ -189,13 +189,13 @@ export function registerDiscoveryRoutes(fastify: FastifyInstance, db: AppDb): vo
           textRelevancePoints = 40;
         } else {
           const matchingProd = activeProducts.some((p) => {
-            const km =
+            const kh =
               p.translationsJson &&
-              typeof p.translationsJson.km === 'object' &&
-              p.translationsJson.km !== null
-                ? (p.translationsJson.km as Record<string, unknown>)
+              typeof p.translationsJson.kh === 'object' &&
+              p.translationsJson.kh !== null
+                ? (p.translationsJson.kh as Record<string, unknown>)
                 : {};
-            return `${p.name} ${p.description} ${typeof km.name === 'string' ? km.name : ''}`
+            return `${p.name} ${p.description} ${typeof kh.name === 'string' ? kh.name : ''}`
               .toLowerCase()
               .includes(q);
           });

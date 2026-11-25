@@ -28,7 +28,7 @@ export type AvailabilityReasonCode = (typeof AVAILABILITY_REASON_CODES)[number];
 export const CMS_PUBLISH_STATUSES = ['draft', 'scheduled', 'published'] as const;
 export type CmsPublishStatus = (typeof CMS_PUBLISH_STATUSES)[number];
 
-export const MEDIA_FOLDERS = ['drinks', 'foods', 'banners', 'logos', 'gallery', 'checklists'] as const;
+export const MEDIA_FOLDERS = ['drinks', 'foods', 'ingredients', 'banners', 'logos', 'gallery', 'checklists'] as const;
 export type MediaFolder = (typeof MEDIA_FOLDERS)[number];
 
 export const CUSTOM_DOMAIN_VERIFICATION_STATUSES = ['pending_dns', 'verified', 'failed'] as const;
@@ -60,25 +60,25 @@ export type DietaryTag = (typeof DIETARY_TAGS)[number];
 export const RECIPE_UNITS = ['g', 'ml', 'shot', 'pump', 'pc', 'oz', 'tbsp', 'tsp'] as const;
 export type RecipeUnit = (typeof RECIPE_UNITS)[number];
 
-export const ALLERGEN_TAG_LABELS: Record<AllergenTag, { en: string; km: string }> = {
-  dairy: { en: 'Dairy', km: 'ទឹកដោះគោ' },
-  nuts: { en: 'Tree Nuts', km: 'គ្រាប់ធញ្ញជាតិ' },
-  peanuts: { en: 'Peanuts', km: 'សណ្តែកដី' },
-  gluten: { en: 'Gluten', km: 'ក្លូតែន' },
-  soy: { en: 'Soy', km: 'សណ្តែកសៀង' },
-  eggs: { en: 'Eggs', km: 'ស៊ុត' },
-  sesame: { en: 'Sesame', km: 'ល្ង' }
+export const ALLERGEN_TAG_LABELS: Record<AllergenTag, { en: string; kh: string }> = {
+  dairy: { en: 'Dairy', kh: 'ទឹកដោះគោ' },
+  nuts: { en: 'Tree Nuts', kh: 'គ្រាប់ធញ្ញជាតិ' },
+  peanuts: { en: 'Peanuts', kh: 'សណ្តែកដី' },
+  gluten: { en: 'Gluten', kh: 'ក្លូតែន' },
+  soy: { en: 'Soy', kh: 'សណ្តែកសៀង' },
+  eggs: { en: 'Eggs', kh: 'ស៊ុត' },
+  sesame: { en: 'Sesame', kh: 'ល្ង' }
 };
 
-export const DIETARY_TAG_LABELS: Record<DietaryTag, { en: string; km: string }> = {
-  vegan: { en: 'Vegan', km: 'បួសសុទ្ធ' },
-  vegetarian: { en: 'Vegetarian', km: 'បួស' },
-  gluten_free: { en: 'Gluten-Free', km: 'គ្មានក្លូតែន' },
-  dairy_free: { en: 'Dairy-Free', km: 'គ្មានទឹកដោះគោ' },
-  nut_free: { en: 'Nut-Free', km: 'គ្មានគ្រាប់ធញ្ញជាតិ' },
-  halal: { en: 'Halal', km: 'ហាឡាល់' },
-  caffeine_free: { en: 'Caffeine-Free', km: 'គ្មានកាហ្វេអ៊ីន' },
-  low_sugar: { en: 'Low Sugar', km: 'ស្ករតិច' }
+export const DIETARY_TAG_LABELS: Record<DietaryTag, { en: string; kh: string }> = {
+  vegan: { en: 'Vegan', kh: 'បួសសុទ្ធ' },
+  vegetarian: { en: 'Vegetarian', kh: 'បួស' },
+  gluten_free: { en: 'Gluten-Free', kh: 'គ្មានក្លូតែន' },
+  dairy_free: { en: 'Dairy-Free', kh: 'គ្មានទឹកដោះគោ' },
+  nut_free: { en: 'Nut-Free', kh: 'គ្មានគ្រាប់ធញ្ញជាតិ' },
+  halal: { en: 'Halal', kh: 'ហាឡាល់' },
+  caffeine_free: { en: 'Caffeine-Free', kh: 'គ្មានកាហ្វេអ៊ីន' },
+  low_sugar: { en: 'Low Sugar', kh: 'ស្ករតិច' }
 };
 
 function parseDaypartMinutes(hhmm: string): number | null {
@@ -172,8 +172,32 @@ export const ORDER_STATUSES = [
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
-export const PAYMENT_PROVIDERS = ['stripe', 'cutluy', 'cash', 'external_khqr'] as const;
+export const PAYMENT_PROVIDERS = ['stripe', 'cutluy', 'cash', 'external_khqr', 'cod'] as const;
 export type PaymentProvider = (typeof PAYMENT_PROVIDERS)[number];
+
+export const COD_STATUSES = [
+  'not_applicable',
+  'pending_collection',
+  'collected_by_driver',
+  'handed_over_verified',
+  'discrepancy',
+  'waived_canceled'
+] as const;
+export type CodStatus = (typeof COD_STATUSES)[number];
+
+export const RECIPE_RULE_TYPES = ['add', 'replace', 'scale_group', 'omit'] as const;
+export type RecipeRuleType = (typeof RECIPE_RULE_TYPES)[number];
+
+export const DISCOUNT_TYPES = ['percentage', 'fixed_amount', 'buy_x_get_y'] as const;
+export type DiscountType = (typeof DISCOUNT_TYPES)[number];
+
+export const DISCOUNT_SCOPE_TYPES = [
+  'all_menu',
+  'category',
+  'product_batch',
+  'order_subtotal'
+] as const;
+export type DiscountScopeType = (typeof DISCOUNT_SCOPE_TYPES)[number];
 
 export const PAYMENT_STATUSES = [
   'created',
@@ -297,7 +321,7 @@ export type PaymentVerificationAction = (typeof PAYMENT_VERIFICATION_ACTIONS)[nu
 export const MARKETING_CONSENT_STATUSES = ['not_asked', 'opted_in', 'opted_out'] as const;
 export type MarketingConsentStatus = (typeof MARKETING_CONSENT_STATUSES)[number];
 
-export const SUPPORTED_LOCALES = ['km', 'en'] as const;
+export const SUPPORTED_LOCALES = ['kh', 'en'] as const;
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
 
 export const SUPPORTED_CURRENCIES = ['USD', 'KHR'] as const;
@@ -472,7 +496,8 @@ export const CASH_MOVEMENT_TYPES = [
   'cash_refund',
   'paid_in',
   'paid_out',
-  'drop_to_safe'
+  'drop_to_safe',
+  'cod_driver_handover'
 ] as const;
 export type CashMovementType = (typeof CASH_MOVEMENT_TYPES)[number];
 
@@ -500,7 +525,8 @@ export const ORDER_REFUND_METHODS = [
   'cash',
   'external_khqr',
   'cutluy_khqr',
-  'sandbox_reversal'
+  'sandbox_reversal',
+  'stripe'
 ] as const;
 export type OrderRefundMethod = (typeof ORDER_REFUND_METHODS)[number];
 

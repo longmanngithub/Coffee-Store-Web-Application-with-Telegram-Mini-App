@@ -7,7 +7,7 @@
 
 ## 1. Automated Unit & Real PostgreSQL Integration Tests (`pnpm test`)
 
-### Backend (`apps/api` — Vitest + Fastify `inject()` + PostgreSQL 16 `coffee_test` + Redis 7 — 171 tests across 24 files)
+### Backend (`apps/api` — Vitest + Fastify `inject()` + PostgreSQL 16 `coffee_test` + Redis 7 — 194 tests across 29 files)
 
 - [x] **Sandbox & Production Env Guard** (`apps/api/test/env.test.ts` — 7 tests): enforces `sk_test_`, rejects `sk_live_` / `rk_live_` / invalid `whsec_`, auto-appends `VERCEL_URL` & `VERCEL_PROJECT_PRODUCTION_URL` to `FRONTEND_ORIGINS`, enforces production `BETTER_AUTH_SECRET`, `TELEGRAM_WEBHOOK_SECRET`, and `REDIS_URL`, and parses CutLuy & OPA configuration.
 - [x] **Telegram `initData` & Login Widget Verification** (`apps/api/test/telegram.test.ts` — 14 tests): validates HMAC-SHA256 `initData` and widget hashes, rejects tampered payloads, rejects expired timestamps, and checks malformed user payloads.
@@ -87,7 +87,7 @@
 - [x] **Delivery Pure Rules** (`apps/api/test/delivery-rules.test.ts` — 6 tests): Haversine distance, polygon point-in-polygon, ICT delivery hours, deterministic multi-branch fee/distance/load tie-breaker, SHA-256 device secret hashing, freshness classification, conservative whole-second `tst` window & legacy `null` fallback.
 - [x] **Delivery & Logistics Integration Suite** (`apps/api/test/delivery.integration.test.ts` — 11 tests against disposable `coffee_test`): full quote -> verify -> kitchen -> dispatch -> OwnTracks ingest -> live map -> PIN handoff lifecycle, `0023`–`0026` migration rehearsals, PIN lock/reissue concurrency, primary-stop window isolation, and scheduled `cleanup-delivery-locations` cron pruning.
 
-### Frontend (`apps/web` — Vitest + Testing Library + `jsdom` — 79 tests across 21 files)
+### Frontend (`apps/web` — Vitest + Testing Library + `jsdom` — 82 tests across 22 files)
 
 - [x] **Platform Detection & Fullscreen Handling** (`apps/web/test/platform.test.ts` — 4 tests): `web` vs `telegram` classification, `ready()`, `expand()`, `disableVerticalSwipes()`, safe-area CSS inset sums, and `fullscreenChanged` subscription.
 - [x] **Publishable Key Sandbox Guard** (`apps/web/test/stripe-guard.test.ts` — 3 tests): blocks `pk_live_`, flags placeholders, accepts `pk_test_`.
@@ -287,3 +287,11 @@
    - Disposable PG16 `pg_dump` / `pg_restore` drill into scratch `coffee_restore_verify_test` (exited `0`, verified applied Drizzle migrations, `55` branches, `160` menu items; scratch DB and dump removed after verification).
 3. **Delivery Playwright Check (`apps/web/e2e/delivery.spec.ts` on non-default port `:5189` -> `:3189`, disposable `coffee_test`)**:
    - `E2E_BASE_URL="http://localhost:5189" SEED_ADMIN_EMAIL=e2e-admin@coffee.local SEED_ADMIN_PASSWORD=password pnpm --filter @coffee/web exec playwright test e2e/delivery.spec.ts --reporter=list`: **3/3 passed (28.5s)** across staff dispatch map/55-branch/reporting tabs (`4.0s`), mobile customer pickup/delivery toggle & pin modal (`10.3s`), and full delivery lifecycle through OwnTracks live map + 6-digit PIN handoff + EN/KM toggle (`13.3s`).
+
+---
+
+## 10. System Overhaul, Unified Baseline & Combo Asset Verification (2026-11-25)
+
+- [x] **Full Backend Suite Against Unified Migration Baseline (`coffee_test` + `coffee_redis`)**: `TEST_DATABASE_URL="postgresql://coffee:coffee@localhost:5432/coffee_test" pnpm --filter @coffee/api test` -> **29 / 29 files, 194 / 194 tests passed** (verifying `0000_unified_baseline.sql` RLS policies/indexes/constraints across disposable DB rehearsals, `/api/media/inline/...`, coarse/fine RBAC, and `translationsJson.kh` CSV export & bilingual search).
+- [x] **Frontend Typecheck, Production Build & Full Suite**: `pnpm --filter @coffee/web typecheck && pnpm --filter @coffee/web build && pnpm --filter @coffee/web test` (`1951 modules transformed`) -> **22 / 22 files, 82 / 82 tests passed** (including `CustomDatePicker` + `CustomTimePicker` inside `ModalDialog`, `EmptyState` centering, `EN/KH` legal & ops UI, combo configurator, reactive skeletons, and zero native `<select>`/`date`/`time` controls).
+- [x] **Asset & Demo Data Seeding (`coffee_dev`)**: `pnpm --filter @coffee/api db:seed-images` seeded **160** drink images, **3** banner images, **4** combo deal images (`kampot-morning-pairing`, `iced-duo-for-two`, `afternoon-matcha-treat`, `workday-bistro-box`), and **44** ingredient images into PostgreSQL cleanly.

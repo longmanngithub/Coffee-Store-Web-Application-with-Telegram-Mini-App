@@ -70,7 +70,7 @@ export const inventoryItems = pgTable(
       .references(() => merchants.id, { onDelete: 'cascade' }),
     itemCode: text('item_code').notNull(),
     name: text('name').notNull(),
-    nameKm: text('name_km'),
+    nameKh: text('name_kh'),
     itemType: text('item_type').$type<InventoryItemType>().notNull().default('ingredient'),
     baseUnit: text('base_unit').$type<RecipeUnit>().notNull().default('g'),
     reorderPoint: doublePrecision('reorder_point').notNull().default(0),
@@ -81,6 +81,9 @@ export const inventoryItems = pgTable(
       .$type<InventoryCostStatus>()
       .notNull()
       .default('unresolved_opening_cost'),
+    imagePath: text('image_path'),
+    notes: text('notes').notNull().default(''),
+    allergenTagsJson: jsonb('allergen_tags_json').$type<string[]>().notNull().default([]),
     isLotTracked: boolean('is_lot_tracked').notNull().default(true),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

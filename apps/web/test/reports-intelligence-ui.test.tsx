@@ -222,7 +222,7 @@ const sampleInvReport: InventoryMarginReportDto = {
     unresolvedOpeningCostLayersCount: 2,
     unresolvedOpeningCostInventoryQuantity: 100,
     warningMessageEn: 'Partial cost coverage (50%): 2 verified orders lack complete FIFO costs.',
-    warningMessageKm: 'ថ្លៃដើមគ្របដណ្តប់ 50% នៃការកម្ម៉ង់។'
+    warningMessageKh: 'ថ្លៃដើមគ្របដណ្តប់ 50% នៃការកម្ម៉ង់។'
   },
   ingredientUsage: [],
   wasteByReason: [],
@@ -260,11 +260,11 @@ const sampleInsufficientForecast: DemandForecastReportDto = {
   totalSampleOrdersCount: 2,
   minimumRequiredDays: 3,
   methodSummaryEn: 'Comparable-weekday mean across trailing 28 ICT days.',
-  methodSummaryKm: 'មធ្យមភាគតាមថ្ងៃប្រហាក់ប្រហែល ២៨ ថ្ងៃ (ICT)។',
+  methodSummaryKh: 'មធ្យមភាគតាមថ្ងៃប្រហាក់ប្រហែល ២៨ ថ្ងៃ (ICT)។',
   dailyForecasts: [],
   hourlyDistribution: [],
   advisoryNotesEn: 'Advisory only: found 1 active business day; at least 3 comparable days required.',
-  advisoryNotesKm: 'សម្រាប់តែការណែនាំ៖ មានទិន្នន័យសកម្មតែ ១ ថ្ងៃប៉ុណ្ណោះ។'
+  advisoryNotesKh: 'សម្រាប់តែការណែនាំ៖ មានទិន្នន័យសកម្មតែ ១ ថ្ងៃប៉ុណ្ណោះ។'
 };
 
 function LocaleSwitchHelper() {
@@ -555,8 +555,8 @@ describe('Domain 7 Reporting & Intelligence UI', () => {
             offset,
             piiRedacted: true,
             columns: [
-              { key: 'localRunDate', labelEn: 'Run Date (ICT)', labelKm: 'ថ្ងៃអនុវត្ត' },
-              { key: 'status', labelEn: 'Status', labelKm: 'ស្ថានភាព' }
+              { key: 'localRunDate', labelEn: 'Run Date (ICT)', labelKh: 'ថ្ងៃអនុវត្ត' },
+              { key: 'status', labelEn: 'Status', labelKh: 'ស្ថានភាព' }
             ],
             rows
           }
@@ -687,5 +687,86 @@ describe('Domain 7 Reporting & Intelligence UI', () => {
     expect(screen.queryByRole('link', { name: 'Reports' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Export CSV' })).not.toBeInTheDocument();
     expect(salesSpy).not.toHaveBeenCalled();
+  });
+
+  it('StaffDashboardPage renders Executive Admin & Floor Operations views plus SSE status, defaulting Baristas to Floor Operations', async () => {
+    const user = userEvent.setup();
+    const baristaStaff: StaffUserDto = {
+      ...ownerStaff,
+      id: 'barista-1',
+      displayName: 'Sokha Barista',
+      role: 'staff',
+      roleKey: 'barista',
+      roleName: 'Barista',
+      permissions: ['orders.read', 'orders.fulfill', 'catalog.availability.toggle']
+    };
+
+    spies.push(
+      vi.spyOn(StaffAuthContextModule, 'useStaffAuth').mockReturnValue({
+        staff: baristaStaff,
+        isLoading: false,
+        login: vi.fn(),
+        logout: vi.fn(),
+        refresh: vi.fn()
+      })
+    );
+    spies.push(
+      vi.spyOn(api.store, 'get').mockResolvedValue({
+        store: {
+          storeName: 'Kampot Coffee',
+          tagline: 'Specialty Pickup',
+          pickupAddress: '#28 Street 306, Phnom Penh',
+          isOpen: true,
+          pickupInstructions: '',
+          operatingHoursText: '',
+          currency: 'USD',
+          updatedAt: nowIso
+        },
+        locations: branchLocations
+      })
+    );
+    const overviewSpy = vi
+      .spyOn(api.staffReports, 'overview')
+      .mockResolvedValue({ overview: { ...sampleOverview, canViewFinancials: false } });
+    const floorOrdersSpy = vi.spyOn(api.staffOrders, 'list').mockResolvedValue({ orders: [] });
+    const cutluySpy = vi.spyOn(api.payments, 'cutluyUsage');
+    spies.push(overviewSpy, floorOrdersSpy, cutluySpy);
+
+    const { unmount } = renderWithApp(<StaffDashboardPage />, '/staff/dashboard');
+
+    // Barista sees Floor Operations directly without Executive Admin toggle or CutLuy API call
+    expect(await screen.findByText('Floor Shift Board')).toBeInTheDocument();
+    expect(screen.getByText('Live Floor Queue')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Executive Admin' })).toBeNull();
+    expect(cutluySpy).not.toHaveBeenCalled();
+    expect(floorOrdersSpy).toHaveBeenCalled();
+    unmount();
+
+    // Owner sees both Executive Admin & Floor Operations toggle + SSE status pill
+    spies.push(
+      vi.spyOn(StaffAuthContextModule, 'useStaffAuth').mockReturnValue({
+        staff: ownerStaff,
+        isLoading: false,
+        login: vi.fn(),
+        logout: vi.fn(),
+        refresh: vi.fn()
+      })
+    );
+    overviewSpy.mockResolvedValue({ overview: sampleOverview });
+    cutluySpy.mockResolvedValue({
+      configured: false,
+      plan: null,
+      limit: null,
+      used: null,
+      remaining: null,
+      periodStart: null,
+      periodEnd: null
+    });
+
+    renderWithApp(<StaffDashboardPage />, '/staff/dashboard');
+    expect(await screen.findByRole('button', { name: 'Executive Admin' })).toBeInTheDocument();
+    const floorBtn = screen.getByRole('button', { name: 'Floor Operations' });
+    await user.click(floorBtn);
+    expect(await screen.findByText('Floor Shift Board')).toBeInTheDocument();
   });
 });

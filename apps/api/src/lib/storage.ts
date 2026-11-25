@@ -54,16 +54,30 @@ export function bufferToImageDataUrl(buffer: Buffer, mimeType: string): string {
  * auto-rotates via EXIF orientation (and strips EXIF GPS/metadata), constrains
  * to <= 1200x1200, and encodes to compact WebP for web & Telegram Mini App loads.
  */
-export async function optimizeParsedImage(parsed: ParsedImageDataUrl): Promise<ParsedImageDataUrl> {
+export async function optimizeParsedImage(
+  parsed: ParsedImageDataUrl,
+  maxDims: { width: number; height: number } = { width: 1200, height: 1200 }
+): Promise<ParsedImageDataUrl> {
   if (parsed.buffer.length <= 256) {
     return parsed;
   }
   try {
+    if (parsed.mimeType === 'image/webp') {
+      const meta = await sharp(parsed.buffer).metadata();
+      if (
+        (meta.width ?? 0) <= maxDims.width &&
+        (meta.height ?? 0) <= maxDims.height &&
+        !meta.exif &&
+        !meta.orientation
+      ) {
+        return parsed;
+      }
+    }
     const webpBuffer = await sharp(parsed.buffer)
       .rotate()
       .resize({
-        width: 1200,
-        height: 1200,
+        width: maxDims.width,
+        height: maxDims.height,
         fit: 'inside',
         withoutEnlargement: true
       })
@@ -80,7 +94,47 @@ export async function optimizeParsedImage(parsed: ParsedImageDataUrl): Promise<P
   }
 }
 
-export type StorageFolder = 'drinks' | 'foods' | 'banners' | 'checklists';
+export type StorageFolder = 'drinks' | 'foods' | 'ingredients' | 'banners' | 'checklists' | 'avatars';
+
+export type InlineImageKind =
+  | 'product'
+  | 'ingredient'
+  | 'banner'
+  | 'bundle'
+  | 'staff-avatar'
+  | 'customer-avatar';
+
+const INLINE_IMAGE_PROXY_PREFIX = '/api/media/inline/';
+
+export function isInlineImageProxyUrl(url: string | null | undefined): boolean {
+  return Boolean(url && url.startsWith(INLINE_IMAGE_PROXY_PREFIX));
+}
+
+/**
+ * Replaces multi-hundred-KB inline `data:image/...` strings in API JSON responses
+ * with a compact, cacheable binary endpoint URL (`/api/media/inline/:kind/:id?v=...`).
+ * External CDN URLs (e.g. Supabase Storage) and static `/images/...` paths pass through untouched.
+ */
+export function toCacheableImageUrl(
+  imagePath: string | null | undefined,
+  kind: InlineImageKind,
+  id: string,
+  updatedAt?: Date | string | null
+): string | null {
+  if (!imagePath) {
+    return null;
+  }
+  const trimmed = imagePath.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (!trimmed.startsWith('data:image/')) {
+    return imagePath;
+  }
+  const parsedTime = updatedAt ? new Date(updatedAt).getTime() : NaN;
+  const version = Number.isFinite(parsedTime) && parsedTime > 0 ? Math.floor(parsedTime) : 1;
+  return `${INLINE_IMAGE_PROXY_PREFIX}${kind}/${encodeURIComponent(id)}?v=${version}`;
+}
 
 /**
  * Uploads base64 Data URLs to Supabase Storage when SUPABASE_URL and
@@ -131,12 +185,15 @@ export async function resolveStorageImagePath(
     return raw;
   }
 
+  const optimizeDims =
+    input.folder === 'banners' ? { width: 1600, height: 900 } : { width: 1200, height: 1200 };
+
   if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
     const parsedLocal = parseImageDataUrl(raw);
     if (!parsedLocal) {
       return raw;
     }
-    const optimizedLocal = await optimizeParsedImage(parsedLocal);
+    const optimizedLocal = await optimizeParsedImage(parsedLocal, optimizeDims);
     return optimizedLocal === parsedLocal
       ? raw
       : bufferToImageDataUrl(optimizedLocal.buffer, optimizedLocal.mimeType);
@@ -146,7 +203,7 @@ export async function resolveStorageImagePath(
   if (!rawParsed) {
     throw new AppError(400, 'INVALID_IMAGE_DATA_URL', 'Uploaded image is not a valid image.');
   }
-  const parsed = await optimizeParsedImage(rawParsed);
+  const parsed = await optimizeParsedImage(rawParsed, optimizeDims);
 
   const folder = input.folder ?? 'drinks';
   const safeSlug =
@@ -180,7 +237,7 @@ export async function resolveStorageImagePath(
     throw new AppError(
       502,
       'STORAGE_UPLOAD_FAILED',
-      `Unable to upload ${folder === 'banners' ? 'banner' : folder === 'foods' ? 'food' : 'drink'} photo to Supabase Storage.`,
+      `Unable to upload ${folder === 'banners' ? 'banner' : folder === 'foods' ? 'food' : folder === 'ingredients' ? 'ingredient' : folder === 'avatars' ? 'profile' : 'drink'} photo to Supabase Storage.`,
       {
         status: response.status,
         detail: detail.slice(0, 300)
@@ -216,6 +273,50 @@ export async function resolveBannerImagePath(
   fetchImpl: typeof fetch = fetch
 ): Promise<string | null> {
   return resolveStorageImagePath(env, { ...input, folder: 'banners' }, fetchImpl);
+}
+
+export async function resolveIngredientImagePath(
+  env: Pick<AppEnv, 'SUPABASE_URL' | 'SUPABASE_SERVICE_ROLE_KEY' | 'SUPABASE_STORAGE_BUCKET'>,
+  input: {
+    merchantId?: string;
+    itemCode: string;
+    imagePath: string | null | undefined;
+    skipUpload?: boolean;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<string | null> {
+  return resolveStorageImagePath(
+    env,
+    {
+      merchantId: input.merchantId,
+      slug: input.itemCode,
+      imagePath: input.imagePath,
+      folder: 'ingredients',
+      skipUpload: input.skipUpload
+    },
+    fetchImpl
+  );
+}
+
+export async function resolveAvatarImagePath(
+  env: Pick<AppEnv, 'SUPABASE_URL' | 'SUPABASE_SERVICE_ROLE_KEY' | 'SUPABASE_STORAGE_BUCKET'>,
+  input: {
+    userId: string;
+    avatarUrl: string | null | undefined;
+    skipUpload?: boolean;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<string | null> {
+  return resolveStorageImagePath(
+    env,
+    {
+      slug: `avatar-${input.userId}`,
+      imagePath: input.avatarUrl,
+      folder: 'avatars',
+      skipUpload: input.skipUpload
+    },
+    fetchImpl
+  );
 }
 
 export interface ResponsiveImageResult {

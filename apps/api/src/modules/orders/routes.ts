@@ -13,8 +13,15 @@ import {
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
 import {
+  menuDiscountRedemptions,
+  menuDiscounts,
   pricingAdjustmentApprovals
 } from '../../db/catalogRecipesSchema.js';
+import {
+  evaluateMenuDiscounts,
+  loadActiveMerchantDiscountRules,
+  loadCustomerDiscountRedemptionCounts
+} from '../catalog/discountEngine.js';
 import { customerDeliveryAddresses } from '../../db/deliveryLogisticsSchema.js';
 import {
   authUsers,
@@ -471,6 +478,8 @@ export function registerOrderRoutes(
             rawBaseUnitPriceCents: loaded.priceable.basePriceCents,
             modifierTotalCents,
             optionCount: itemOpts.length,
+            selectedOptionValueIds: itemOpts.map((o) => o.optionValueId),
+            optionQuantities,
             quantity: item.quantity,
             bundleId: item.bundleId,
             bundleInstanceKey: item.bundleInstanceKey,
@@ -564,6 +573,7 @@ export function registerOrderRoutes(
 
         pricedLines.push({
           productId: loaded.priceable.id,
+          categoryId: loaded.detail.categoryId,
           productName: loaded.priceable.name,
           categorySlug: loaded.detail.categorySlug,
           basePriceCents: unitBaseCents,
@@ -574,8 +584,38 @@ export function registerOrderRoutes(
           bundleNameSnapshot: item.bundleNameSnapshot ?? null,
           bundleSlotNameSnapshot: item.bundleSlotNameSnapshot ?? null,
           allocatedDiscountCentsSnapshot,
+          isBundleItem,
           pricing
         });
+      }
+
+      const activeDiscountRules = await loadActiveMerchantDiscountRules(tx, merchant.merchantId);
+      const customerRedemptions =
+        activeDiscountRules.length > 0
+          ? await loadCustomerDiscountRedemptionCounts(
+              tx,
+              auth.customerId,
+              activeDiscountRules.map((d) => d.id)
+            )
+          : new Map<string, number>();
+
+      const discountEval = evaluateMenuDiscounts({
+        lines: pricedLines.map((l) => ({
+          productId: l.productId,
+          categoryId: l.categoryId,
+          unitTotalCents: l.pricing.unitTotalCents,
+          quantity: l.quantity,
+          isBundleItem: l.isBundleItem
+        })),
+        branchId: selectedLocation?.id ?? null,
+        promoCode: body.promoCode,
+        discounts: activeDiscountRules,
+        customerRedemptionsByDiscountId: customerRedemptions,
+        now
+      });
+
+      if (body.promoCode && discountEval.promoCodeError) {
+        throw badRequest(discountEval.promoCodeError.code, discountEval.promoCodeError.message);
       }
 
       const breakdown = calculateCheckoutBreakdown({
@@ -589,6 +629,8 @@ export function registerOrderRoutes(
         allowTips: pricingCtx.policy.allowTips,
         tipCents: body.tipCents ?? 0,
         manualDiscountCents: approvalRow ? approvalRow.discountCents : 0,
+        menuDiscountCents: discountEval.totalDiscountCents,
+        appliedMenuDiscounts: discountEval.appliedDiscounts,
         deliveryFeeCents,
         adjustmentCode: approvalRow ? approvalRow.code : null,
         exchangeRateKhrPerUsd: pricingCtx.exchangeRate.rate,
@@ -644,6 +686,8 @@ export function registerOrderRoutes(
             allowTips: pricingCtx.policy.allowTips,
             tipCents: body.tipCents ?? 0,
             manualDiscountCents: approvalRow ? approvalRow.discountCents : 0,
+            menuDiscountCents: discountEval.totalDiscountCents,
+            appliedMenuDiscounts: discountEval.appliedDiscounts,
             deliveryFeeCents,
             adjustmentCode: approvalRow ? approvalRow.code : null,
             exchangeRateKhrPerUsd: pricingCtx.exchangeRate.rate,
@@ -716,7 +760,7 @@ export function registerOrderRoutes(
           checkoutCurrency,
           checkoutTotalMinor: finalCheckoutTotalMinor,
           exchangeRateKhrPerUsd: checkoutCurrency === 'KHR' ? pricingCtx.exchangeRate.rate : null,
-          discountCents: breakdown.manualDiscountCents,
+          discountCents: breakdown.manualDiscountCents + (breakdown.menuDiscountCents ?? 0),
           serviceChargeCents: breakdown.serviceChargeCents,
           exclusiveTaxCents: breakdown.exclusiveTaxCents,
           inclusiveTaxCents: breakdown.inclusiveTaxCents,
@@ -760,6 +804,47 @@ export function registerOrderRoutes(
             'Discount approval code was consumed by another order.'
           );
         }
+      }
+
+      if (discountEval.appliedDiscounts.length > 0 && insertedOrder) {
+        const discountIds = discountEval.appliedDiscounts.map((d) => d.discountId);
+        const lockedDiscounts = await tx
+          .select()
+          .from(menuDiscounts)
+          .where(inArray(menuDiscounts.id, discountIds))
+          .for('update');
+        const lockedById = new Map(lockedDiscounts.map((r) => [r.id, r]));
+
+        for (const applied of discountEval.appliedDiscounts) {
+          const lockedRule = lockedById.get(applied.discountId);
+          if (
+            lockedRule &&
+            lockedRule.maxRedemptions !== null &&
+            lockedRule.redemptionCount >= lockedRule.maxRedemptions
+          ) {
+            throw conflict(
+              'PROMO_LIMIT_REACHED',
+              `Discount "${applied.name}" has reached its redemption cap.`
+            );
+          }
+          await tx
+            .update(menuDiscounts)
+            .set({
+              redemptionCount: sql`${menuDiscounts.redemptionCount} + 1`,
+              updatedAt: now
+            })
+            .where(eq(menuDiscounts.id, applied.discountId));
+        }
+
+        await tx.insert(menuDiscountRedemptions).values(
+          discountEval.appliedDiscounts.map((d) => ({
+            merchantId: merchant.merchantId,
+            discountId: d.discountId,
+            orderId: insertedOrder.id,
+            customerId: auth.customerId,
+            discountCents: d.discountCents
+          }))
+        );
       }
 
       await tx

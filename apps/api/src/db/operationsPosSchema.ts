@@ -347,7 +347,7 @@ export const posCashMovements = pgTable(
       .where(sql`${t.passPurchaseId} IS NOT NULL AND ${t.movementType} = 'cash_refund'`),
     check(
       'pos_cash_movements_type_check',
-      sql`${t.movementType} IN ('opening_float', 'cash_sale', 'cash_refund', 'paid_in', 'paid_out', 'drop_to_safe')`
+      sql`${t.movementType} IN ('opening_float', 'cash_sale', 'cash_refund', 'paid_in', 'paid_out', 'drop_to_safe', 'cod_driver_handover')`
     )
   ]
 ).enableRLS();

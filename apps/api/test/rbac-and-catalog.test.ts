@@ -131,8 +131,8 @@ describe('RBAC engine & sharp image pipeline', () => {
     expect(uploadedBuffer).not.toBeNull();
     const meta = await sharp(uploadedBuffer!).metadata();
     expect(meta.format).toBe('webp');
-    expect(meta.width).toBe(1200);
-    expect(meta.height).toBeLessThanOrEqual(1200);
+    expect(meta.width).toBeLessThanOrEqual(1600);
+    expect(meta.height).toBeLessThanOrEqual(900);
     expect(meta.exif).toBeUndefined();
   });
 

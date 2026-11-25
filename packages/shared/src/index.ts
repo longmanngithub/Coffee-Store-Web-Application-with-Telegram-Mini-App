@@ -1,3 +1,4 @@
+export * from './bom.js';
 export * from './enums.js';
 export * from './eta.js';
 export * from './i18n.js';

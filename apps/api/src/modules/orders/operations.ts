@@ -202,18 +202,18 @@ export async function evaluateBranchCapacity(
   let throttleStatus: BranchCapacityStatusDto['throttleStatus'] = 'normal';
   let estimatedLeadTimeMinutes = config.baseLeadTimeMinutes + Math.floor(activeOrdersCount * 1.5);
   let customerFeedbackEn = `Ready in ~${estimatedLeadTimeMinutes} mins (ASAP counter pickup).`;
-  let customerFeedbackKm = `រួចរាល់ក្នុង ~${estimatedLeadTimeMinutes} នាទី (មកទទួលផ្ទាល់)។`;
+  let customerFeedbackKh = `រួចរាល់ក្នុង ~${estimatedLeadTimeMinutes} នាទី (មកទទួលផ្ទាល់)។`;
 
   if (!branch.isOpen) {
     throttleStatus = 'closed';
     customerFeedbackEn = `${branch.name} is currently closed for pickup orders.`;
-    customerFeedbackKm = `សាខា ${branch.name} បិទទទួលការកម្ម៉ង់បណ្តោះអាសន្ន។`;
+    customerFeedbackKh = `សាខា ${branch.name} បិទទទួលការកម្ម៉ង់បណ្តោះអាសន្ន។`;
   } else if (effectivePaused) {
     throttleStatus = 'paused';
     customerFeedbackEn = config.pauseReason
       ? `${branch.name} ordering paused: ${config.pauseReason}`
       : `${branch.name} is temporarily paused for pickup orders.`;
-    customerFeedbackKm = config.pauseReason
+    customerFeedbackKh = config.pauseReason
       ? `ផ្អាកទទួលការកម្ម៉ង់នៅ ${branch.name}៖ ${config.pauseReason}`
       : `សាខា ${branch.name} ផ្អាកទទួលការកម្ម៉ង់បណ្តោះអាសន្ន។`;
   } else if (
@@ -224,12 +224,12 @@ export async function evaluateBranchCapacity(
     throttleStatus = 'at_capacity';
     estimatedLeadTimeMinutes += config.throttleExtraMinutes;
     customerFeedbackEn = `${branch.name} is currently at full bar capacity (${activeOrdersCount}/${config.maxConcurrentOrders} orders). Please wait briefly or choose a nearby branch.`;
-    customerFeedbackKm = `សាខា ${branch.name} កំពុងមមាញឹកខ្លាំងពេញសមត្ថភាព (${activeOrdersCount}/${config.maxConcurrentOrders})។ សូមរង់ចាំបន្តិច ឬជ្រើសរើសសាខាជិតបំផុត។`;
+    customerFeedbackKh = `សាខា ${branch.name} កំពុងមមាញឹកខ្លាំងពេញសមត្ថភាព (${activeOrdersCount}/${config.maxConcurrentOrders})។ សូមរង់ចាំបន្តិច ឬជ្រើសរើសសាខាជិតបំផុត។`;
   } else if (loadPct >= config.throttleThresholdPct) {
     throttleStatus = 'throttled';
     estimatedLeadTimeMinutes += config.throttleExtraMinutes;
     customerFeedbackEn = `High rush at ${branch.name} — ASAP prep time extended to ~${estimatedLeadTimeMinutes} mins.`;
-    customerFeedbackKm = `សាខា ${branch.name} កំពុងមមាញឹក — ពេលវេលារៀបចំ ~${estimatedLeadTimeMinutes} នាទី។`;
+    customerFeedbackKh = `សាខា ${branch.name} កំពុងមមាញឹក — ពេលវេលារៀបចំ ~${estimatedLeadTimeMinutes} នាទី។`;
   }
 
   return {
@@ -252,7 +252,7 @@ export async function evaluateBranchCapacity(
     throttleExtraMinutes: config.throttleExtraMinutes,
     estimatedLeadTimeMinutes,
     customerFeedbackEn,
-    customerFeedbackKm
+    customerFeedbackKh
   };
 }
 

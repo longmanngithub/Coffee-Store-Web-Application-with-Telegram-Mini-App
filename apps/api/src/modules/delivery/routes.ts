@@ -16,6 +16,7 @@ import {
   deliveryReturnSchema,
   driverStatusAdvanceSchema,
   pairTrackingDeviceSchema,
+  redeemDriverOnboardSchema,
   reissueDeliveryPinSchema,
   reviewDriverExpenseSchema,
   toBranchLocalDate,
@@ -26,11 +27,13 @@ import {
   updateMerchantDeliveryDefaultsSchema,
   updateVehicleSchema,
   upsertDriverProfileSchema,
+  verifyCodHandoverSchema,
   verifyDeliveryPinSchema
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { membershipBranchScopes, merchantMemberships } from '../../db/platformTenancySchema.js';
+import { membershipBranchScopes, merchantMemberships, paymentVerifications } from '../../db/platformTenancySchema.js';
+import { posCashMovements, posRegisterSessions } from '../../db/operationsPosSchema.js';
 import { staffPrivateMediaFiles } from '../../db/staffOpsSchema.js';
 import {
   branchDeliveryConfigs,
@@ -51,8 +54,12 @@ import {
   cartItems,
   carts,
   orders,
+  orderStatusEvents,
+  payments,
   pickupLocations
 } from '../../db/schema.js';
+import { finalizePassAndLoyaltyForOrderMilestone } from '../loyalty/service.js';
+import { ensureOrderReceiptSnapshot } from '../orders/operations.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import type { EmailSender } from '../../lib/email.js';
 import { badRequest, conflict, forbidden, notFound, unauthorized } from '../../lib/errors.js';
@@ -77,10 +84,12 @@ import {
 import {
   assertCanManageMemberInScope,
   evaluateDriverEligibility,
+  generateDriverOnboardingQr,
   getBranchDeliveryConfigs,
   getBranchDeliveryReadiness,
   listBranchDriversWithEligibility,
   pairDriverTrackingDevice,
+  redeemDriverOnboardingToken,
   reviewDriverExpense,
   revokeDriverTrackingDevice,
   savePrivateDeliveryMedia
@@ -1326,6 +1335,8 @@ export function registerDeliveryRoutes(
         driverMembershipId: scoped.access.membershipId,
         actorUserId: scoped.staff.staffUserId,
         note: body.note,
+        codCollectedConfirmed: body.codCollectedConfirmed,
+        codCollectedAmountCents: body.codCollectedAmountCents,
         allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
         realtimeHub,
         telegramNotifier,
@@ -1663,6 +1674,237 @@ export function registerDeliveryRoutes(
     });
     return reply.status(201).send(paired);
   });
+
+  fastify.post<{ Params: { membershipId: string } }>(
+    '/api/staff/delivery/drivers/:membershipId/onboarding-qr',
+    async (request, reply) => {
+      const membershipId = parseUuid(request.params.membershipId, 'membershipId');
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'delivery.fleet.manage'
+      });
+      if (!scoped) return;
+      const headerOrigin =
+        typeof request.headers.origin === 'string' && request.headers.origin.startsWith('http')
+          ? request.headers.origin
+          : null;
+      const originBaseUrl =
+        headerOrigin ||
+        telegramAppBaseUrl ||
+        env.FRONTEND_ORIGINS[0] ||
+        'http://localhost:5173';
+
+      const qr = await generateDriverOnboardingQr(db, {
+        merchantId: scoped.merchant.merchantId,
+        membershipId,
+        access: scoped.access,
+        actorUserId: scoped.staff.staffUserId,
+        originBaseUrl
+      });
+      return { qr };
+    }
+  );
+
+  fastify.post(
+    '/api/staff/auth/driver-onboard/redeem',
+    {
+      config: {
+        rateLimit: {
+          max: 20,
+          timeWindow: '5 minutes'
+        }
+      }
+    },
+    async (request, reply) => {
+      const body = parseBody(redeemDriverOnboardSchema, request.body);
+      const redeemed = await redeemDriverOnboardingToken(db, betterAuth, {
+        rawToken: body.token
+      });
+
+      const attrs = redeemed.cookieAttributes;
+      reply.setCookie(redeemed.cookieName, redeemed.signedCookieValue, {
+        httpOnly: attrs.httpOnly ?? true,
+        sameSite:
+          attrs.sameSite === 'none' || attrs.sameSite === 'strict' ? attrs.sameSite : 'lax',
+        secure: attrs.secure ?? env.COOKIE_SECURE,
+        path: attrs.path ?? '/',
+        ...(typeof attrs.maxAge === 'number' ? { maxAge: attrs.maxAge } : {})
+      });
+
+      return {
+        ok: true,
+        redirectPath: redeemed.redirectPath,
+        displayName: redeemed.displayName,
+        membershipId: redeemed.membershipId
+      };
+    }
+  );
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/staff/delivery/cod/:orderId/verify-handover',
+    async (request, reply) => {
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: 'payments.verify'
+      });
+      if (!scoped) return;
+      const body = parseBody(verifyCodHandoverSchema, request.body);
+
+      const txRes = await db.transaction(async (tx) => {
+        const [orderRow] = await tx
+          .select()
+          .from(orders)
+          .where(and(eq(orders.id, orderId), eq(orders.merchantId, scoped.merchant.merchantId)))
+          .for('update')
+          .limit(1);
+
+        if (!orderRow || !canAccessBranch(scoped.access, orderRow.pickupLocationId)) {
+          throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+        }
+        if (!orderRow.isCod) {
+          throw badRequest('NOT_COD_ORDER', 'Order is not a Cash on Delivery order.');
+        }
+        if (orderRow.codStatus === 'handed_over_verified' && orderRow.verificationStatus === 'staff_verified') {
+          return { orderRow, idempotent: true as const };
+        }
+
+        const expectedCents = orderRow.codAmountCents || orderRow.totalCents;
+        const isDiscrepancy = Boolean(body.markDiscrepancy) || body.receivedAmountCents !== expectedCents;
+        const nextCodStatus = isDiscrepancy ? 'discrepancy' : 'handed_over_verified';
+        const now = new Date();
+
+        const [latestPayment] = await tx
+          .select()
+          .from(payments)
+          .where(eq(payments.orderId, orderRow.id))
+          .orderBy(desc(payments.createdAt))
+          .limit(1);
+
+        if (latestPayment) {
+          await tx
+            .update(payments)
+            .set({
+              status: 'succeeded',
+              paymentClassification: 'real_external',
+              verificationStatus: 'staff_verified',
+              verifiedByUserId: scoped.staff.staffUserId,
+              verifiedAt: now,
+              updatedAt: now
+            })
+            .where(eq(payments.id, latestPayment.id));
+        }
+
+        const [updatedOrder] = await tx
+          .update(orders)
+          .set({
+            paidAt: orderRow.paidAt ?? now,
+            paymentClassification: 'real_external',
+            verificationStatus: 'staff_verified',
+            verifiedByUserId: scoped.staff.staffUserId,
+            verifiedAt: now,
+            codStatus: nextCodStatus,
+            codSettledAt: now,
+            codSettledByUserId: scoped.staff.staffUserId,
+            codRegisterSessionId: body.registerSessionId ?? null,
+            codNotes: body.note ?? orderRow.codNotes,
+            updatedAt: now
+          })
+          .where(eq(orders.id, orderRow.id))
+          .returning();
+
+        await tx.insert(paymentVerifications).values({
+          merchantId: scoped.merchant.merchantId,
+          orderId: orderRow.id,
+          paymentId: latestPayment?.id ?? null,
+          action: 'verify_real',
+          method: 'cash',
+          classification: 'real_external',
+          verificationStatus: 'staff_verified',
+          amountCents: body.receivedAmountCents,
+          currency: orderRow.currency,
+          externalReference: `COD-HANDOVER-${orderRow.orderNumber}`,
+          note:
+            body.note ??
+            `COD driver cash handover verified (${nextCodStatus}, expected $${(expectedCents / 100).toFixed(2)}, received $${(body.receivedAmountCents / 100).toFixed(2)})`,
+          actorUserId: scoped.staff.staffUserId
+        });
+
+        let targetRegId = body.registerSessionId ?? null;
+        if (!targetRegId && orderRow.pickupLocationId) {
+          const [openReg] = await tx
+            .select({ id: posRegisterSessions.id })
+            .from(posRegisterSessions)
+            .where(
+              and(
+                eq(posRegisterSessions.merchantId, scoped.merchant.merchantId),
+                eq(posRegisterSessions.branchId, orderRow.pickupLocationId),
+                eq(posRegisterSessions.status, 'open')
+              )
+            )
+            .orderBy(desc(posRegisterSessions.openedAt))
+            .limit(1);
+          targetRegId = openReg?.id ?? null;
+        }
+
+        if (targetRegId && orderRow.pickupLocationId && body.receivedAmountCents > 0) {
+          await tx
+            .insert(posCashMovements)
+            .values({
+              merchantId: scoped.merchant.merchantId,
+              sessionId: targetRegId,
+              branchId: orderRow.pickupLocationId,
+              orderId: orderRow.id,
+              movementType: 'cod_driver_handover',
+              amountCents: body.receivedAmountCents,
+              currency: orderRow.currency,
+              reason: `Driver COD handover for ${orderRow.orderNumber}`,
+              actorUserId: scoped.staff.staffUserId
+            })
+            .onConflictDoNothing();
+        }
+
+        await ensureOrderReceiptSnapshot(tx, {
+          merchantId: scoped.merchant.merchantId,
+          orderId: orderRow.id,
+          documentType: 'receipt',
+          issuedByUserId: scoped.staff.staffUserId
+        });
+
+        await finalizePassAndLoyaltyForOrderMilestone(tx, {
+          merchantId: scoped.merchant.merchantId,
+          orderId: orderRow.id,
+          milestone: 'paid',
+          actorUserId: scoped.staff.staffUserId,
+          allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
+          now
+        });
+
+        if (orderRow.status === 'completed') {
+          await finalizePassAndLoyaltyForOrderMilestone(tx, {
+            merchantId: scoped.merchant.merchantId,
+            orderId: orderRow.id,
+            milestone: 'verified_pickup',
+            actorUserId: scoped.staff.staffUserId,
+            allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
+            now
+          });
+        }
+
+        await tx.insert(orderStatusEvents).values({
+          merchantId: scoped.merchant.merchantId,
+          orderId: orderRow.id,
+          fromStatus: orderRow.status,
+          toStatus: orderRow.status,
+          actorType: 'staff',
+          actorId: scoped.staff.staffUserId,
+          note: `COD driver cash handover ${isDiscrepancy ? 'recorded with discrepancy' : 'verified'} ($${(body.receivedAmountCents / 100).toFixed(2)})`
+        });
+
+        return { orderRow: updatedOrder!, idempotent: false as const };
+      });
+
+      return { order: txRes.orderRow, idempotentReplay: txRes.idempotent };
+    }
+  );
 
   fastify.post<{ Params: { deviceId: string } }>(
     '/api/staff/delivery/devices/:deviceId/revoke',

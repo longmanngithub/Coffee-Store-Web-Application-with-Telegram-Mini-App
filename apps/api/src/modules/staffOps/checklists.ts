@@ -35,7 +35,6 @@ import {
 import {
   mediaAssets,
   productBundles,
-  storefrontCollections,
   storefrontPages
 } from '../../db/catalogRecipesSchema.js';
 import {
@@ -160,7 +159,7 @@ async function mapTemplateDtos(
       branchId: t.branchId,
       code: t.code,
       title: t.title,
-      titleKm: t.titleKm,
+      titleKh: t.titleKh,
       checklistType: t.checklistType,
       recurrenceRule: t.recurrenceRule,
       dueTimeLocal: t.dueTimeLocal,
@@ -173,7 +172,7 @@ async function mapTemplateDtos(
             templateId: latest.templateId,
             versionNumber: latest.versionNumber,
             sopBodyEn: latest.sopBodyEn,
-            sopBodyKm: latest.sopBodyKm,
+            sopBodyKh: latest.sopBodyKh,
             items: Array.isArray(latest.itemsJson) ? latest.itemsJson : [],
             publishedAt: latest.publishedAt.toISOString(),
             publishedByUserId: latest.publishedByUserId
@@ -228,7 +227,7 @@ async function mapRunDtos(
       runId: item.runId,
       itemKey: item.itemKey,
       labelSnapshot: item.labelSnapshot,
-      labelKmSnapshot: item.labelKmSnapshot,
+      labelKhSnapshot: item.labelKhSnapshot,
       requiresEvidence: item.requiresEvidence,
       isCompleted: item.isCompleted,
       completedByUserId: item.completedByUserId,
@@ -271,12 +270,12 @@ async function mapRunDtos(
       branchName: branchMap.get(r.branchId) ?? 'Kampot Coffee Branch',
       templateId: r.templateId,
       templateTitle: tpl?.title ?? 'Operating Checklist',
-      templateTitleKm: tpl?.titleKm ?? null,
+      templateTitleKh: tpl?.titleKh ?? null,
       checklistType: tpl?.checklistType ?? 'opening',
       templateVersionId: r.templateVersionId,
       templateVersionNumber: r.templateVersionNumber,
       sopBodyEnSnapshot: r.sopBodyEnSnapshot,
-      sopBodyKmSnapshot: r.sopBodyKmSnapshot,
+      sopBodyKhSnapshot: r.sopBodyKhSnapshot,
       shiftId: r.shiftId,
       assignedMembershipId: r.assignedMembershipId,
       assignedStaffName: r.assignedMembershipId
@@ -516,7 +515,7 @@ export async function generateDueChecklistRuns(
               templateVersionId: latestVer.id,
               templateVersionNumber: latestVer.versionNumber,
               sopBodyEnSnapshot: latestVer.sopBodyEn,
-              sopBodyKmSnapshot: latestVer.sopBodyKm,
+              sopBodyKhSnapshot: latestVer.sopBodyKh,
               shiftId: slot.shiftId,
               assignedMembershipId: slot.assignedMembershipId,
               localRunDate,
@@ -539,7 +538,7 @@ export async function generateDueChecklistRuns(
                 runId: inserted.id,
                 itemKey: item.itemKey,
                 labelSnapshot: item.label,
-                labelKmSnapshot: item.labelKm ?? null,
+                labelKhSnapshot: item.labelKh ?? null,
                 requiresEvidence: Boolean(item.requiresEvidence),
                 isCompleted: false,
                 sortOrder: item.sortOrder ?? idx + 1
@@ -637,7 +636,7 @@ export async function sweepMissedChecklistRuns(
 
     const tplIds = Array.from(new Set(overdueRuns.map((r) => r.templateId)));
     const tplRows = await tx
-      .select({ id: checklistTemplates.id, title: checklistTemplates.title, titleKm: checklistTemplates.titleKm })
+      .select({ id: checklistTemplates.id, title: checklistTemplates.title, titleKh: checklistTemplates.titleKh })
       .from(checklistTemplates)
       .where(inArray(checklistTemplates.id, tplIds));
     const tplById = new Map(tplRows.map((t) => [t.id, t]));
@@ -672,7 +671,7 @@ export async function sweepMissedChecklistRuns(
       const tpl = tplById.get(updatedRun.templateId);
       const branchName = branchNameMap.get(updatedRun.branchId) ?? 'Kampot Coffee Branch';
       const msgEn = `${branchName}: "${tpl?.title ?? 'Checklist'}" (${updatedRun.localRunDate}, v${updatedRun.templateVersionNumber}) missed its ${updatedRun.dueAt.toISOString()} deadline.`;
-      const msgKm = `${branchName}: "${tpl?.titleKm ?? tpl?.title ?? 'បញ្ជីត្រួតពិនិត្យ'}" (${updatedRun.localRunDate}) ហួសកាលកំណត់ ${updatedRun.dueAt.toISOString()}។`;
+      const msgKh = `${branchName}: "${tpl?.titleKh ?? tpl?.title ?? 'បញ្ជីត្រួតពិនិត្យ'}" (${updatedRun.localRunDate}) ហួសកាលកំណត់ ${updatedRun.dueAt.toISOString()}។`;
 
       for (const mgr of managers) {
         const dedupeKey = `checklist_missed:${updatedRun.id}:${mgr.membershipId}`;
@@ -687,7 +686,7 @@ export async function sweepMissedChecklistRuns(
             recipientMembershipId: mgr.membershipId,
             title: `Overdue SOP: ${tpl?.title ?? 'Checklist'}`,
             message: msgEn,
-            messageKm: msgKm,
+            messageKh: msgKh,
             dedupeKey
           })
           .onConflictDoNothing()
@@ -833,7 +832,7 @@ export function registerStaffOpsChecklistRoutes(
             branchId: body.branchId ?? null,
             code: body.code.toLowerCase(),
             title: body.title,
-            titleKm: body.titleKm ?? null,
+            titleKh: body.titleKh ?? null,
             checklistType: body.checklistType,
             recurrenceRule: body.recurrenceRule,
             dueTimeLocal: body.dueTimeLocal,
@@ -848,7 +847,7 @@ export function registerStaffOpsChecklistRoutes(
           templateId: tpl!.id,
           versionNumber: 1,
           sopBodyEn: body.sopBodyEn,
-          sopBodyKm: body.sopBodyKm ?? null,
+          sopBodyKh: body.sopBodyKh ?? null,
           itemsJson: body.items,
           publishedByUserId: scoped.staff.staffUserId
         });
@@ -913,7 +912,7 @@ export function registerStaffOpsChecklistRoutes(
         .set({
           ...(body.branchId !== undefined ? { branchId: body.branchId } : {}),
           ...(body.title !== undefined ? { title: body.title } : {}),
-          ...(body.titleKm !== undefined ? { titleKm: body.titleKm } : {}),
+          ...(body.titleKh !== undefined ? { titleKh: body.titleKh } : {}),
           ...(body.checklistType !== undefined ? { checklistType: body.checklistType } : {}),
           ...(body.recurrenceRule !== undefined ? { recurrenceRule: body.recurrenceRule } : {}),
           ...(body.dueTimeLocal !== undefined ? { dueTimeLocal: body.dueTimeLocal } : {}),
@@ -987,7 +986,7 @@ export function registerStaffOpsChecklistRoutes(
           templateId,
           versionNumber: nextVer,
           sopBodyEn: body.sopBodyEn,
-          sopBodyKm: body.sopBodyKm ?? null,
+          sopBodyKh: body.sopBodyKh ?? null,
           itemsJson: body.items,
           publishedByUserId: scoped.staff.staffUserId
         });
@@ -1145,7 +1144,7 @@ export function registerStaffOpsChecklistRoutes(
           templateVersionId: latestVer.id,
           templateVersionNumber: latestVer.versionNumber,
           sopBodyEnSnapshot: latestVer.sopBodyEn,
-          sopBodyKmSnapshot: latestVer.sopBodyKm,
+          sopBodyKhSnapshot: latestVer.sopBodyKh,
           shiftId: body.shiftId ?? null,
           assignedMembershipId: body.assignedMembershipId ?? scoped.access.membershipId,
           localRunDate,
@@ -1162,7 +1161,7 @@ export function registerStaffOpsChecklistRoutes(
             runId: run!.id,
             itemKey: item.itemKey,
             labelSnapshot: item.label,
-            labelKmSnapshot: item.labelKm ?? null,
+            labelKhSnapshot: item.labelKh ?? null,
             requiresEvidence: Boolean(item.requiresEvidence),
             isCompleted: false,
             sortOrder: item.sortOrder ?? idx + 1
@@ -1515,7 +1514,6 @@ export function registerStaffOpsChecklistRoutes(
       prodRows,
       bannerRows,
       bundleRows,
-      colRows,
       pageRows,
       assetRows,
       itemRows,
@@ -1538,16 +1536,6 @@ export function registerStaffOpsChecklistRoutes(
         .select({ id: productBundles.id, name: productBundles.name, imagePath: productBundles.imagePath })
         .from(productBundles)
         .where(eq(productBundles.merchantId, params.merchantId)),
-      db
-        .select({
-          id: storefrontCollections.id,
-          title: storefrontCollections.title,
-          heroMediaAssetId: storefrontCollections.heroMediaAssetId,
-          heroImagePath: storefrontCollections.heroImagePath,
-          seoMetaJson: storefrontCollections.seoMetaJson
-        })
-        .from(storefrontCollections)
-        .where(eq(storefrontCollections.merchantId, params.merchantId)),
       db
         .select({
           id: storefrontPages.id,
@@ -1612,28 +1600,6 @@ export function registerStaffOpsChecklistRoutes(
           sourceId: pb.id,
           field: 'imagePath',
           label: pb.name
-        });
-      }
-    }
-    for (const c of colRows) {
-      if (
-        c.heroMediaAssetId === params.excludeAssetId ||
-        matchesLegacyEvidenceUrl(c.heroImagePath, params.legacyUrl)
-      ) {
-        refs.push({
-          sourceType: 'storefront_collections',
-          sourceId: c.id,
-          field:
-            c.heroMediaAssetId === params.excludeAssetId ? 'heroMediaAssetId' : 'heroImagePath',
-          label: c.title
-        });
-      }
-      if (matchesLegacyEvidenceUrl(c.seoMetaJson?.ogImageUrl, params.legacyUrl)) {
-        refs.push({
-          sourceType: 'storefront_collections',
-          sourceId: c.id,
-          field: 'seoMetaJson.ogImageUrl',
-          label: c.title
         });
       }
     }
@@ -1761,6 +1727,20 @@ export function registerStaffOpsChecklistRoutes(
           'EVIDENCE_BRANCH_OWNERSHIP_UNRESOLVED',
           'Checklist evidence with missing or ambiguous branch ownership cannot be served until an authorized manager assigns its owning branch.'
         );
+      }
+
+      const [linkedChecklistItem] = await db
+        .select({ id: checklistRunItems.id })
+        .from(checklistRunItems)
+        .where(
+          and(
+            eq(checklistRunItems.merchantId, merchantId),
+            eq(checklistRunItems.evidenceMediaAssetId, assetId)
+          )
+        )
+        .limit(1);
+      if (!linkedChecklistItem) {
+        throw notFound('CHECKLIST_EVIDENCE_NOT_FOUND', 'Private checklist evidence not found.');
       }
 
       canActorAccessBranchOrThrow(scoped.access, priv.branchId);
@@ -2701,7 +2681,7 @@ export function registerStaffOpsChecklistRoutes(
         recipientMembershipId: r.recipientMembershipId,
         title: r.title,
         message: r.message,
-        messageKm: r.messageKm,
+        messageKh: r.messageKh,
         dedupeKey: r.dedupeKey,
         notificationDeliveryId: r.notificationDeliveryId,
         readAt: r.readAt?.toISOString() ?? null,

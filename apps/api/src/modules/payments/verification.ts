@@ -130,11 +130,11 @@ export async function verifyOrderPayment(
       .orderBy(desc(payments.createdAt))
       .limit(1);
 
-    if (order.paymentClassification === 'simulated_sandbox' || latestPayment?.provider === 'stripe') {
+    if (order.paymentClassification === 'simulated_sandbox') {
       throw new PaymentVerificationError(
         409,
         'SANDBOX_CANNOT_BE_VERIFIED',
-        'Stripe Sandbox payments are test simulations and can never be verified as real revenue.'
+        'Simulated sandbox test payments can never be verified as real revenue.'
       );
     }
 

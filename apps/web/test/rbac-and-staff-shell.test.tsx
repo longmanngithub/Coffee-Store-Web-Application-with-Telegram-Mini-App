@@ -387,12 +387,12 @@ describe('Domain 1 tenant routing & receipt classification UI', () => {
     expect(screen.getAllByText('Owner').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('MERCHANT_OWNER')).toBeNull();
 
-    // Collapsing desktop sidebar reveals the floating bottom-left Show Sidebar button
+    // Collapsing desktop sidebar reveals the vertically centered protruding Show Sidebar handle
     await userEvent.setup().click(screen.getByRole('button', { name: 'Hide sidebar' }));
     const showBtn = screen.getByRole('button', { name: 'Show sidebar' });
     expect(showBtn).toBeInTheDocument();
-    expect(showBtn.className).toContain('bottom-5');
-    expect(showBtn.className).toContain('left-5');
+    expect(showBtn.className).toContain('top-1/2');
+    expect(showBtn.className).toContain('-translate-y-1/2');
     storeSpy.mockRestore();
   });
 
@@ -407,14 +407,14 @@ describe('Domain 1 tenant routing & receipt classification UI', () => {
         basePriceCents: 450,
         temperatureMode: 'iced_only',
         isAvailable: true,
-        nameKm: 'ឡាតេកំពត',
-        descriptionKm: 'ឡាតេស្ករត្នោតទឹកកក'
+        nameKh: 'ឡាតេកំពត',
+        descriptionKh: 'ឡាតេស្ករត្នោតទឹកកក'
       }
     ]);
     const parsed = parseCatalogCsvText(csv);
     expect(parsed.errors).toHaveLength(0);
     expect(parsed.rows).toHaveLength(1);
-    expect(parsed.rows[0]?.nameKm).toBe('ឡាតេកំពត');
+    expect(parsed.rows[0]?.nameKh).toBe('ឡាតេកំពត');
     expect(parsed.rows[0]?.basePriceCents).toBe(450);
 
     const { container } = render(

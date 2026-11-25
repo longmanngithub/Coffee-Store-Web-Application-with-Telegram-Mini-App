@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 export interface UseInfiniteScrollOptions {
   initialCount?: number;
   step?: number;
   resetKey?: string;
   rootMargin?: string;
+  scrollRootRef?: React.RefObject<HTMLElement | null>;
 }
 
 export function useInfiniteScroll<T>(
@@ -15,11 +16,16 @@ export function useInfiniteScroll<T>(
     initialCount = 24,
     step = 24,
     resetKey = '',
-    rootMargin = '320px 0px'
+    rootMargin = '280px 0px',
+    scrollRootRef
   } = options;
 
   const [visibleCount, setVisibleCount] = useState(initialCount);
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null);
+
+  const sentinelRef = useCallback((node: HTMLDivElement | null) => {
+    setSentinelNode(node);
+  }, []);
 
   useEffect(() => {
     setVisibleCount(initialCount);
@@ -33,11 +39,7 @@ export function useInfiniteScroll<T>(
   }, [items.length, step]);
 
   useEffect(() => {
-    if (!hasMore || typeof IntersectionObserver === 'undefined') {
-      return;
-    }
-    const node = sentinelRef.current;
-    if (!node) {
+    if (!hasMore || typeof IntersectionObserver === 'undefined' || !sentinelNode) {
       return;
     }
 
@@ -47,12 +49,15 @@ export function useInfiniteScroll<T>(
           setVisibleCount((prev) => Math.min(items.length, prev + step));
         }
       },
-      { rootMargin }
+      {
+        root: scrollRootRef?.current ?? null,
+        rootMargin
+      }
     );
 
-    observer.observe(node);
+    observer.observe(sentinelNode);
     return () => observer.disconnect();
-  }, [hasMore, items.length, step, rootMargin, visibleCount]);
+  }, [hasMore, items.length, step, rootMargin, scrollRootRef, visibleCount, sentinelNode]);
 
   const visibleItems = useMemo(
     () => items.slice(0, visibleCount),
@@ -77,7 +82,7 @@ export function InfiniteScrollSentinel({
 }: {
   hasMore: boolean;
   remainingCount: number;
-  sentinelRef: React.RefObject<HTMLDivElement | null>;
+  sentinelRef: React.Ref<HTMLDivElement>;
   onLoadMore: () => void;
   itemLabel?: string;
 }) {

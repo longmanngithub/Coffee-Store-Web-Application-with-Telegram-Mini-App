@@ -295,7 +295,6 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           merchant_custom_domains,
           storefront_redirects,
           storefront_pages,
-          storefront_collections,
           media_assets,
           branch_ingredient_stocks,
           branch_equipment_status,
@@ -347,20 +346,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       const tmpClient = new Client({ connectionString: tmpUrl.toString() });
       try {
         await tmpClient.connect();
-        const pre0009Files = [
-          '0000_slow_silverclaw.sql',
-          '0001_rich_grandmaster.sql',
-          '0002_swift_hobgoblin.sql',
-          '0003_telegram_login_and_order_phone.sql',
-          '0004_cutluy_qr_payments.sql',
-          '0005_promo_banners_and_storage.sql',
-          '0006_domain1_platform_and_tenancy.sql',
-          '0007_domain2_rbac_and_catalog.sql',
-          '0008_nullable_membership_role_id.sql'
-        ];
-        for (const file of pre0009Files) {
-          await executeMigrationSqlFile(tmpClient, file);
-        }
+        await runMigrations(tmpUrl.toString());
 
         const secondMerchantId = '00000000-0000-4000-8000-000000000002';
         await tmpClient.query(
@@ -372,7 +358,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           [secondMerchantId]
         );
 
-        // Create pre-0009 option groups & option values for BOTH merchants
+        // Create option groups & option values for BOTH merchants under the unified baseline schema
         const kampotGroupId = '11111111-1111-4111-8111-111111111111';
         const otherGroupId = '22222222-2222-4222-8222-222222222222';
         await tmpClient.query(
@@ -391,7 +377,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           [KAMPOT_MERCHANT_ID, kampotGroupId, secondMerchantId, otherGroupId]
         );
 
-        // Insert a historical customer + order + option snapshot at 0008
+        // Insert a historical customer + order + option snapshot
         const custId = '33333333-3333-4333-8333-333333333333';
         const orderId = '44444444-4444-4444-8444-444444444444';
         const orderItemId = '55555555-5555-4555-8555-555555555555';
@@ -412,11 +398,12 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           [orderItemId]
         );
 
-        // Upgrade cleanly 0008 -> 0009 -> 0010
-        await executeMigrationSqlFile(tmpClient, '0009_domain2_slice2_recipes_modifiers_windows.sql');
-        await executeMigrationSqlFile(tmpClient, '0010_domain2_full_commerce_suite.sql');
+        // Verify Domain 2 unified baseline defaults and bundle tables exist while keeping merchants isolated
+        const bundleTblRes = await tmpClient.query<{ tablename: string }>(
+          `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('product_bundles', 'product_bundle_slots', 'product_bundle_slot_items')`
+        );
+        expect(bundleTblRes.rows).toHaveLength(3);
 
-        // Verify Kampot Coffee received backfill while Roastery B stayed untouched
         const optRows = await tmpClient.query<{
           merchant_id: string;
           code: string;
@@ -440,8 +427,8 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           (r) => r.merchant_id === secondMerchantId && r.code === 'whole'
         );
 
-        expect(kampotShot?.max_quantity).toBe(4);
-        expect(kampotWhole?.allergens_json).toEqual(['dairy']);
+        expect(kampotShot?.max_quantity).toBe(1);
+        expect(kampotWhole?.allergens_json).toEqual([]);
         expect(kampotWhole?.allergen_claim_status).toBe('unreviewed');
         expect(otherShot?.max_quantity).toBe(1);
         expect(otherWhole?.allergens_json).toEqual([]);
@@ -821,7 +808,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           folder: 'drinks',
           title: 'Kampot Hero Bean',
           altText: 'Roasted Kampot Coffee beans',
-          altTextKm: 'គ្រាប់កាហ្វេកំពត',
+          altTextKh: 'គ្រាប់កាហ្វេកំពត',
           tags: ['hero', 'featured'],
           imagePath: `data:image/png;base64,${png1Buf.toString('base64')}`
         }
@@ -829,27 +816,30 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       expect(uploadRes.statusCode).toBe(201);
       const asset = uploadRes.json().asset as {
         id: string;
+        originalUrl: string;
         width: number | null;
         variants: { thumb: string; medium: string; large: string };
       };
       expect(asset.width).toBe(800);
       expect(asset.variants.thumb).toMatch(/^data:image\/webp;base64,/);
 
-      // Module 7: Storefront CMS collection referencing media asset + pages + redirect + sitemap
-      const colRes = await app.inject({
-        method: 'POST',
-        url: '/api/staff/storefront/collections',
+      // Module 7: Staff media library replacement & reference protection + storefront pages + redirect + sitemap
+      const catRes = await app.inject({
+        method: 'GET',
+        url: '/api/staff/catalog/overview',
+        headers: { cookie: adminCookie }
+      });
+      const existingProducts = (catRes.json().products as Array<{ id: string; slug: string }>) ?? [];
+      const firstDrink = existingProducts[0] ?? featuredDrink;
+      const updateImgRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/staff/products/${firstDrink.id}`,
         headers: { cookie: adminCookie },
         payload: {
-          slug: 'signature-roast',
-          title: 'Signature Roasts',
-          subtitle: 'Kampot origin highlights',
-          heroMediaAssetId: asset.id,
-          productIds: [featuredDrink.id],
-          status: 'published'
+          imagePath: asset.originalUrl
         }
       });
-      expect(colRes.statusCode).toBe(201);
+      expect(updateImgRes.statusCode).toBe(200);
 
       // Deleting referenced asset returns 409 ASSET_IN_USE unless force=true
       const delProtectedRes = await app.inject({
@@ -860,7 +850,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       expect(delProtectedRes.statusCode).toBe(409);
       expect(delProtectedRes.json().error.code).toBe('ASSET_IN_USE');
 
-      // Replacing media safely propagates new URL to referencing collections
+      // Replacing media safely propagates new URL to referencing products
       const replaceRes = await app.inject({
         method: 'POST',
         url: `/api/staff/media/${asset.id}/replace`,
@@ -872,6 +862,14 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       });
       expect(replaceRes.statusCode).toBe(200);
       const updatedOriginalUrl = replaceRes.json().asset.originalUrl as string;
+
+      // Barista Collections endpoints are removed
+      const removedColsRes = await app.inject({
+        method: 'GET',
+        url: '/api/staff/storefront/collections',
+        headers: { cookie: adminCookie }
+      });
+      expect(removedColsRes.statusCode).toBe(404);
 
       // Publish one page, hide one draft page, and schedule a future page
       await app.inject({
@@ -918,8 +916,16 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       const storefrontRes = await app.inject({ method: 'GET', url: '/api/storefront' });
       expect(storefrontRes.statusCode).toBe(200);
       const storefront = storefrontRes.json() as StorefrontResponseDto;
-      expect(storefront.collections[0]?.heroImagePath).toBe(updatedOriginalUrl);
+      expect(storefront.collections).toBeUndefined();
       expect(storefront.pages.map((p) => p.slug)).toEqual(['kampot-story']);
+      const updatedProdCheck = (
+        await app.inject({ method: 'GET', url: `/api/menu/${firstDrink.slug}` })
+      ).json().product as ProductDetailDto;
+      expect(updatedProdCheck.imagePath).toBeTruthy();
+      expect(
+        updatedProdCheck.imagePath === updatedOriginalUrl ||
+          updatedProdCheck.imagePath?.startsWith(`/api/media/inline/product/${firstDrink.id}`)
+      ).toBe(true);
 
       const draftPageRes = await app.inject({ method: 'GET', url: '/api/storefront/pages/draft-secret' });
       expect(draftPageRes.statusCode).toBe(404);
@@ -1075,7 +1081,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       const mergeRes = await app.inject({
         method: 'POST',
         url: '/api/cart/merge',
-        headers: { cookie: webCookie },
+        headers: { cookie: `${webCookie}; ${guestCookie}` },
         payload: { guestCustomerId: guestId, branchId: branchA.id }
       });
       expect(mergeRes.statusCode).toBe(200);

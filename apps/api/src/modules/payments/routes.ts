@@ -10,6 +10,7 @@ import type {
   StripeCheckoutSessionResponseDto
 } from '@coffee/shared';
 import {
+  confirmCodOrderSchema,
   correctOrderPaymentSchema,
   recordManualPaymentSchema,
   verifyOrderPaymentSchema
@@ -35,10 +36,13 @@ import { createAuthMiddleware } from '../../middleware/auth.js';
 import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { kdsOrderItemTickets } from '../../db/operationsPosSchema.js';
+import { paymentVerifications } from '../../db/platformTenancySchema.js';
+import { createPendingAssignmentForOrder } from '../delivery/dispatchService.js';
 import { enqueueOrderStatusNotifications } from '../notifications/orderNotificationOutbox.js';
-import { loadOrderDtoById } from '../orders/queries.js';
+import { ensureOrderReceiptSnapshot } from '../orders/operations.js';
+import { loadOrderDtoById, type DbOrTx } from '../orders/queries.js';
 import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
-import { releaseOrderLoyaltyAndPass } from '../loyalty/service.js';
+import { finalizePassAndLoyaltyForOrderMilestone, releaseOrderLoyaltyAndPass } from '../loyalty/service.js';
 import type { OrderRealtimeEvent, OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 import { requireActiveMerchant } from '../tenancy/resolver.js';
@@ -97,6 +101,155 @@ const ACTIVE_LOCAL_PAYMENT_STATUSES = new Set<PaymentStatus>([
 
 const REUSABLE_CUTLUY_STATUSES = new Set<PaymentStatus>(['created', 'scanned']);
 
+async function finalizeStripePaidOrderInTx(
+  tx: DbOrTx,
+  params: {
+    eventId: string;
+    paymentRow: typeof payments.$inferSelect;
+    lockedOrder: typeof orders.$inferSelect | undefined;
+    sourceLabel: string;
+    now: Date;
+    appBaseUrl?: string;
+    allowStagingLoyaltyRules?: boolean;
+  }
+) {
+  const { eventId, paymentRow, lockedOrder, sourceLabel, now, appBaseUrl, allowStagingLoyaltyRules } =
+    params;
+
+  await tx
+    .update(payments)
+    .set({
+      status: 'succeeded',
+      lastErrorCode: null,
+      lastErrorMessage: null,
+      paymentClassification: 'real_external',
+      verificationStatus: 'staff_verified',
+      verifiedAt: paymentRow.verifiedAt ?? now,
+      providerEvidenceStatus: 'webhook_completed',
+      providerEvidenceAt: now,
+      externalReference:
+        paymentRow.externalReference ?? paymentRow.stripePaymentIntentId ?? eventId,
+      updatedAt: now
+    })
+    .where(eq(payments.id, paymentRow.id));
+
+  if (lockedOrder && lockedOrder.status !== 'pending_payment') {
+    await recordAuditLog(tx as unknown as AppDb, {
+      merchantId: lockedOrder.merchantId,
+      branchId: lockedOrder.pickupLocationId,
+      actorType: 'system',
+      action: 'payment.received_after_expiry_cancel',
+      targetType: 'order',
+      targetId: lockedOrder.id,
+      metadata: {
+        provider: 'stripe',
+        eventId,
+        orderStatus: lockedOrder.status
+      }
+    });
+  }
+
+  const [updatedOrder] =
+    lockedOrder && lockedOrder.status === 'pending_payment'
+      ? await tx
+          .update(orders)
+          .set({
+            status: 'paid',
+            paidAt: now,
+            paymentClassification: 'real_external',
+            verificationStatus: 'staff_verified',
+            verifiedAt: lockedOrder.verifiedAt ?? now,
+            providerEvidenceStatus: 'webhook_completed',
+            providerEvidenceAt: now,
+            updatedAt: now
+          })
+          .where(and(eq(orders.id, paymentRow.orderId), eq(orders.status, 'pending_payment')))
+          .returning()
+      : [];
+
+  if (!updatedOrder) {
+    return null;
+  }
+
+  await tx.insert(orderStatusEvents).values({
+    merchantId: updatedOrder.merchantId,
+    orderId: updatedOrder.id,
+    fromStatus: 'pending_payment',
+    toStatus: 'paid',
+    actorType: 'stripe_webhook',
+    actorId: eventId,
+    note: `${sourceLabel} payment confirmed & verified in accounting`
+  });
+
+  await tx.insert(paymentVerifications).values({
+    merchantId: updatedOrder.merchantId,
+    orderId: updatedOrder.id,
+    paymentId: paymentRow.id,
+    action: 'verify_real',
+    method: 'stripe',
+    classification: 'real_external',
+    verificationStatus: 'staff_verified',
+    amountCents: updatedOrder.totalCents,
+    currency: updatedOrder.currency,
+    externalReference: paymentRow.stripePaymentIntentId ?? eventId,
+    note: `${sourceLabel} payment settled (webhook ${eventId})`
+  });
+
+  const [customerCart] = await tx
+    .select({ id: carts.id })
+    .from(carts)
+    .where(
+      and(eq(carts.merchantId, updatedOrder.merchantId), eq(carts.customerId, updatedOrder.customerId))
+    )
+    .limit(1);
+
+  if (customerCart) {
+    await tx.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
+  }
+
+  await ensureOrderReceiptSnapshot(tx, {
+    merchantId: updatedOrder.merchantId,
+    orderId: updatedOrder.id,
+    documentType: 'receipt',
+    issuedByUserId: null
+  });
+
+  if (updatedOrder.fulfillmentMode === 'delivery' && updatedOrder.pickupLocationId) {
+    await createPendingAssignmentForOrder(tx, {
+      merchantId: updatedOrder.merchantId,
+      orderId: updatedOrder.id,
+      branchId: updatedOrder.pickupLocationId,
+      actorUserId: null
+    });
+  }
+
+  await finalizePassAndLoyaltyForOrderMilestone(tx, {
+    merchantId: updatedOrder.merchantId,
+    orderId: updatedOrder.id,
+    milestone: 'paid',
+    actorUserId: null,
+    allowStagingLoyaltyRules,
+    now
+  });
+
+  await enqueueOrderStatusNotifications(tx, {
+    merchantId: updatedOrder.merchantId,
+    orderId: updatedOrder.id,
+    status: 'paid',
+    dedupeKey: `stripe:${eventId}:paid`,
+    appBaseUrl
+  });
+
+  return {
+    orderId: updatedOrder.id,
+    merchantId: updatedOrder.merchantId,
+    pickupLocationId: updatedOrder.pickupLocationId,
+    orderNumber: updatedOrder.orderNumber,
+    customerId: updatedOrder.customerId,
+    sourcePlatform: updatedOrder.sourcePlatform
+  };
+}
+
 export function registerPaymentRoutes(
   fastify: FastifyInstance,
   db: AppDb,
@@ -121,8 +274,158 @@ export function registerPaymentRoutes(
   fastify.get('/api/payments/providers', async (): Promise<PaymentProvidersConfigDto> => {
     return {
       stripeSandbox: true,
-      cutluy: cutluyGateway.isConfigured()
+      cutluy: cutluyGateway.isConfigured(),
+      cod: true
     };
+  });
+
+  fastify.post('/api/payments/cod/confirm', async (request, reply) => {
+    const auth = await authenticateCustomer(request);
+    const merchant = await requireActiveMerchant(db, request, reply);
+    if (!merchant) return;
+    const body = parseBody(confirmCodOrderSchema, request.body);
+
+    let realtimeNotice: {
+      merchantId: string;
+      pickupLocationId: string | null;
+      orderId: string;
+      orderNumber: string;
+      customerId: string;
+      updatedAt: string;
+    } | null = null;
+
+    const updated = await db.transaction(async (tx) => {
+      const [lockedOrder] = await tx
+        .select()
+        .from(orders)
+        .where(and(eq(orders.id, body.orderId), eq(orders.merchantId, merchant.merchantId)))
+        .for('update')
+        .limit(1);
+
+      if (!lockedOrder || lockedOrder.customerId !== auth.customerId) {
+        throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+      }
+      if (lockedOrder.fulfillmentMode !== 'delivery') {
+        throw badRequest(
+          'COD_DELIVERY_ONLY',
+          'Cash on Delivery is only available for delivery orders.'
+        );
+      }
+      if (lockedOrder.isCod && lockedOrder.status !== 'pending_payment') {
+        // Idempotent replay
+        return lockedOrder;
+      }
+      if (lockedOrder.status !== 'pending_payment') {
+        throw conflict(
+          'ORDER_NOT_PAYABLE',
+          `Order ${lockedOrder.orderNumber} is currently ${lockedOrder.status} and cannot confirm COD.`
+        );
+      }
+
+      const now = new Date();
+      await tx.insert(payments).values({
+        merchantId: lockedOrder.merchantId,
+        orderId: lockedOrder.id,
+        provider: 'cod',
+        idempotencyKey: `order:${lockedOrder.id}:cod`,
+        amountCents: lockedOrder.totalCents,
+        currency: lockedOrder.currency.trim() || 'USD',
+        status: 'processing',
+        paymentClassification: 'real_external',
+        verificationStatus: 'unverified',
+        providerEvidenceStatus: 'none',
+        externalReference: `COD-${lockedOrder.orderNumber}`
+      });
+
+      const [nextOrder] = await tx
+        .update(orders)
+        .set({
+          status: 'paid',
+          paidAt: null,
+          unpaidExpiresAt: null,
+          isCod: true,
+          codAmountCents: lockedOrder.totalCents,
+          codStatus: 'pending_collection',
+          codNotes: body.note ?? null,
+          paymentClassification: 'real_external',
+          verificationStatus: 'unverified',
+          providerEvidenceStatus: 'none',
+          updatedAt: now
+        })
+        .where(eq(orders.id, lockedOrder.id))
+        .returning();
+
+      await tx.insert(orderStatusEvents).values({
+        merchantId: lockedOrder.merchantId,
+        orderId: lockedOrder.id,
+        fromStatus: 'pending_payment',
+        toStatus: 'paid',
+        actorType: 'customer',
+        actorId: auth.customerId,
+        note: `Cash on Delivery confirmed ($${(lockedOrder.totalCents / 100).toFixed(2)} to collect on delivery)`
+      });
+
+      const [customerCart] = await tx
+        .select({ id: carts.id })
+        .from(carts)
+        .where(
+          and(
+            eq(carts.merchantId, lockedOrder.merchantId),
+            eq(carts.customerId, lockedOrder.customerId)
+          )
+        )
+        .limit(1);
+
+      if (customerCart) {
+        await tx.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
+      }
+
+      if (lockedOrder.pickupLocationId) {
+        await createPendingAssignmentForOrder(tx, {
+          merchantId: lockedOrder.merchantId,
+          orderId: lockedOrder.id,
+          branchId: lockedOrder.pickupLocationId,
+          actorUserId: null
+        });
+      }
+
+      await enqueueOrderStatusNotifications(tx, {
+        merchantId: lockedOrder.merchantId,
+        orderId: lockedOrder.id,
+        status: 'paid',
+        dedupeKey: `cod:${lockedOrder.id}:confirmed`,
+        appBaseUrl
+      });
+
+      realtimeNotice = {
+        merchantId: lockedOrder.merchantId,
+        pickupLocationId: lockedOrder.pickupLocationId,
+        orderId: lockedOrder.id,
+        orderNumber: lockedOrder.orderNumber,
+        customerId: lockedOrder.customerId,
+        updatedAt: now.toISOString()
+      };
+
+      return nextOrder!;
+    });
+
+    if (realtimeNotice) {
+      realtimeHub?.publishOrderEvent({
+        type: 'order.updated',
+        ...(realtimeNotice as {
+          merchantId: string;
+          pickupLocationId: string | null;
+          orderId: string;
+          orderNumber: string;
+          customerId: string;
+          updatedAt: string;
+        }),
+        status: 'paid'
+      });
+    }
+
+    const dto = await loadOrderDtoById(db, updated.id, true, merchant.merchantId, true);
+    return { order: dto };
   });
 
   fastify.get('/api/staff/payments/cutluy-usage', async (request, reply) => {
@@ -501,8 +804,8 @@ export function registerPaymentRoutes(
           amountCents: order.totalCents,
           currency: order.currency.trim(),
           status: mapStripeIntentStatus(pi.status),
-          paymentClassification: 'simulated_sandbox',
-          verificationStatus: 'simulated_not_real',
+          paymentClassification: 'real_external',
+          verificationStatus: 'unverified',
           providerEvidenceStatus: 'none'
         })
         .returning({ id: payments.id });
@@ -622,8 +925,8 @@ export function registerPaymentRoutes(
           amountCents: order.totalCents,
           currency: order.currency.trim(),
           status: 'requires_action',
-          paymentClassification: 'simulated_sandbox',
-          verificationStatus: 'simulated_not_real',
+          paymentClassification: 'real_external',
+          verificationStatus: 'unverified',
           providerEvidenceStatus: 'none'
         })
         .returning({ id: payments.id });
@@ -988,96 +1291,15 @@ export function registerPaymentRoutes(
               .for('update')
               .limit(1);
 
-            await tx
-              .update(payments)
-              .set({
-                status: 'succeeded',
-                lastErrorCode: null,
-                lastErrorMessage: null,
-                paymentClassification: 'simulated_sandbox',
-                verificationStatus: 'simulated_not_real',
-                providerEvidenceStatus: 'sandbox_succeeded',
-                providerEvidenceAt: now,
-                updatedAt: now
-              })
-              .where(eq(payments.id, paymentRow.id));
-
-            if (lockedOrder && lockedOrder.status !== 'pending_payment') {
-              await recordAuditLog(tx as unknown as AppDb, {
-                merchantId: lockedOrder.merchantId,
-                branchId: lockedOrder.pickupLocationId,
-                actorType: 'system',
-                action: 'payment.received_after_expiry_cancel',
-                targetType: 'order',
-                targetId: lockedOrder.id,
-                metadata: {
-                  provider: 'stripe',
-                  eventId: event.id,
-                  orderStatus: lockedOrder.status
-                }
-              });
-            }
-
-            const [updatedOrder] =
-              lockedOrder && lockedOrder.status === 'pending_payment'
-                ? await tx
-                    .update(orders)
-                    .set({
-                      status: 'paid',
-                      paidAt: now,
-                      paymentClassification: 'simulated_sandbox',
-                      verificationStatus: 'simulated_not_real',
-                      providerEvidenceStatus: 'sandbox_succeeded',
-                      providerEvidenceAt: now,
-                      updatedAt: now
-                    })
-                    .where(and(eq(orders.id, paymentRow.orderId), eq(orders.status, 'pending_payment')))
-                    .returning()
-                : [];
-
-            if (updatedOrder) {
-              await tx.insert(orderStatusEvents).values({
-                merchantId: updatedOrder.merchantId,
-                orderId: updatedOrder.id,
-                fromStatus: 'pending_payment',
-                toStatus: 'paid',
-                actorType: 'stripe_webhook',
-                actorId: event.id,
-                note: 'Stripe Sandbox payment confirmed (test simulation)'
-              });
-
-              const [customerCart] = await tx
-                .select({ id: carts.id })
-                .from(carts)
-                .where(
-                  and(
-                    eq(carts.merchantId, updatedOrder.merchantId),
-                    eq(carts.customerId, updatedOrder.customerId)
-                  )
-                )
-                .limit(1);
-
-              if (customerCart) {
-                await tx.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
-              }
-
-              await enqueueOrderStatusNotifications(tx, {
-                merchantId: updatedOrder.merchantId,
-                orderId: updatedOrder.id,
-                status: 'paid',
-                dedupeKey: `stripe:${event.id}:paid`,
-                appBaseUrl
-              });
-
-              postCommitPaidNotification = {
-                orderId: updatedOrder.id,
-                merchantId: updatedOrder.merchantId,
-                pickupLocationId: updatedOrder.pickupLocationId,
-                orderNumber: updatedOrder.orderNumber,
-                customerId: updatedOrder.customerId,
-                sourcePlatform: updatedOrder.sourcePlatform
-              };
-            }
+            postCommitPaidNotification = await finalizeStripePaidOrderInTx(tx, {
+              eventId: event.id,
+              paymentRow,
+              lockedOrder,
+              sourceLabel: 'Stripe PaymentIntent',
+              now,
+              appBaseUrl,
+              allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
+            });
           } else if (event.type === 'checkout.session.completed') {
             const session = event.data.object as Stripe.Checkout.Session;
             const piId =
@@ -1137,96 +1359,15 @@ export function registerPaymentRoutes(
               .for('update')
               .limit(1);
 
-            await tx
-              .update(payments)
-              .set({
-                status: 'succeeded',
-                lastErrorCode: null,
-                lastErrorMessage: null,
-                paymentClassification: 'simulated_sandbox',
-                verificationStatus: 'simulated_not_real',
-                providerEvidenceStatus: 'sandbox_succeeded',
-                providerEvidenceAt: now,
-                updatedAt: now
-              })
-              .where(eq(payments.id, paymentRow.id));
-
-            if (lockedOrder && lockedOrder.status !== 'pending_payment') {
-              await recordAuditLog(tx as unknown as AppDb, {
-                merchantId: lockedOrder.merchantId,
-                branchId: lockedOrder.pickupLocationId,
-                actorType: 'system',
-                action: 'payment.received_after_expiry_cancel',
-                targetType: 'order',
-                targetId: lockedOrder.id,
-                metadata: {
-                  provider: 'stripe',
-                  eventId: event.id,
-                  orderStatus: lockedOrder.status
-                }
-              });
-            }
-
-            const [updatedOrder] =
-              lockedOrder && lockedOrder.status === 'pending_payment'
-                ? await tx
-                    .update(orders)
-                    .set({
-                      status: 'paid',
-                      paidAt: now,
-                      paymentClassification: 'simulated_sandbox',
-                      verificationStatus: 'simulated_not_real',
-                      providerEvidenceStatus: 'sandbox_succeeded',
-                      providerEvidenceAt: now,
-                      updatedAt: now
-                    })
-                    .where(and(eq(orders.id, paymentRow.orderId), eq(orders.status, 'pending_payment')))
-                    .returning()
-                : [];
-
-            if (updatedOrder) {
-              await tx.insert(orderStatusEvents).values({
-                merchantId: updatedOrder.merchantId,
-                orderId: updatedOrder.id,
-                fromStatus: 'pending_payment',
-                toStatus: 'paid',
-                actorType: 'stripe_webhook',
-                actorId: event.id,
-                note: 'Stripe Checkout Session payment confirmed (test simulation)'
-              });
-
-              const [customerCart] = await tx
-                .select({ id: carts.id })
-                .from(carts)
-                .where(
-                  and(
-                    eq(carts.merchantId, updatedOrder.merchantId),
-                    eq(carts.customerId, updatedOrder.customerId)
-                  )
-                )
-                .limit(1);
-
-              if (customerCart) {
-                await tx.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
-              }
-
-              await enqueueOrderStatusNotifications(tx, {
-                merchantId: updatedOrder.merchantId,
-                orderId: updatedOrder.id,
-                status: 'paid',
-                dedupeKey: `stripe:${event.id}:paid`,
-                appBaseUrl
-              });
-
-              postCommitPaidNotification = {
-                orderId: updatedOrder.id,
-                merchantId: updatedOrder.merchantId,
-                pickupLocationId: updatedOrder.pickupLocationId,
-                orderNumber: updatedOrder.orderNumber,
-                customerId: updatedOrder.customerId,
-                sourcePlatform: updatedOrder.sourcePlatform
-              };
-            }
+            postCommitPaidNotification = await finalizeStripePaidOrderInTx(tx, {
+              eventId: event.id,
+              paymentRow,
+              lockedOrder,
+              sourceLabel: 'Stripe Checkout Session',
+              now,
+              appBaseUrl,
+              allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
+            });
         } else if (event.type === 'payment_intent.payment_failed') {
           const pi = event.data.object as Stripe.PaymentIntent;
           await tx
@@ -1458,6 +1599,12 @@ export function registerPaymentRoutes(
             }
           }
         } else if (event.type === 'payment.completed') {
+          if (event.payment.status.trim().toLowerCase() !== 'paid') {
+            throw badRequest(
+              'INVALID_CUTLUY_PAYMENT_STATUS',
+              `CutLuy completion webhook expected status "paid", received "${event.payment.status}".`
+            );
+          }
           const parsedAmount = Number(event.payment.amount);
           const receivedCents = Math.round(parsedAmount * 100);
           if (

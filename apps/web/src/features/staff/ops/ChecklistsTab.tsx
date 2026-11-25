@@ -22,6 +22,7 @@ import {
   type ChecklistType
 } from '@coffee/shared';
 import { AnimatedSelect } from '../../../design-system/AnimatedSelect.js';
+import { CustomTimePicker } from '../../../design-system/DateTimeField.js';
 import { EmptyState, SectionCard } from '../../../design-system/Feedback.js';
 import { Checkbox } from '../../../design-system/FormControls.js';
 import { ModalDialog } from '../../../design-system/ModalDialog.js';
@@ -72,7 +73,7 @@ function PrivateEvidencePreview({
         <button
           type="button"
           onClick={() => void handleTogglePreview()}
-          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border px-2.5 text-[0.75rem] font-semibold cursor-pointer"
+          className="inline-flex min-h-[38px] items-center gap-1 rounded-full border px-3 text-[0.75rem] font-semibold cursor-pointer"
           style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
         >
           <Eye className="h-3.5 w-3.5" aria-hidden="true" />
@@ -161,7 +162,7 @@ export function ChecklistsTab({
   // Editable SOP Template Builder (no hardcoded single-item or fixed schedule restrictions)
   const [tplCode, setTplCode] = useState('opening_espresso_sop');
   const [tplTitle, setTplTitle] = useState('Opening Espresso Station SOP');
-  const [tplTitleKm, setTplTitleKm] = useState('SOP បើកហាងម៉ាស៊ីនកាហ្វេ');
+  const [tplTitleKh, setTplTitleKh] = useState('SOP បើកហាងម៉ាស៊ីនកាហ្វេ');
   const [tplType, setTplType] = useState<ChecklistType>('opening');
   const [tplRecurrence, setTplRecurrence] = useState<ChecklistRecurrenceRule>('daily_open');
   const [tplDueTime, setTplDueTime] = useState('07:30');
@@ -170,14 +171,14 @@ export function ChecklistsTab({
   const [tplSopEn, setTplSopEn] = useState(
     '1. Purge boiler & check 9-bar pressure.\n2. Sanitize steam wand & dial in grinder.'
   );
-  const [tplSopKm, setTplSopKm] = useState(
+  const [tplSopKh, setTplSopKh] = useState(
     '១. ពិនិត្យសម្ពាធម៉ាស៊ីន 9-bar និងកម្តៅ។\n២. សម្អាតក្បាលចំហុយ និងកំណត់ម៉ាស៊ីនកិន។'
   );
   const [tplItems, setTplItems] = useState<ChecklistTemplateItemDef[]>([
     {
       itemKey: 'step_1',
       label: 'Verify 9-bar pressure & temperature',
-      labelKm: 'ពិនិត្យសម្ពាធ 9-bar និងសីតុណ្ហភាព',
+      labelKh: 'ពិនិត្យសម្ពាធ 9-bar និងសីតុណ្ហភាព',
       requiresEvidence: false,
       sortOrder: 1
     }
@@ -190,7 +191,7 @@ export function ChecklistsTab({
       {
         itemKey: `step_${idx}`,
         label: '',
-        labelKm: '',
+        labelKh: '',
         requiresEvidence: false,
         sortOrder: idx
       }
@@ -216,20 +217,20 @@ export function ChecklistsTab({
         branchId: activeBranchId,
         code: tplCode.trim(),
         title: tplTitle.trim(),
-        titleKm: tplTitleKm.trim() || null,
+        titleKh: tplTitleKh.trim() || null,
         checklistType: tplType,
         recurrenceRule: tplRecurrence,
         dueTimeLocal: tplDueTime,
         requiresAcknowledgment: tplReqAck,
         requiresManagerReview: tplReqReview,
         sopBodyEn: tplSopEn.trim(),
-        sopBodyKm: tplSopKm.trim() || null,
+        sopBodyKh: tplSopKh.trim() || null,
         items: tplItems
           .filter((it) => it.label.trim().length >= 2)
           .map((it, idx) => ({
             itemKey: it.itemKey.trim() || `step_${idx + 1}`,
             label: it.label.trim(),
-            labelKm: it.labelKm?.trim() || null,
+            labelKh: it.labelKh?.trim() || null,
             requiresEvidence: Boolean(it.requiresEvidence),
             sortOrder: idx + 1
           }))
@@ -247,13 +248,13 @@ export function ChecklistsTab({
       const nextVer = (tpl?.latestVersion?.versionNumber ?? 1) + 1;
       return api.staffOps.publishChecklistVersion(tplId, {
         sopBodyEn: `${tpl?.latestVersion?.sopBodyEn ?? 'SOP'}\nRevised v${nextVer}: Verify grinder hopper hygiene.`,
-        sopBodyKm: tpl?.latestVersion?.sopBodyKm ?? null,
+        sopBodyKh: tpl?.latestVersion?.sopBodyKh ?? null,
         items: [
           ...(tpl?.latestVersion?.items ?? []),
           {
             itemKey: `v${nextVer}_sanitize`,
             label: `SOP v${nextVer} hopper & tray sanitation`,
-            labelKm: `ការសម្អាតធុងកាហ្វេ v${nextVer}`,
+            labelKh: `ការសម្អាតធុងកាហ្វេ v${nextVer}`,
             requiresEvidence: false,
             sortOrder: 99
           }
@@ -418,13 +419,13 @@ export function ChecklistsTab({
               >
                 <div className="space-y-0.5">
                   <div className="font-semibold">{alert.title}</div>
-                  <div>{locale === 'km' && alert.messageKm ? alert.messageKm : alert.message}</div>
+                  <div>{locale === 'kh' && alert.messageKh ? alert.messageKh : alert.message}</div>
                 </div>
                 {!alert.readAt ? (
                   <button
                     type="button"
                     onClick={() => markAlertReadMutation.mutate(alert.id)}
-                    className="min-h-[38px] rounded-xl border px-3 text-[0.75rem] font-semibold cursor-pointer"
+                    className="min-h-[38px] rounded-full border px-3.5 text-[0.75rem] font-semibold cursor-pointer"
                     style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
                   >
                     Mark Read
@@ -463,7 +464,7 @@ export function ChecklistsTab({
                   type="button"
                   disabled={migrateLegacyEvidenceMutation.isPending}
                   onClick={() => migrateLegacyEvidenceMutation.mutate()}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-4 text-[0.8125rem] font-semibold cursor-pointer"
                   style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
                 >
                   <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -524,7 +525,7 @@ export function ChecklistsTab({
                 onChange={setSelectedTplId}
                 options={templates.map((tpl) => ({
                   value: tpl.id,
-                  label: `${locale === 'km' && tpl.titleKm ? tpl.titleKm : tpl.title} (v${tpl.latestVersion?.versionNumber ?? 1})`
+                  label: `${locale === 'kh' && tpl.titleKh ? tpl.titleKh : tpl.title} (v${tpl.latestVersion?.versionNumber ?? 1})`
                 }))}
               />
             </div>
@@ -532,7 +533,7 @@ export function ChecklistsTab({
               type="button"
               disabled={!activeBranchId || !launchTplId || launchRunMutation.isPending}
               onClick={() => launchRunMutation.mutate()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-[0.875rem] font-semibold cursor-pointer disabled:opacity-50"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full px-4 text-[0.875rem] font-semibold cursor-pointer disabled:opacity-50"
               style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
             >
               <ClipboardList className="h-4 w-4" aria-hidden="true" />
@@ -546,7 +547,7 @@ export function ChecklistsTab({
                 type="button"
                 disabled={!activeBranchId || generateDueMutation.isPending}
                 onClick={() => generateDueMutation.mutate()}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 text-[0.8125rem] font-semibold cursor-pointer"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-full border px-4 text-[0.8125rem] font-semibold cursor-pointer"
                 style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
               >
                 <RefreshCw className="h-4 w-4" aria-hidden="true" />
@@ -556,7 +557,7 @@ export function ChecklistsTab({
                 type="button"
                 disabled={!activeBranchId || checkMissedMutation.isPending}
                 onClick={() => checkMissedMutation.mutate()}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 text-[0.8125rem] font-semibold cursor-pointer"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-full border px-4 text-[0.8125rem] font-semibold cursor-pointer"
                 style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
               >
                 <BellRing className="h-4 w-4" aria-hidden="true" />
@@ -585,8 +586,8 @@ export function ChecklistsTab({
               run.status
             );
             const sopBody =
-              locale === 'km' && run.sopBodyKmSnapshot
-                ? run.sopBodyKmSnapshot
+              locale === 'kh' && run.sopBodyKhSnapshot
+                ? run.sopBodyKhSnapshot
                 : run.sopBodyEnSnapshot;
 
             return (
@@ -595,8 +596,8 @@ export function ChecklistsTab({
                   <div>
                     <div className="flex flex-wrap items-center gap-2 font-semibold text-[1rem]">
                       <span>
-                        {locale === 'km' && run.templateTitleKm
-                          ? run.templateTitleKm
+                        {locale === 'kh' && run.templateTitleKh
+                          ? run.templateTitleKh
                           : run.templateTitle}
                       </span>
                       <OpsStatusBadge tone="accent" label={`SOP v${run.templateVersionNumber}`} />
@@ -635,7 +636,7 @@ export function ChecklistsTab({
                   <button
                     type="button"
                     onClick={() => ackMutation.mutate(run.id)}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 text-[0.8125rem] font-semibold cursor-pointer"
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-full border px-4 text-[0.8125rem] font-semibold cursor-pointer"
                     style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-primary)' }}
                   >
                     <CheckSquare className="h-4 w-4" aria-hidden="true" />
@@ -661,8 +662,8 @@ export function ChecklistsTab({
                           })
                         }
                         label={`${
-                          locale === 'km' && item.labelKmSnapshot
-                            ? item.labelKmSnapshot
+                          locale === 'kh' && item.labelKhSnapshot
+                            ? item.labelKhSnapshot
                             : item.labelSnapshot
                         }${item.requiresEvidence ? ' (Photo required)' : ''}`}
                       />
@@ -674,7 +675,7 @@ export function ChecklistsTab({
                           />
                         ) : !isLockedAfterCompleteOrReview ? (
                           <label
-                            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border px-2.5 text-[0.75rem] font-semibold cursor-pointer"
+                            className="inline-flex min-h-[38px] items-center gap-1 rounded-full border px-3 text-[0.75rem] font-semibold cursor-pointer"
                             style={{
                               borderColor: 'var(--border-subtle)',
                               backgroundColor: 'var(--bg-subtle)'
@@ -703,7 +704,7 @@ export function ChecklistsTab({
                       type="button"
                       disabled={completeMutation.isPending}
                       onClick={() => completeMutation.mutate(run.id)}
-                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-[0.8125rem] font-semibold cursor-pointer"
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-full px-4 text-[0.8125rem] font-semibold cursor-pointer"
                       style={{
                         backgroundColor: 'var(--accent-primary)',
                         color: 'var(--on-accent, #ffffff)'
@@ -719,7 +720,7 @@ export function ChecklistsTab({
                       <button
                         type="button"
                         onClick={() => reviewMutation.mutate({ runId: run.id, decision: 'approve' })}
-                        className="min-h-[44px] rounded-xl px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
+                        className="min-h-[44px] rounded-full px-4 text-[0.8125rem] font-semibold cursor-pointer"
                         style={{ backgroundColor: 'var(--signal-ready)', color: '#ffffff' }}
                       >
                         Approve Run
@@ -727,7 +728,7 @@ export function ChecklistsTab({
                       <button
                         type="button"
                         onClick={() => reviewMutation.mutate({ runId: run.id, decision: 'flag' })}
-                        className="min-h-[44px] rounded-xl border px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
+                        className="min-h-[44px] rounded-full border px-4 text-[0.8125rem] font-semibold cursor-pointer"
                         style={{
                           borderColor: 'var(--signal-danger)',
                           color: 'var(--signal-danger)'
@@ -742,7 +743,7 @@ export function ChecklistsTab({
                     <button
                       type="button"
                       onClick={() => setReopeningRunId(run.id)}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border px-4 text-[0.8125rem] font-semibold cursor-pointer"
                       style={{
                         borderColor: 'var(--border-subtle)',
                         backgroundColor: 'var(--bg-subtle)'
@@ -828,8 +829,8 @@ export function ChecklistsTab({
                   id="tpl-title-km-input"
                   type="text"
                   aria-label="Khmer template title"
-                  value={tplTitleKm}
-                  onChange={(e) => setTplTitleKm(e.target.value)}
+                  value={tplTitleKh}
+                  onChange={(e) => setTplTitleKh(e.target.value)}
                   className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                 />
@@ -871,14 +872,11 @@ export function ChecklistsTab({
                 <label htmlFor="tpl-due-time" className="mb-1 block text-[0.75rem] font-semibold">
                   Due Time (ICT)
                 </label>
-                <input
+                <CustomTimePicker
                   id="tpl-due-time"
-                  type="time"
                   aria-label="Due Time ICT"
                   value={tplDueTime}
-                  onChange={(e) => setTplDueTime(e.target.value)}
-                  className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                  onChange={setTplDueTime}
                 />
               </div>
               <div className="flex flex-col justify-end gap-1.5 pb-1 text-[0.8125rem]">
@@ -918,8 +916,8 @@ export function ChecklistsTab({
                   id="tpl-sop-km"
                   rows={2}
                   aria-label="Khmer SOP instructions"
-                  value={tplSopKm}
-                  onChange={(e) => setTplSopKm(e.target.value)}
+                  value={tplSopKh}
+                  onChange={(e) => setTplSopKh(e.target.value)}
                   className="w-full rounded-xl border p-3 text-[0.875rem]"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                 />
@@ -935,7 +933,7 @@ export function ChecklistsTab({
                 <button
                   type="button"
                   onClick={addBuilderItem}
-                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border px-3 text-[0.75rem] font-semibold cursor-pointer"
+                  className="inline-flex min-h-[38px] items-center gap-1 rounded-full border px-3 text-[0.75rem] font-semibold cursor-pointer"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -959,9 +957,9 @@ export function ChecklistsTab({
                   />
                   <input
                     type="text"
-                    aria-label={`Checklist item ${idx + 1} KM`}
-                    value={it.labelKm ?? ''}
-                    onChange={(e) => updateBuilderItem(idx, { labelKm: e.target.value })}
+                    aria-label={`Checklist item ${idx + 1} KH`}
+                    value={it.labelKh ?? ''}
+                    onChange={(e) => updateBuilderItem(idx, { labelKh: e.target.value })}
                     placeholder="Item label (Khmer)"
                     className="min-h-[44px] rounded-xl border px-3 text-[0.875rem] sm:col-span-4"
                     style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
@@ -980,7 +978,7 @@ export function ChecklistsTab({
                     aria-label={`Remove item ${idx + 1}`}
                     onClick={() => removeBuilderItem(idx)}
                     disabled={tplItems.length <= 1}
-                    className="inline-flex min-h-[44px] items-center justify-center rounded-xl border px-2 cursor-pointer disabled:opacity-40 sm:col-span-1"
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-full border px-2 cursor-pointer disabled:opacity-40 sm:col-span-1"
                     style={{ borderColor: 'var(--border-subtle)' }}
                   >
                     <Trash2 className="h-4 w-4" aria-hidden="true" />
@@ -992,7 +990,7 @@ export function ChecklistsTab({
             <button
               type="submit"
               disabled={!activeBranchId || createTplMutation.isPending}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
             >
               <FilePlus2 className="h-4 w-4" aria-hidden="true" />
@@ -1008,14 +1006,14 @@ export function ChecklistsTab({
                 style={{ borderColor: 'var(--border-subtle)' }}
               >
                 <span>
-                  <strong>{locale === 'km' && tpl.titleKm ? tpl.titleKm : tpl.title}</strong> ·{' '}
+                  <strong>{locale === 'kh' && tpl.titleKh ? tpl.titleKh : tpl.title}</strong> ·{' '}
                   {tpl.recurrenceRule} · {tpl.dueTimeLocal} ICT · v
                   {tpl.latestVersion?.versionNumber ?? 1} ({tpl.versionsCount} version(s))
                 </span>
                 <button
                   type="button"
                   onClick={() => publishV2Mutation.mutate(tpl.id)}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-[0.8125rem] font-semibold cursor-pointer"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border px-4 text-[0.8125rem] font-semibold cursor-pointer"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
                 >
                   <GitBranch className="h-4 w-4" aria-hidden="true" />
@@ -1063,7 +1061,7 @@ export function ChecklistsTab({
             <button
               type="button"
               onClick={() => setReopeningRunId(null)}
-              className="min-h-[44px] rounded-xl border px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[44px] rounded-full border px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               Cancel
@@ -1071,7 +1069,7 @@ export function ChecklistsTab({
             <button
               type="submit"
               disabled={reopenMutation.isPending || reopenReason.trim().length < 5}
-              className="min-h-[44px] rounded-xl px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[44px] rounded-full px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
             >
               Confirm Reopen

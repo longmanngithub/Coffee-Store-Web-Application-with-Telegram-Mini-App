@@ -30,7 +30,7 @@ interface CustomerAuthContextValue {
   logout: () => Promise<void>;
   refreshCustomer: () => Promise<void>;
   applyLinkedCustomer: (next: CustomerDto) => Promise<void>;
-  updateProfile: (payload: { displayName?: string; phone?: string | null }) => Promise<CustomerDto>;
+  updateProfile: (payload: { displayName?: string; phone?: string | null; image?: string | null }) => Promise<CustomerDto>;
   markWriteAccessGranted: () => void;
 }
 
@@ -199,7 +199,7 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
   );
 
   const updateProfile = useCallback(
-    async (payload: { displayName?: string; phone?: string | null }) => {
+    async (payload: { displayName?: string; phone?: string | null; image?: string | null }) => {
       const res = await api.auth.updateProfile(payload);
       setCustomer(res.customer);
       return res.customer;

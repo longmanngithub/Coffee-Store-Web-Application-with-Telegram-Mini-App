@@ -6,6 +6,7 @@ import {
   emailOtpVerifySchema,
   guestCheckoutAuthSchema,
   mfaConfirmSchema,
+  mfaSetupSchema,
   mfaVerifySchema,
   type MfaSetupDto,
   type UserSessionDto
@@ -21,7 +22,7 @@ import { authSessions, authUsers, customers, sessions } from '../../db/schema.js
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import type { EmailSender } from '../../lib/email.js';
 import { generateSessionToken, hashToken } from '../../lib/crypto.js';
-import { badRequest, unauthorized } from '../../lib/errors.js';
+import { badRequest, forbidden, unauthorized } from '../../lib/errors.js';
 import type { SharedRateLimitStore } from '../../lib/rateLimitStore.js';
 import { parseBody } from '../../lib/validation.js';
 import {
@@ -263,18 +264,27 @@ export function registerDomain1AuthRoutes(
   fastify.post('/api/auth/otp/send', async (request, reply) => {
     const body = parseBody(emailOtpSendSchema, request.body);
     if (authRateLimitEnabled) {
+      const clientIp = request.ip || 'unknown';
       let rate: { allowed: boolean; retryAfterSeconds: number };
       if (rateLimitStore) {
         try {
-          const hit = await rateLimitStore.incrementWindow(
-            'auth-otp-send',
-            body.email.toLowerCase(),
-            10 * 60_000
-          );
-          rate =
-            hit.current > 5
-              ? { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil(hit.ttlMs / 1000)) }
-              : { allowed: true, retryAfterSeconds: 0 };
+          const [emailHit, ipHit] = await Promise.all([
+            rateLimitStore.incrementWindow(
+              'auth-otp-send',
+              body.email.toLowerCase(),
+              10 * 60_000
+            ),
+            rateLimitStore.incrementWindow(
+              'auth-otp-send-ip',
+              clientIp,
+              10 * 60_000
+            )
+          ]);
+          const blocked = emailHit.current > 5 || ipHit.current > 20;
+          const maxTtl = Math.max(emailHit.ttlMs, ipHit.ttlMs);
+          rate = blocked
+            ? { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil(maxTtl / 1000)) }
+            : { allowed: true, retryAfterSeconds: 0 };
         } catch (err) {
           rateLimitStore.recordStoreError('auth:otp-send', err);
           if (failClosedOnStoreError) {
@@ -283,7 +293,15 @@ export function registerDomain1AuthRoutes(
           rate = { allowed: true, retryAfterSeconds: 0 };
         }
       } else {
-        rate = await checkDbRateLimit(db, `otp-send:${body.email}`, 5, 10 * 60_000);
+        const [emailRate, ipRate] = await Promise.all([
+          checkDbRateLimit(db, `otp-send:${body.email}`, 5, 10 * 60_000),
+          checkDbRateLimit(db, `otp-send-ip:${clientIp}`, 20, 10 * 60_000)
+        ]);
+        rate = !emailRate.allowed
+          ? emailRate
+          : !ipRate.allowed
+            ? ipRate
+            : { allowed: true, retryAfterSeconds: 0 };
       }
 
       if (!rate.allowed) {
@@ -356,39 +374,44 @@ export function registerDomain1AuthRoutes(
     }
 
     const now = new Date();
-    const [tokenRow] = await db
-      .select()
-      .from(emailOtpTokens)
-      .where(
-        and(
-          eq(emailOtpTokens.email, body.email),
-          gt(emailOtpTokens.expiresAt, now),
-          isNull(emailOtpTokens.consumedAt)
+    const verification = await db.transaction(async (tx) => {
+      const [tokenRow] = await tx
+        .select()
+        .from(emailOtpTokens)
+        .where(
+          and(
+            eq(emailOtpTokens.email, body.email),
+            gt(emailOtpTokens.expiresAt, now),
+            isNull(emailOtpTokens.consumedAt)
+          )
         )
-      )
-      .orderBy(desc(emailOtpTokens.createdAt))
-      .limit(1);
+        .orderBy(desc(emailOtpTokens.createdAt))
+        .for('update')
+        .limit(1);
 
-    if (!tokenRow || tokenRow.attemptCount >= 5) {
-      throw unauthorized('OTP_INVALID_OR_EXPIRED', 'Verification code is invalid or has expired.');
-    }
+      if (!tokenRow || tokenRow.attemptCount >= 5) {
+        return { ok: false as const };
+      }
 
-    const candidateHash = hashToken(`${body.email}:${body.code}`);
-    if (!crypto.timingSafeEqual(Buffer.from(candidateHash), Buffer.from(tokenRow.codeHash))) {
-      await db
+      const candidateHash = hashToken(`${body.email}:${body.code}`);
+      if (!crypto.timingSafeEqual(Buffer.from(candidateHash), Buffer.from(tokenRow.codeHash))) {
+        await tx
+          .update(emailOtpTokens)
+          .set({ attemptCount: tokenRow.attemptCount + 1 })
+          .where(eq(emailOtpTokens.id, tokenRow.id));
+        return { ok: false as const };
+      }
+
+      const [consumedToken] = await tx
         .update(emailOtpTokens)
-        .set({ attemptCount: tokenRow.attemptCount + 1 })
-        .where(eq(emailOtpTokens.id, tokenRow.id));
-      throw unauthorized('OTP_INVALID_OR_EXPIRED', 'Verification code is invalid or has expired.');
-    }
+        .set({ consumedAt: now })
+        .where(and(eq(emailOtpTokens.id, tokenRow.id), isNull(emailOtpTokens.consumedAt)))
+        .returning({ id: emailOtpTokens.id });
 
-    const [consumedToken] = await db
-      .update(emailOtpTokens)
-      .set({ consumedAt: now })
-      .where(and(eq(emailOtpTokens.id, tokenRow.id), isNull(emailOtpTokens.consumedAt)))
-      .returning({ id: emailOtpTokens.id });
+      return { ok: Boolean(consumedToken) };
+    });
 
-    if (!consumedToken) {
+    if (!verification.ok) {
       throw unauthorized('OTP_INVALID_OR_EXPIRED', 'Verification code is invalid or has expired.');
     }
 
@@ -483,6 +506,30 @@ export function registerDomain1AuthRoutes(
     if (!auth.betterAuthUserId || !auth.email) {
       throw badRequest('WEB_ACCOUNT_REQUIRED', 'TOTP MFA requires a web email account.');
     }
+    const body = parseBody(mfaSetupSchema, request.body ?? {});
+
+    const [existingCfg] = await db
+      .select()
+      .from(userMfaConfigs)
+      .where(eq(userMfaConfigs.authUserId, auth.betterAuthUserId))
+      .limit(1);
+
+    if (existingCfg?.enabled) {
+      const currentCode = body?.currentCode?.trim();
+      if (!currentCode) {
+        throw forbidden(
+          'MFA_ALREADY_ENABLED',
+          'Two-factor authentication is already enabled. Provide your current authenticator or recovery code to reconfigure.'
+        );
+      }
+      const existingSecret = decryptMfaSecret(existingCfg.totpSecretEncrypted, env.BETTER_AUTH_SECRET);
+      const totpMatched = verifyTotpCode(existingSecret, currentCode);
+      const recoveryHash = hashToken(currentCode.toUpperCase());
+      const recoveryMatched = (existingCfg.recoveryCodeHashesJson ?? []).includes(recoveryHash);
+      if (!totpMatched && !recoveryMatched) {
+        throw unauthorized('INVALID_MFA_CODE', 'Current authenticator or recovery code is invalid.');
+      }
+    }
 
     const secretBase32 = encodeBase32(crypto.randomBytes(20));
     const recoveryCodes = Array.from({ length: 8 }, () =>
@@ -541,10 +588,18 @@ export function registerDomain1AuthRoutes(
       throw unauthorized('INVALID_TOTP_CODE', 'Authenticator code did not match.');
     }
 
+    const confirmedAt = new Date();
     await db
       .update(userMfaConfigs)
-      .set({ enabled: true, verifiedAt: new Date(), updatedAt: new Date() })
+      .set({ enabled: true, verifiedAt: confirmedAt, updatedAt: confirmedAt })
       .where(eq(userMfaConfigs.authUserId, auth.betterAuthUserId));
+
+    if (auth.sessionId) {
+      await db
+        .update(authSessions)
+        .set({ mfaVerifiedAt: confirmedAt, updatedAt: confirmedAt })
+        .where(eq(authSessions.id, auth.sessionId));
+    }
 
     await recordAuditLog(db, {
       actorUserId: auth.betterAuthUserId,
@@ -557,12 +612,49 @@ export function registerDomain1AuthRoutes(
     return { ok: true, enabled: true };
   });
 
-  fastify.post('/api/auth/mfa/verify', async (request) => {
+  fastify.post('/api/auth/mfa/verify', async (request, reply) => {
     const auth = await authenticateCustomer(request, { freshSession: true });
     if (!auth.betterAuthUserId) {
       throw badRequest('WEB_ACCOUNT_REQUIRED', 'TOTP MFA requires a web account.');
     }
     const body = parseBody(mfaVerifySchema, request.body);
+
+    if (authRateLimitEnabled) {
+      const clientIp = request.ip || 'unknown';
+      if (rateLimitStore) {
+        try {
+          const [userHit, ipHit] = await Promise.all([
+            rateLimitStore.incrementWindow('auth-mfa-verify', auth.betterAuthUserId, 10 * 60_000),
+            rateLimitStore.incrementWindow('auth-mfa-verify-ip', clientIp, 10 * 60_000)
+          ]);
+          if (userHit.current > 10 || ipHit.current > 30) {
+            const retryAfterSeconds = Math.max(
+              1,
+              Math.ceil(Math.max(userHit.ttlMs, ipHit.ttlMs) / 1000)
+            );
+            reply.header('Retry-After', String(retryAfterSeconds));
+            throw rateLimitedError(retryAfterSeconds, 'Too many MFA verification attempts.');
+          }
+        } catch (err) {
+          if (err instanceof Error && 'statusCode' in err) throw err;
+          rateLimitStore.recordStoreError('auth:mfa-verify', err);
+          if (failClosedOnStoreError) {
+            throw rateLimitStoreUnavailableError();
+          }
+        }
+      } else {
+        const rate = await checkDbRateLimit(
+          db,
+          `mfa-verify:${auth.betterAuthUserId}:${clientIp}`,
+          10,
+          10 * 60_000
+        );
+        if (!rate.allowed) {
+          reply.header('Retry-After', String(rate.retryAfterSeconds));
+          throw rateLimitedError(rate.retryAfterSeconds, 'Too many MFA verification attempts.');
+        }
+      }
+    }
 
     const [cfg] = await db
       .select()
@@ -574,8 +666,15 @@ export function registerDomain1AuthRoutes(
       throw badRequest('MFA_NOT_ENABLED', 'Two-factor authentication is not enabled.');
     }
 
+    const now = new Date();
     const secret = decryptMfaSecret(cfg.totpSecretEncrypted, env.BETTER_AUTH_SECRET);
     if (verifyTotpCode(secret, body.code)) {
+      if (auth.sessionId) {
+        await db
+          .update(authSessions)
+          .set({ mfaVerifiedAt: now, updatedAt: now })
+          .where(eq(authSessions.id, auth.sessionId));
+      }
       return { verified: true, method: 'totp' };
     }
 
@@ -584,8 +683,14 @@ export function registerDomain1AuthRoutes(
     if (remaining.length < (cfg.recoveryCodeHashesJson ?? []).length) {
       await db
         .update(userMfaConfigs)
-        .set({ recoveryCodeHashesJson: remaining, updatedAt: new Date() })
+        .set({ recoveryCodeHashesJson: remaining, updatedAt: now })
         .where(eq(userMfaConfigs.authUserId, auth.betterAuthUserId));
+      if (auth.sessionId) {
+        await db
+          .update(authSessions)
+          .set({ mfaVerifiedAt: now, updatedAt: now })
+          .where(eq(authSessions.id, auth.sessionId));
+      }
       return { verified: true, method: 'recovery_code', remainingRecoveryCodes: remaining.length };
     }
 

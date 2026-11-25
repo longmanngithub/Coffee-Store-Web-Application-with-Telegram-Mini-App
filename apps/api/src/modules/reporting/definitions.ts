@@ -5,20 +5,20 @@ export const REPORTING_METRIC_DEFINITIONS: MetricDefinitionDto[] = [
     key: 'verified_real_sales',
     domain: 'sales',
     labelEn: 'Verified Real Sales',
-    labelKm: 'ការលក់ពិតដែលបានផ្ទៀងផ្ទាត់',
+    labelKh: 'ការលក់ពិតដែលបានផ្ទៀងផ្ទាត់',
     sourceTables: ['orders', 'payments', 'payment_settlement_claims', 'customer_pass_purchases'],
     dateBasis: 'orders.created_at (drinks) & COALESCE(customer_pass_purchases.verified_at, created_at) (passes) in Asia/Phnom_Penh (+07:00)',
     formula:
       'SUM(orders.total_cents) for distinct orders.id where payment_classification = real_external AND verification_status = staff_verified (or reversed with a completed real refund), plus SUM(customer_pass_purchases.amount_cents) for staff_verified/refunded pass purchases.',
     exclusions:
-      'Excludes Stripe Sandbox (simulated_sandbox), pending_payment, rejected verifications, unverified KHQR/cash, and webhook-only provider evidence.',
+      'Excludes internal POS sandbox test orders (simulated_sandbox), pending_payment, rejected verifications, unverified KHQR/cash, and webhook-only CutLuy/unverified evidence.',
     unitOrCurrency: 'USD cents & KHR Riel (snapshot rate)'
   },
   {
     key: 'completed_refunds',
     domain: 'sales',
     labelEn: 'Completed Refunds (Order + Pass)',
-    labelKm: 'ប្រាក់សងវិញដែលបានបញ្ចប់ (កម្ម៉ង់ និង Pass)',
+    labelKh: 'ប្រាក់សងវិញដែលបានបញ្ចប់ (កម្ម៉ង់ និង Pass)',
     sourceTables: ['order_refunds', 'customer_pass_purchases', 'pass_plans'],
     dateBasis: 'COALESCE(order_refunds.completed_at, order_refunds.created_at) & COALESCE(customer_pass_purchases.refunded_at, created_at) in Asia/Phnom_Penh (+07:00)',
     formula:
@@ -30,46 +30,46 @@ export const REPORTING_METRIC_DEFINITIONS: MetricDefinitionDto[] = [
     key: 'net_verified_sales',
     domain: 'sales',
     labelEn: 'Net Verified Sales',
-    labelKm: 'ការលក់សុទ្ធដែលបានផ្ទៀងផ្ទាត់',
+    labelKh: 'ការលក់សុទ្ធដែលបានផ្ទៀងផ្ទាត់',
     sourceTables: ['orders', 'order_refunds', 'customer_pass_purchases'],
     dateBasis: 'Matches Verified Real Sales and Completed Refunds in the selected ICT window',
     formula: 'Verified Real Sales - Completed Refunds (unclamped; supports partial and prior-period refunds).',
-    exclusions: 'Excludes Stripe Sandbox and unverified payments.',
+    exclusions: 'Excludes internal POS sandbox test orders and unverified payments.',
     unitOrCurrency: 'USD cents & KHR Riel'
   },
   {
     key: 'verified_order_count_and_aov',
     domain: 'sales',
     labelEn: 'Verified Orders & Average Order Value',
-    labelKm: 'ចំនួនកម្ម៉ង់ផ្ទៀងផ្ទាត់ និងតម្លៃមធ្យម',
+    labelKh: 'ចំនួនកម្ម៉ង់ផ្ទៀងផ្ទាត់ និងតម្លៃមធ្យម',
     sourceTables: ['orders'],
     dateBasis: 'orders.created_at in Asia/Phnom_Penh (+07:00)',
     formula:
       'Count of distinct verified real orders. AOV = Verified Drink Sales / Paid Verified Drink Orders (orders with total_cents > 0; $0 pass/points-only orders tracked separately).',
-    exclusions: 'Excludes Stripe Sandbox, canceled unverified orders, pending_payment, and $0 pass-only orders from AOV denominator.',
+    exclusions: 'Excludes internal POS sandbox test orders, canceled unverified orders, pending_payment, and $0 pass-only orders from AOV denominator.',
     unitOrCurrency: 'Orders / USD cents & KHR Riel'
   },
   {
     key: 'taxes_discounts_service_tips',
     domain: 'sales',
     labelEn: 'Taxes, Discounts, Service Charges & Tips',
-    labelKm: 'ពន្ធ ការបញ្ចុះតម្លៃ សេវាកម្ម និងប្រាក់ធីប',
+    labelKh: 'ពន្ធ ការបញ្ចុះតម្លៃ សេវាកម្ម និងប្រាក់ធីប',
     sourceTables: ['orders'],
     dateBasis: 'orders.created_at in Asia/Phnom_Penh (+07:00) for verified real orders',
     formula:
       'Explicitly sums discount_cents, loyalty_discount_cents, pass_covered_cents, service_charge_cents, exclusive_tax_cents, inclusive_tax_cents, and tip_cents across verified real orders.',
-    exclusions: 'Excludes Stripe Sandbox and unverified orders. Service charges and tips remain strictly separated.',
+    exclusions: 'Excludes internal POS sandbox test orders and unverified orders. Service charges and tips remain strictly separated.',
     unitOrCurrency: 'USD cents & KHR Riel'
   },
   {
     key: 'pending_and_sandbox_separation',
     domain: 'sales',
-    labelEn: 'Pending Verification & Stripe Sandbox Separation',
-    labelKm: 'ការបំបែកការទូទាត់រង់ចាំផ្ទៀងផ្ទាត់ និង Stripe Sandbox',
+    labelEn: 'Pending Verification & Sandbox Separation',
+    labelKh: 'ការបំបែកការទូទាត់រង់ចាំផ្ទៀងផ្ទាត់ និង Sandbox',
     sourceTables: ['orders', 'customer_pass_purchases'],
     dateBasis: 'orders.created_at & COALESCE(customer_pass_purchases.verified_at, created_at) in Asia/Phnom_Penh (+07:00)',
     formula:
-      'Pending = real_external non-canceled orders/pass purchases not yet staff_verified, rejected, or reversed (including webhook-only provider evidence). Sandbox = orders with payment_classification = simulated_sandbox. Pending drilldown includes both order and pass records matching headline counts and totals.',
+      'Pending = real_external non-canceled orders/pass purchases not yet staff_verified, rejected, or reversed (including unverified CutLuy/COD awaiting handover verification). Sandbox = internal test orders with payment_classification = simulated_sandbox. Pending drilldown includes both order and pass records matching headline counts and totals.',
     exclusions: 'Never included in Verified Real Sales, Net Sales, Product Revenue, or Gross Margin.',
     unitOrCurrency: 'Count & USD cents / KHR Riel'
   },
@@ -77,18 +77,18 @@ export const REPORTING_METRIC_DEFINITIONS: MetricDefinitionDto[] = [
     key: 'hourly_and_channel_volume',
     domain: 'operations',
     labelEn: 'Hourly & Channel Order Volume',
-    labelKm: 'បរិមាណកម្ម៉ង់តាមម៉ោង និងបណ្តាញ',
+    labelKh: 'បរិមាណកម្ម៉ង់តាមម៉ោង និងបណ្តាញ',
     sourceTables: ['orders'],
     dateBasis: 'orders.created_at localized to Asia/Phnom_Penh hour (00–23 ICT)',
     formula: 'Counts non-sandbox orders grouped by ICT hour and source_platform (web, telegram, pos).',
-    exclusions: 'Excludes Stripe Sandbox test orders.',
+    exclusions: 'Excludes internal POS sandbox test orders.',
     unitOrCurrency: 'Orders'
   },
   {
     key: 'prep_and_pickup_times',
     domain: 'operations',
     labelEn: 'Preparation & Pickup Wait Times',
-    labelKm: 'រយៈពេលរៀបចំ និងរង់ចាំទទួល',
+    labelKh: 'រយៈពេលរៀបចំ និងរង់ចាំទទួល',
     sourceTables: ['orders'],
     dateBasis: 'orders.created_at in Asia/Phnom_Penh (+07:00)',
     formula:
@@ -100,7 +100,7 @@ export const REPORTING_METRIC_DEFINITIONS: MetricDefinitionDto[] = [
     key: 'cancellations_noshows_discrepancies',
     domain: 'operations',
     labelEn: 'Cancellations, No-Shows & Register Discrepancies',
-    labelKm: 'ការបោះបង់ ការមិនមកទទួល និងភាពខុសគ្នានៃកេះប្រាក់',
+    labelKh: 'ការបោះបង់ ការមិនមកទទួល និងភាពខុសគ្នានៃកេះប្រាក់',
     sourceTables: ['orders', 'order_exceptions', 'pos_register_sessions'],
     dateBasis: 'orders.created_at & pos_register_sessions.closed_at in Asia/Phnom_Penh (+07:00)',
     formula:
@@ -112,7 +112,7 @@ export const REPORTING_METRIC_DEFINITIONS: MetricDefinitionDto[] = [
     key: 'checklists_and_equipment_downtime',
     domain: 'operations',
     labelEn: 'Checklist Compliance & Equipment Downtime',
-    labelKm: 'ការអនុវត្តបញ្ជីត្រួតពិនិត្យ និងពេលផ្អាកឧបករណ៍',
+    labelKh: 'ការអនុវត្តបញ្ជីត្រួតពិនិត្យ និងពេលផ្អាកឧបករណ៍',
     sourceTables: ['checklist_runs', 'equipment_repair_tickets', 'branch_equipment_status'],
     dateBasis: 'checklist_runs.local_run_date & equipment_repair_tickets.created_at in Asia/Phnom_Penh (+07:00)',
     formula:
@@ -124,7 +124,7 @@ export const REPORTING_METRIC_DEFINITIONS: MetricDefinitionDto[] = [
     key: 'inventory_fifo_and_gross_margin',
     domain: 'inventory_margin',
     labelEn: 'FIFO Ingredient Cost, Waste & Gross Margin',
-    labelKm: 'ថ្លៃដើម FIFO ការខ្ជះខ្ជាយ និងប្រាក់ចំណេញដុល',
+    labelKh: 'ថ្លៃដើម FIFO ការខ្ជះខ្ជាយ និងប្រាក់ចំណេញដុល',
     sourceTables: [
       'inventory_movements',
       'inventory_cost_layers',
@@ -144,7 +144,7 @@ export const REPORTING_METRIC_DEFINITIONS: MetricDefinitionDto[] = [
     key: 'loyalty_and_drink_passes',
     domain: 'loyalty',
     labelEn: 'Loyalty Redemptions & Drink Pass Usage',
-    labelKm: 'ការប្តូរពិន្ទុរង្វាន់ និងការប្រើប្រាស់ Pass ភេសជ្ជៈ',
+    labelKh: 'ការប្តូរពិន្ទុរង្វាន់ និងការប្រើប្រាស់ Pass ភេសជ្ជៈ',
     sourceTables: ['loyalty_ledger_entries', 'pass_redemptions', 'customer_pass_purchases'],
     dateBasis: 'created_at / reserved_at / verified_at in Asia/Phnom_Penh (+07:00)',
     formula:
@@ -156,7 +156,7 @@ export const REPORTING_METRIC_DEFINITIONS: MetricDefinitionDto[] = [
     key: 'demand_forecast_advisory',
     domain: 'forecast',
     labelEn: 'Advisory Demand Forecast (Comparable ICT Days)',
-    labelKm: 'ការព្យាករណ៍តម្រូវការ (ថ្ងៃប្រហាក់ប្រហែលតាម ICT)',
+    labelKh: 'ការព្យាករណ៍តម្រូវការ (ថ្ងៃប្រហាក់ប្រហែលតាម ICT)',
     sourceTables: ['orders', 'order_items'],
     dateBasis: 'orders.created_at in Asia/Phnom_Penh (+07:00) over trailing lookback window',
     formula:
@@ -168,7 +168,7 @@ export const REPORTING_METRIC_DEFINITIONS: MetricDefinitionDto[] = [
     key: 'delivery_and_logistics',
     domain: 'operations',
     labelEn: 'Delivery Volumes, Fees, Timing & Driver Workload',
-    labelKm: 'បរិមាណដឹកជញ្ជូន ថ្លៃដឹកជញ្ជូន រយៈពេល និងបន្ទុកការងារអ្នកដឹកជញ្ជូន',
+    labelKh: 'បរិមាណដឹកជញ្ជូន ថ្លៃដឹកជញ្ជូន រយៈពេល និងបន្ទុកការងារអ្នកដឹកជញ្ជូន',
     sourceTables: ['orders', 'delivery_assignments'],
     dateBasis: 'orders.created_at in Asia/Phnom_Penh (+07:00)',
     formula:

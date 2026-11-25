@@ -24,17 +24,32 @@ export function ModalDialog({
         <Dialog.Content
           onPointerDownOutside={(e) => {
             const target = e.target as HTMLElement | null;
-            if (target?.closest?.('[data-animated-select-portal="true"]')) {
+            if (
+              target?.closest?.('[data-animated-select-portal="true"]') ||
+              target?.closest?.('[data-floating-portal="true"]')
+            ) {
+              e.preventDefault();
+            }
+          }}
+          onInteractOutside={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (
+              target?.closest?.('[data-animated-select-portal="true"]') ||
+              target?.closest?.('[data-floating-portal="true"]')
+            ) {
               e.preventDefault();
             }
           }}
           onFocusOutside={(e) => {
             const target = e.target as HTMLElement | null;
-            if (target?.closest?.('[data-animated-select-portal="true"]')) {
+            if (
+              target?.closest?.('[data-animated-select-portal="true"]') ||
+              target?.closest?.('[data-floating-portal="true"]')
+            ) {
               e.preventDefault();
             }
           }}
-          className={`modal-print-content modal-content-animated fixed inset-x-0 bottom-0 z-50 mx-auto w-full ${maxWidthClass} overflow-y-auto rounded-t-2xl border p-5 shadow-xl md:inset-0 md:m-auto md:h-fit md:w-[calc(100%-2rem)] md:rounded-2xl`}
+          className={`modal-print-content modal-content-animated fixed inset-x-0 bottom-0 z-50 mx-auto w-full ${maxWidthClass} overflow-x-hidden overflow-y-auto rounded-t-2xl border p-5 shadow-xl md:inset-0 md:m-auto md:h-fit md:w-[calc(100%-2rem)] md:rounded-2xl`}
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
@@ -60,7 +75,7 @@ export function ModalDialog({
               <button
                 type="button"
                 aria-label="Close dialog"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
               >
                 <X className="h-5 w-5" aria-hidden="true" />
               </button>

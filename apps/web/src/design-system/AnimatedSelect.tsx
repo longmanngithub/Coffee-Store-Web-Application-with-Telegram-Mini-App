@@ -37,7 +37,8 @@ export interface AnimatedSelectProps {
 }
 
 interface MenuCoords {
-  top: number;
+  top?: number;
+  bottom?: number;
   left: number;
   width: number;
   openUpward: boolean;
@@ -70,6 +71,7 @@ export function AnimatedSelect({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const listboxId = useId();
 
@@ -101,33 +103,73 @@ export function AnimatedSelect({
     const rect = trigger.getBoundingClientRect();
     const viewportHeight = window.innerHeight || 800;
     const viewportWidth = window.innerWidth || 1200;
-    const spaceBelow = viewportHeight - rect.bottom - 12;
-    const spaceAbove = rect.top - 12;
-    const openUpward = spaceBelow < 220 && spaceAbove > spaceBelow;
-    const maxHeight = Math.max(140, Math.min(280, openUpward ? spaceAbove : spaceBelow));
+    const edgeMargin = 16;
+    const gap = 6;
+    const chromeHeight = (shouldShowSearch ? 55 : 0) + 14;
+    const spaceBelow = Math.max(0, viewportHeight - rect.bottom - gap - edgeMargin);
+    const spaceAbove = Math.max(0, rect.top - gap - edgeMargin);
+    const desiredListHeight = Math.min(280, Math.max(120, filteredOptions.length * 40));
+    const openUpward =
+      spaceBelow < Math.min(240, desiredListHeight + chromeHeight) && spaceAbove > spaceBelow;
+    const availSpace = openUpward ? spaceAbove : spaceBelow;
+    const maxHeight = Math.max(110, Math.min(280, availSpace - chromeHeight));
     const width = rect.width > 0 ? rect.width : 220;
     const clampedLeft = Math.max(8, Math.min(rect.left, viewportWidth - width - 8));
 
     setCoords({
-      top: openUpward ? rect.top - 6 : rect.bottom + 6,
+      top: openUpward ? undefined : rect.bottom + gap,
+      bottom: openUpward ? viewportHeight - rect.top + gap : undefined,
       left: clampedLeft,
       width,
       openUpward,
       maxHeight
     });
-  }, []);
+  }, [shouldShowSearch, filteredOptions.length]);
 
   useLayoutEffect(() => {
     if (!open) return;
     updatePosition();
-    const onWindowChange = () => updatePosition();
-    window.addEventListener('resize', onWindowChange);
-    window.addEventListener('scroll', onWindowChange, true);
+    const onResize = () => updatePosition();
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) {
+        return;
+      }
+      updatePosition();
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
-      window.removeEventListener('resize', onWindowChange);
-      window.removeEventListener('scroll', onWindowChange, true);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [open, updatePosition]);
+
+  // Isolate native wheel, touchmove, and focusin on the portaled menu so Radix
+  // Dialog's document-level RemoveScroll and FocusScope never block scrolling or search input focus.
+  useEffect(() => {
+    if (!open) return;
+    const menuEl = menuRef.current;
+    if (!menuEl) return;
+    const stopPropagation = (event: Event) => {
+      event.stopPropagation();
+    };
+    menuEl.addEventListener('wheel', stopPropagation, { passive: true });
+    menuEl.addEventListener('touchmove', stopPropagation, { passive: true });
+    menuEl.addEventListener('focusin', stopPropagation);
+    return () => {
+      menuEl.removeEventListener('wheel', stopPropagation);
+      menuEl.removeEventListener('touchmove', stopPropagation);
+      menuEl.removeEventListener('focusin', stopPropagation);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const highlighted = listRef.current?.querySelector(
+      `[data-option-index="${highlightedIndex}"]`
+    ) as HTMLElement | null;
+    highlighted?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, highlightedIndex]);
 
   useEffect(() => {
     if (!open) {
@@ -225,8 +267,8 @@ export function AnimatedSelect({
 
   const heightClasses =
     size === 'sm'
-      ? 'min-h-[38px] px-3 text-[0.8125rem]'
-      : 'min-h-[44px] sm:min-h-[42px] px-3.5 text-[0.9375rem]';
+      ? 'min-h-[38px] px-3.5 text-[0.8125rem]'
+      : 'min-h-[44px] sm:min-h-[42px] px-4 text-[0.9375rem]';
 
   const menuContent = open ? (
     <div
@@ -234,16 +276,18 @@ export function AnimatedSelect({
       data-animated-select-portal="true"
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
-      className={`animate-dropdown-open pointer-events-auto fixed z-[80] flex flex-col overflow-hidden rounded-2xl border shadow-xl ${menuWidthClass ?? ''}`}
+      className={`${
+        coords?.openUpward ? 'animate-dropdown-open-up' : 'animate-dropdown-open'
+      } pointer-events-auto fixed z-[80] flex flex-col overflow-hidden rounded-2xl border shadow-xl ${menuWidthClass ?? ''}`}
       style={{
-        top: coords ? `${coords.top}px` : 0,
+        top: coords?.top !== undefined ? `${coords.top}px` : undefined,
+        bottom: coords?.bottom !== undefined ? `${coords.bottom}px` : undefined,
         left: coords ? `${coords.left}px` : 0,
         width: menuWidthClass ? undefined : coords ? `${coords.width}px` : '220px',
         minWidth: coords ? `${Math.max(180, coords.width)}px` : '220px',
-        transform: coords?.openUpward ? 'translateY(-100%)' : undefined,
-        transformOrigin: coords?.openUpward ? 'bottom center' : 'top center',
         backgroundColor: 'var(--bg-surface)',
-        borderColor: 'var(--border-subtle)'
+        borderColor: 'var(--border-subtle)',
+        pointerEvents: 'auto'
       }}
     >
       {shouldShowSearch ? (
@@ -268,7 +312,7 @@ export function AnimatedSelect({
               onKeyDown={handleKeyDown}
               placeholder={searchPlaceholder}
               aria-label={searchPlaceholder}
-              className="h-9 w-full rounded-lg border pl-8 pr-2.5 text-[0.8125rem] outline-none"
+              className="h-9 w-full rounded-full border pl-8 pr-3 text-[0.8125rem] outline-none"
               style={{
                 backgroundColor: 'var(--bg-canvas)',
                 borderColor: 'var(--border-subtle)',
@@ -280,10 +324,11 @@ export function AnimatedSelect({
       ) : null}
 
       <ul
+        ref={listRef}
         id={listboxId}
         role="listbox"
         aria-label={ariaLabel}
-        className="overflow-y-auto p-1.5"
+        className="overscroll-contain overflow-y-auto p-1.5"
         style={{ maxHeight: coords ? `${coords.maxHeight}px` : '240px' }}
       >
         {filteredOptions.length === 0 ? (
@@ -300,6 +345,7 @@ export function AnimatedSelect({
             return (
               <li
                 key={option.value}
+                data-option-index={idx}
                 role="option"
                 aria-selected={isSelected}
                 aria-disabled={option.disabled}
@@ -359,7 +405,7 @@ export function AnimatedSelect({
         disabled={disabled}
         onClick={() => (open ? setOpen(false) : openMenu())}
         onKeyDown={handleKeyDown}
-        className={`flex w-full items-center justify-between gap-2 rounded-xl border text-left transition-all duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${heightClasses}`}
+        className={`flex w-full items-center justify-between gap-2 rounded-full border text-left transition-all duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${heightClasses}`}
         style={{
           backgroundColor: 'var(--bg-canvas)',
           borderColor: open ? 'var(--accent-primary)' : 'var(--border-subtle)',

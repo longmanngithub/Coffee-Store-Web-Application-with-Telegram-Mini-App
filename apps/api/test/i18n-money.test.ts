@@ -11,18 +11,18 @@ import {
 describe('Domain 1 localization & currency helpers', () => {
   it('translates UI strings in English and Khmer with key fallback', () => {
     expect(translateUi('en', 'nav.menu')).toBe('Menu');
-    expect(translateUi('km', 'nav.menu')).toBe('ម៉ឺនុយ');
-    expect(translateUi('km', 'checkout.pay_cutluy')).toContain('CutLuy');
-    expect(translateUi('km', 'nonexistent.key')).toBe('nonexistent.key');
+    expect(translateUi('kh', 'nav.menu')).toBe('ម៉ឺនុយ');
+    expect(translateUi('kh', 'checkout.pay_cutluy')).toContain('CutLuy');
+    expect(translateUi('kh', 'nonexistent.key')).toBe('nonexistent.key');
   });
 
   it('resolves merchant localized fields with requested locale -> en -> km -> baseValue fallback', () => {
     const translations = {
       en: { name: 'Iced Kampot Pepper Latte' },
-      km: { name: 'កាហ្វេទឹកដោះគោម្រេចកំពត' }
+      kh: { name: 'កាហ្វេទឹកដោះគោម្រេចកំពត' }
     };
 
-    expect(resolveLocalizedField('Fallback Latte', translations, 'km', 'name')).toBe(
+    expect(resolveLocalizedField('Fallback Latte', translations, 'kh', 'name')).toBe(
       'កាហ្វេទឹកដោះគោម្រេចកំពត'
     );
     expect(resolveLocalizedField('Fallback Latte', translations, 'en', 'name')).toBe(
@@ -30,13 +30,13 @@ describe('Domain 1 localization & currency helpers', () => {
     );
 
     const englishOnly = { en: { description: 'Rich espresso and milk.' } };
-    expect(resolveLocalizedField('Base Description', englishOnly, 'km', 'description')).toBe(
+    expect(resolveLocalizedField('Base Description', englishOnly, 'kh', 'description')).toBe(
       'Rich espresso and milk.'
     );
 
-    const fieldMapStyle = { title: { km: 'ចំណងជើង' } };
-    expect(resolveLocalizedField('Base Title', fieldMapStyle, 'km', 'title')).toBe('ចំណងជើង');
-    expect(resolveLocalizedField('Base Title', null, 'km', 'title')).toBe('Base Title');
+    const fieldMapStyle = { title: { kh: 'ចំណងជើង' } };
+    expect(resolveLocalizedField('Base Title', fieldMapStyle, 'kh', 'title')).toBe('ចំណងជើង');
+    expect(resolveLocalizedField('Base Title', null, 'kh', 'title')).toBe('Base Title');
   });
 
   it('converts USD cents to KHR riel rounded to nearest 100 KHR and formats both currencies', () => {

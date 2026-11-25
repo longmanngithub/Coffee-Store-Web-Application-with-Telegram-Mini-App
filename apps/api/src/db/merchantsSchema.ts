@@ -18,6 +18,9 @@ export const merchants = pgTable(
       .default(['USD', 'KHR']),
     defaultLocale: text('default_locale').notNull().default('en'),
     translationsJson: jsonb('translations_json').$type<Record<string, unknown> | null>(),
+    opsSignoffStatus: text('ops_signoff_status').notNull().default('staging'),
+    opsSignedOffAt: timestamp('ops_signed_off_at', { withTimezone: true }),
+    opsSignedOffBy: text('ops_signed_off_by'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
   },

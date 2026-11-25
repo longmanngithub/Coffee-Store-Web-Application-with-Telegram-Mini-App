@@ -7,7 +7,6 @@ import {
   Croissant,
   CupSoda,
   Flame,
-  Layers,
   Leaf,
   MapPin,
   Plus,
@@ -26,12 +25,10 @@ import Fuse from 'fuse.js';
 import {
   DIETARY_TAG_LABELS,
   formatUsdCents,
-  type ProductSummaryDto,
-  type StorefrontCollectionDto
+  type ProductSummaryDto
 } from '@coffee/shared';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
-import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { MenuPageSkeleton } from '../../design-system/PageSkeletons.js';
 import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
@@ -41,6 +38,7 @@ import { useInventoryLiveSync } from '../../lib/inventorySync.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
 import { PickupLocationPickerModal } from '../map/PickupLocationPickerModal.js';
+import { ComboBannerCarousel } from './ComboBannerCarousel.js';
 import { PromoBanner } from './PromoBanner.js';
 
 const FOOD_CATEGORY_SLUGS = new Set([
@@ -72,7 +70,7 @@ function getCategoryIcon(slug: string) {
 
 export function MenuPage() {
   const { merchantSlug = null } = useParams<{ merchantSlug?: string }>();
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const toTenant = (p: string) => buildMerchantPath(p, merchantSlug);
   const { locations, selectedLocation } = usePickupLocation();
   const branchId = selectedLocation?.id;
@@ -81,7 +79,6 @@ export function MenuPage() {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [locationPickerOpen, setLocationPickerOpen] = useState(false);
-  const [activeCollection, setActiveCollection] = useState<StorefrontCollectionDto | null>(null);
   const menuSectionRef = useRef<HTMLElement | null>(null);
 
   const menuQuery = useQuery({
@@ -102,7 +99,6 @@ export function MenuPage() {
   });
 
   const allProducts = menuQuery.data?.products ?? [];
-  const collections = (storefrontQuery.data?.collections ?? []).filter((c) => c.isVisibleNow !== false);
   const bundles = bundlesQuery.data?.bundles ?? [];
   const productById = useMemo(
     () => new Map(allProducts.map((p) => [p.id, p])),
@@ -387,259 +383,13 @@ export function MenuPage() {
         />
       ) : null}
 
-      {/* Storefront CMS Collections & Configurable Combo Banners */}
-      {isDefaultView && (collections.length > 0 || bundles.length > 0) ? (
-        (() => {
-          const bothPresent = collections.length > 0 && bundles.length > 0;
-          const cardGridClass = bothPresent
-            ? 'grid grid-cols-1 gap-3.5'
-            : 'grid grid-cols-1 gap-3.5 md:grid-cols-2';
-          return (
-        <>
-        <section
-          aria-label="Curated collections and combo deals"
-          className={
-            bothPresent
-              ? 'grid grid-cols-1 gap-6 lg:grid-cols-2 lg:items-start'
-              : 'space-y-5'
-          }
-        >
-          {collections.length > 0 ? (
-            <div className="min-w-0 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="flex items-center gap-2 text-[1rem] font-bold tracking-tight">
-                  <Sparkles className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
-                  <span>Featured Collections</span>
-                </h2>
-              </div>
-              <div className={cardGridClass}>
-                {collections.map((col) => {
-                  const colProducts =
-                    col.products && col.products.length > 0
-                      ? col.products
-                      : col.productIds
-                          .map((id) => productById.get(id))
-                          .filter((p): p is ProductSummaryDto => Boolean(p));
-                  const coverImage =
-                    col.heroImagePath ?? colProducts.find((p) => p.imagePath)?.imagePath ?? null;
-                  const itemCount = colProducts.length || col.productIds.length;
-
-                  return (
-                    <button
-                      key={col.id}
-                      type="button"
-                      onClick={() => setActiveCollection(col)}
-                      className="group/banner relative flex min-h-[184px] w-full flex-col justify-between overflow-hidden rounded-3xl border p-5 text-left shadow-sm transition-transform duration-200 hover:-translate-y-0.5 active:scale-[0.99] cursor-pointer sm:min-h-[196px] sm:p-6"
-                      style={{
-                        borderColor: 'var(--border-subtle)',
-                        backgroundColor: '#132119'
-                      }}
-                    >
-                      {coverImage ? (
-                        <img
-                          src={coverImage}
-                          alt={col.title}
-                          loading="lazy"
-                          className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 ease-out group-hover/banner:scale-105"
-                        />
-                      ) : null}
-                      <div
-                        aria-hidden="true"
-                        className="absolute inset-0"
-                        style={{
-                          background: coverImage
-                            ? 'linear-gradient(120deg, rgba(13, 25, 18, 0.90) 0%, rgba(13, 25, 18, 0.68) 58%, rgba(13, 25, 18, 0.34) 100%)'
-                            : 'linear-gradient(135deg, #10261A 0%, #1B3D2A 55%, #007A3D 100%)'
-                        }}
-                      />
-
-                      {colProducts.length > 0 ? (
-                        <div className="pointer-events-none relative z-10 flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-white backdrop-blur-sm">
-                            <Sparkles className="h-3 w-3" aria-hidden="true" />
-                            <span>Collection · {itemCount} {itemCount === 1 ? 'item' : 'items'}</span>
-                          </span>
-                          <div className="hidden -space-x-2 sm:flex">
-                            {colProducts.slice(0, 3).map((prod) =>
-                              prod.imagePath ? (
-                                <img
-                                  key={prod.id}
-                                  src={prod.imagePath}
-                                  alt=""
-                                  aria-hidden="true"
-                                  className="h-8 w-8 rounded-full border-2 border-white/80 object-cover shadow-sm"
-                                />
-                              ) : null
-                            )}
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="relative z-10 inline-flex w-fit items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-white backdrop-blur-sm">
-                          <Sparkles className="h-3 w-3" aria-hidden="true" />
-                          <span>Featured Collection</span>
-                        </span>
-                      )}
-
-                      <div className="relative z-10 mt-4 flex items-end justify-between gap-3">
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <h3 className="font-display text-[1.1875rem] font-bold leading-snug text-white sm:text-[1.3125rem]">
-                            {col.title}
-                          </h3>
-                          {col.subtitle ? (
-                            <p className="line-clamp-2 text-[0.8125rem] leading-snug text-white/80">
-                              {col.subtitle}
-                            </p>
-                          ) : null}
-                        </div>
-                        <span className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full bg-white px-3.5 text-[0.75rem] font-bold text-[#142019] shadow-sm transition-transform group-hover/banner:scale-105">
-                          Explore
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-
-          {bundles.length > 0 ? (
-            <div className="min-w-0 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="flex items-center gap-2 text-[1rem] font-bold tracking-tight">
-                  <Layers className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
-                  <span>Combo Deals</span>
-                </h2>
-              </div>
-              <div className={cardGridClass}>
-                {bundles.map((bundle) => {
-                  const defaultFirstProductId = bundle.slots[0]?.items.find((i) => i.isDefault)?.productId
-                    ?? bundle.slots[0]?.items[0]?.productId;
-                  const fallbackProductImg = defaultFirstProductId
-                    ? productById.get(defaultFirstProductId)?.imagePath ?? null
-                    : null;
-                  const bannerImage = bundle.imagePath ?? fallbackProductImg;
-
-                  return (
-                    <div
-                      key={bundle.id}
-                      className="group/banner relative flex min-h-[184px] w-full flex-col justify-between overflow-hidden rounded-3xl border p-5 shadow-sm sm:min-h-[196px] sm:p-6"
-                      style={{
-                        borderColor: 'var(--border-subtle)',
-                        backgroundColor: '#251710'
-                      }}
-                    >
-                      {bannerImage ? (
-                        <img
-                          src={bannerImage}
-                          alt={bundle.name}
-                          loading="lazy"
-                          className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 ease-out group-hover/banner:scale-105"
-                        />
-                      ) : null}
-                      <div
-                        aria-hidden="true"
-                        className="absolute inset-0"
-                        style={{
-                          background: bannerImage
-                            ? 'linear-gradient(125deg, rgba(28, 17, 11, 0.92) 0%, rgba(28, 17, 11, 0.70) 56%, rgba(28, 17, 11, 0.38) 100%)'
-                            : 'linear-gradient(135deg, #2B180D 0%, #4A2A17 55%, #8A4A1C 100%)'
-                        }}
-                      />
-
-                      <div className="relative z-10 flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-white backdrop-blur-sm">
-                          <Layers className="h-3 w-3" aria-hidden="true" />
-                          <span className="truncate">
-                            {bundle.slots.map((s) => s.slotName).join(' + ')}
-                          </span>
-                        </span>
-                        <span className="shrink-0 rounded-full bg-[#F4974C] px-3 py-1 tabular-nums text-[0.8125rem] font-extrabold text-[#1D120B] shadow-sm">
-                          {formatUsdCents(bundle.bundlePriceCents)}
-                        </span>
-                      </div>
-
-                      <div className="relative z-10 mt-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <h3 className="font-display text-[1.1875rem] font-bold leading-snug text-white sm:text-[1.3125rem]">
-                            {bundle.name}
-                          </h3>
-                          {bundle.description ? (
-                            <p className="line-clamp-2 text-[0.8125rem] leading-snug text-white/80">
-                              {bundle.description}
-                            </p>
-                          ) : null}
-                          {!bundle.isAvailableNow && bundle.unavailableReason ? (
-                            <p className="text-[0.75rem] font-semibold text-amber-300">
-                              {bundle.unavailableReason}
-                            </p>
-                          ) : null}
-                        </div>
-                        <Link
-                          to={toTenant(`/combo/${bundle.slug}`)}
-                          className="inline-flex min-h-[40px] w-full shrink-0 items-center justify-center rounded-full bg-[#FAF4EC] px-4 text-[0.8125rem] font-bold text-[#2B180D] shadow-sm transition-transform hover:scale-[1.02] active:scale-[0.98] sm:w-auto"
-                        >
-                          Configure Combo
-                        </Link>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-        </section>
-
-          <ModalDialog
-            open={Boolean(activeCollection)}
-            onOpenChange={(open) => {
-              if (!open) setActiveCollection(null);
-            }}
-            title={activeCollection ? activeCollection.title : 'Collection'}
-            description={activeCollection?.subtitle ?? activeCollection?.description ?? undefined}
-            maxWidthClass="max-w-xl"
-          >
-            {activeCollection ? (
-              <div className="space-y-2.5">
-                {(activeCollection.products && activeCollection.products.length > 0
-                  ? activeCollection.products
-                  : activeCollection.productIds
-                      .map((id) => productById.get(id))
-                      .filter((p): p is ProductSummaryDto => Boolean(p))
-                ).map((prod) => (
-                  <Link
-                    key={prod.id}
-                    to={toTenant(`/drink/${prod.slug}`)}
-                    onClick={() => setActiveCollection(null)}
-                    className="flex items-center justify-between gap-3 rounded-2xl border p-3 transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.03]"
-                    style={{
-                      borderColor: 'var(--border-subtle)',
-                      backgroundColor: 'var(--bg-canvas)'
-                    }}
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <DrinkImage
-                        src={prod.imagePath}
-                        alt={prod.name}
-                        className="h-12 w-12 shrink-0 rounded-xl"
-                      />
-                      <div className="min-w-0">
-                        <div className="truncate text-[0.9375rem] font-bold">{prod.name}</div>
-                        <div className="truncate text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                          {prod.categoryName}
-                        </div>
-                      </div>
-                    </div>
-                    <span className="shrink-0 tabular-nums text-[0.9375rem] font-extrabold" style={{ color: 'var(--price-accent)' }}>
-                      {formatUsdCents(prod.scheduledPriceCents ?? prod.basePriceCents)}
-                    </span>
-                  </Link>
-                ))}
-              </div>
-            ) : null}
-          </ModalDialog>
-        </>
-          );
-        })()
+      {/* Configurable Combo Deals Carousel (matches PromoBanner aesthetic) */}
+      {isDefaultView && bundles.length > 0 ? (
+        <ComboBannerCarousel
+          bundles={bundles}
+          toTenant={toTenant}
+          branchName={selectedLocation?.name}
+        />
       ) : null}
 
       {/* Drinks vs Food Segmented Switcher & Category Filter Strip */}
@@ -647,7 +397,7 @@ export function MenuPage() {
         <div className="flex flex-col items-stretch gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
           <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[1.0625rem] font-bold tracking-tight">Menu</h2>
+              <h2 className="text-[1.0625rem] font-bold tracking-tight">{t('menu.heading')}</h2>
               {selectedCategory !== 'all' ? (
                 <button
                   type="button"
@@ -655,7 +405,7 @@ export function MenuPage() {
                   className="text-[0.8125rem] font-semibold cursor-pointer hover:underline sm:hidden"
                   style={{ color: 'var(--accent-primary)' }}
                 >
-                  See All ({segmentTotalCount})
+                  {t('menu.see_all')} ({segmentTotalCount})
                 </button>
               ) : null}
             </div>
@@ -667,9 +417,9 @@ export function MenuPage() {
             >
               {(
                 [
-                  { id: 'all', label: `All (${allProducts.length})`, icon: Sparkles },
-                  { id: 'drinks', label: `Drinks (${drinkCount})`, icon: Coffee },
-                  { id: 'food', label: `Food (${foodCount})`, icon: Croissant }
+                  { id: 'all', label: `${t('menu.all')} (${allProducts.length})`, icon: Sparkles },
+                  { id: 'drinks', label: `${t('menu.drinks')} (${drinkCount})`, icon: Coffee },
+                  { id: 'food', label: `${t('menu.food')} (${foodCount})`, icon: Croissant }
                 ] as const
               ).map((seg) => {
                 const active = menuKind === seg.id;
@@ -869,10 +619,24 @@ const ProductGridItem = memo(function ProductGridItem({
           <h3 className="line-clamp-2 text-[0.9375rem] font-semibold leading-snug">
             {product.name}
           </h3>
-          {!product.isAvailable || product.availabilityWindowLabel || primaryDietary ? (
+          {!product.isAvailable ||
+          product.activeDiscount ||
+          product.activePriceLabel ||
+          product.availabilityWindowLabel ||
+          primaryDietary ? (
             <div className="mt-1 flex flex-wrap items-center gap-1">
               {!product.isAvailable ? <SoldOutBadge /> : null}
-              {product.activePriceLabel ? (
+              {product.activeDiscount ? (
+                <span
+                  className="rounded-full px-2 py-0.5 text-[0.6875rem] font-bold"
+                  style={{
+                    backgroundColor: 'var(--signal-ready-bg)',
+                    color: 'var(--signal-ready)'
+                  }}
+                >
+                  {product.activeDiscount.badgeLabel}
+                </span>
+              ) : product.activePriceLabel ? (
                 <span
                   className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
                   style={{
@@ -910,12 +674,28 @@ const ProductGridItem = memo(function ProductGridItem({
         </div>
 
         <div className="flex items-center justify-between gap-2 pt-0.5">
-          <span
-            className="tabular-nums text-[0.9375rem] font-bold sm:text-[1rem]"
-            style={{ color: 'var(--price-accent)' }}
-          >
-            {formatUsdCents(product.basePriceCents)}
-          </span>
+          <div className="flex items-baseline gap-1.5">
+            <span
+              className="tabular-nums text-[0.9375rem] font-bold sm:text-[1rem]"
+              style={{ color: 'var(--price-accent)' }}
+            >
+              {formatUsdCents(
+                product.activeDiscount && product.discountedPriceCents != null
+                  ? product.discountedPriceCents
+                  : product.basePriceCents
+              )}
+            </span>
+            {product.activeDiscount &&
+            product.discountedPriceCents != null &&
+            product.discountedPriceCents < product.basePriceCents ? (
+              <span
+                className="tabular-nums text-[0.75rem] line-through"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {formatUsdCents(product.basePriceCents)}
+              </span>
+            ) : null}
+          </div>
           <span
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-transform duration-200 group-hover:scale-105 active:scale-90"
             style={{

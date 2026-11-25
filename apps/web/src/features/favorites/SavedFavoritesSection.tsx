@@ -4,6 +4,7 @@ import { Link } from 'react-router';
 import { formatUsdCents, type CustomerDto, type CustomerFavoriteDto } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
+import { EmptyState } from '../../design-system/Feedback.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
@@ -117,21 +118,17 @@ export function SavedFavoritesSection({
           Loading saved drinks…
         </div>
       ) : favorites.length === 0 ? (
-        <div
-          className="surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4"
-        >
-          <div className="space-y-0.5">
-            <p className="text-[0.875rem] font-semibold">No saved drinks yet</p>
-            <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-              Tap Save Favorite on any drink page to keep custom options ready for 1-tap ordering.
-            </p>
-          </div>
-          <Link to={toTenant('/')}>
-            <Button type="button" size="sm" variant="secondary">
-              Browse Menu
-            </Button>
-          </Link>
-        </div>
+        <EmptyState
+          title="No saved drinks yet"
+          message="Tap Save Favorite on any drink page to keep custom options ready for 1-tap ordering."
+          action={
+            <Link to={toTenant('/')}>
+              <Button type="button" size="sm" variant="secondary">
+                Browse Menu
+              </Button>
+            </Link>
+          }
+        />
       ) : (
         <div className={compact ? 'grid grid-cols-1 gap-3 sm:grid-cols-2' : 'grid grid-cols-1 gap-3 md:grid-cols-2'}>
           {(compact ? favorites.slice(0, 4) : favorites).map((fav) => (

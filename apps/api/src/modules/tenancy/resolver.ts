@@ -173,7 +173,7 @@ export async function resolveMerchantFromRequest(
     status,
     baseCurrency: row.baseCurrency.trim() === 'KHR' ? 'KHR' : 'USD',
     checkoutCurrencies: checkoutCurrencies.length > 0 ? checkoutCurrencies : ['USD', 'KHR'],
-    defaultLocale: row.defaultLocale === 'km' ? 'km' : 'en'
+    defaultLocale: row.defaultLocale === 'kh' ? 'kh' : 'en'
   };
 }
 
@@ -204,12 +204,15 @@ export function resolveRequestLocale(
   const qLocale = typeof query.locale === 'string' ? query.locale.trim().toLowerCase() : null;
   const hLocale = readHeaderString(request.headers['x-locale'])?.toLowerCase() ?? null;
   const candidate = qLocale || hLocale;
+  if (candidate === 'km' || candidate === 'kh') {
+    return 'kh';
+  }
   if (candidate && (SUPPORTED_LOCALES as readonly string[]).includes(candidate)) {
     return candidate as SupportedLocale;
   }
   const acceptLanguage = readHeaderString(request.headers['accept-language'])?.toLowerCase();
-  if (acceptLanguage?.startsWith('km')) {
-    return 'km';
+  if (acceptLanguage?.startsWith('kh') || acceptLanguage?.startsWith('km')) {
+    return 'kh';
   }
   return fallbackLocale;
 }

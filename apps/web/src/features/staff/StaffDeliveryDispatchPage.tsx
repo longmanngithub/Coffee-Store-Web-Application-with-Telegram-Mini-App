@@ -1,13 +1,16 @@
 import * as maplibregl from 'maplibre-gl';
 import {
   AlertTriangle,
+  Banknote,
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Copy,
   FileCheck2,
   MapPin,
   Navigation,
   Plus,
+  QrCode,
   RefreshCw,
   ShieldAlert,
   Smartphone,
@@ -18,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CustomDatePicker } from '../../design-system/DateTimeField.js';
 import {
   DRIVER_DOCUMENT_TYPES,
   DRIVER_EXPENSE_CATEGORIES,
@@ -27,6 +31,7 @@ import {
   type BranchDeliveryConfigDto,
   type DriverDocumentType,
   type DriverExpenseCategory,
+  type DriverOnboardingQrDto,
   type OrderDto,
   type VehicleType
 } from '@coffee/shared';
@@ -35,16 +40,18 @@ import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
 import { Checkbox } from '../../design-system/FormControls.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
-import { StaffDashboardSkeleton } from '../../design-system/PageSkeletons.js';
+import { StaffDeliverySkeleton } from '../../design-system/PageSkeletons.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { useI18n } from '../../lib/i18n.js';
+import { encodeQrMatrix } from '../../lib/qrcode.js';
 import {
   ensureMapLibreWorker,
   OPENFREEMAP_STYLE_URL
 } from '../map/openFreeMap.js';
 import { FreshnessBadge } from '../orders/OrderDeliveryMap.js';
 import { useStaffAuth } from './StaffAuthContext.js';
+import { useOptionalStaffBranch } from './StaffBranchContext.js';
 import { filterAccessibleBranches } from './reportingUiHelpers.js';
 
 type DispatchTab = 'dispatch' | 'zones' | 'fleet';
@@ -363,6 +370,14 @@ export function StaffDeliveryDispatchPage() {
 
   const [tab, setTab] = useState<DispatchTab>(canDispatchRead ? 'dispatch' : 'zones');
   const [branchFilter, setBranchFilter] = useState('');
+  const staffBranch = useOptionalStaffBranch();
+  const workspaceBranchId = staffBranch?.activeBranchId ?? '';
+  const isWorkspaceBranchLocked = staffBranch?.isLocked ?? false;
+  const effectiveBranchFilter = isWorkspaceBranchLocked
+    ? workspaceBranchId
+    : branchFilter === '__all__'
+      ? ''
+      : branchFilter || workspaceBranchId;
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [drawerTab, setDrawerTab] = useState<'queue' | 'drivers'>('queue');
   const [focusCoords, setFocusCoords] = useState<{ lat: number; lng: number; nonce: number } | null>(null);
@@ -394,8 +409,8 @@ export function StaffDeliveryDispatchPage() {
   );
 
   const dispatchQuery = useQuery({
-    queryKey: ['staff-delivery-dispatch', branchFilter || 'all'],
-    queryFn: () => api.staffDelivery.dispatchQueue(branchFilter || undefined),
+    queryKey: ['staff-delivery-dispatch', effectiveBranchFilter || 'all'],
+    queryFn: () => api.staffDelivery.dispatchQueue(effectiveBranchFilter || undefined),
     enabled: canDispatchRead && tab === 'dispatch',
     refetchInterval: pageVisible && tab === 'dispatch' ? 20_000 : false
   });
@@ -419,8 +434,8 @@ export function StaffDeliveryDispatchPage() {
   });
 
   const vehiclesQuery = useQuery({
-    queryKey: ['staff-delivery-vehicles', branchFilter || 'all'],
-    queryFn: () => api.staffDelivery.listVehicles(branchFilter || undefined),
+    queryKey: ['staff-delivery-vehicles', effectiveBranchFilter || 'all'],
+    queryFn: () => api.staffDelivery.listVehicles(effectiveBranchFilter || undefined),
     enabled: canFleetRead && tab === 'fleet'
   });
 
@@ -434,6 +449,50 @@ export function StaffDeliveryDispatchPage() {
     queryKey: ['staff-delivery-expenses'],
     queryFn: () => api.staffDelivery.listExpenses(),
     enabled: (canFleetRead || canApproveExpenses) && tab === 'fleet'
+  });
+
+  const completedOrdersQuery = useQuery({
+    queryKey: ['staff-delivery-cod-pending'],
+    queryFn: () => api.staffOrders.list('completed'),
+    enabled: tab === 'fleet'
+  });
+  const pendingCodHandovers = useMemo(
+    () =>
+      (completedOrdersQuery.data?.orders ?? []).filter(
+        (o) => Boolean(o.isCod) && o.codStatus === 'collected_by_driver'
+      ),
+    [completedOrdersQuery.data?.orders]
+  );
+
+  const [qrDriverId, setQrDriverId] = useState('');
+  const [generatedQr, setGeneratedQr] = useState<DriverOnboardingQrDto | null>(null);
+  const [codCashInputs, setCodCashInputs] = useState<Record<string, string>>({});
+
+  const generateQrMutation = useMutation({
+    mutationFn: (membershipId: string) => api.staffDelivery.generateDriverOnboardingQr(membershipId),
+    onSuccess: (res) => {
+      setGeneratedQr(res.qr);
+      showToast(`Generated 10-minute onboarding QR for ${res.qr.driverName}`);
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to generate driver QR.', 'error');
+    }
+  });
+
+  const verifyCodHandoverMutation = useMutation({
+    mutationFn: ({ orderId, receivedAmountCents }: { orderId: string; receivedAmountCents: number }) =>
+      api.staffDelivery.verifyCodHandover(orderId, {
+        receivedAmountCents,
+        note: 'Verified physical cash handover from driver'
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['staff-delivery-cod-pending'] });
+      void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+      showToast('COD cash handover verified and posted to branch register');
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to verify COD handover.', 'error');
+    }
   });
 
   const fleetDriversBranchId = branchFilter || branches[0]?.id || '';
@@ -723,11 +782,19 @@ export function StaffDeliveryDispatchPage() {
         <div className="min-w-[240px]">
           <AnimatedSelect
             searchable
+            disabled={isWorkspaceBranchLocked}
             aria-label="Filter by branch"
-            value={branchFilter}
-            onChange={setBranchFilter}
+            value={effectiveBranchFilter || '__all__'}
+            onChange={(val) => {
+              setBranchFilter(val);
+              if (val !== '__all__' && staffBranch) {
+                staffBranch.setActiveBranchId(val);
+              }
+            }}
             options={[
-              { value: '', label: `All Managed Branches (${branches.length})` },
+              ...(staff?.branchScopeMode !== 'selected_branches'
+                ? [{ value: '__all__', label: `All Managed Branches (${branches.length})` }]
+                : []),
               ...branches.map((b) => ({ value: b.id, label: b.name }))
             ]}
           />
@@ -751,7 +818,7 @@ export function StaffDeliveryDispatchPage() {
                 key={key}
                 type="button"
                 onClick={() => setTab(key)}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 py-2 text-[0.875rem] font-bold cursor-pointer"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-full border px-4 py-2 text-[0.875rem] font-bold cursor-pointer"
                 style={{
                   backgroundColor: active ? 'var(--accent-primary)' : 'var(--bg-surface)',
                   borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
@@ -768,7 +835,7 @@ export function StaffDeliveryDispatchPage() {
       {/* TAB 1: FULL-SCREEN DISPATCH & LIVE FLEET MAP */}
       {tab === 'dispatch' ? (
         dispatchQuery.isLoading ? (
-          <StaffDashboardSkeleton />
+          <StaffDeliverySkeleton />
         ) : (
           <div
             className="relative h-[calc(100dvh-13rem)] min-h-[600px] w-full overflow-hidden rounded-3xl border shadow-sm"
@@ -809,7 +876,7 @@ export function StaffDeliveryDispatchPage() {
                 type="button"
                 onClick={() => void dispatchQuery.refetch()}
                 aria-label="Refresh fleet map"
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-2.5 text-[0.75rem] font-semibold transition-opacity hover:opacity-80 cursor-pointer"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3 text-[0.75rem] font-semibold transition-opacity hover:opacity-80 cursor-pointer"
                 style={{
                   borderColor: 'var(--border-subtle)',
                   backgroundColor: 'var(--bg-canvas)',
@@ -823,7 +890,7 @@ export function StaffDeliveryDispatchPage() {
                 <button
                   type="button"
                   onClick={() => setDrawerOpen(true)}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-[0.75rem] font-bold cursor-pointer"
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[0.75rem] font-bold cursor-pointer"
                   style={{
                     backgroundColor: 'var(--accent-primary)',
                     color: 'var(--on-accent)'
@@ -851,7 +918,7 @@ export function StaffDeliveryDispatchPage() {
                   <div
                     role="tablist"
                     aria-label="Dispatch drawer sections"
-                    className="grid flex-1 grid-cols-2 gap-1 rounded-xl p-1"
+                    className="grid flex-1 grid-cols-2 gap-1 rounded-full p-1"
                     style={{ backgroundColor: 'var(--bg-subtle)' }}
                   >
                     <button
@@ -859,7 +926,7 @@ export function StaffDeliveryDispatchPage() {
                       role="tab"
                       aria-selected={drawerTab === 'queue'}
                       onClick={() => setDrawerTab('queue')}
-                      className="min-h-[34px] rounded-lg px-2 text-[0.75rem] font-bold cursor-pointer"
+                      className="min-h-[34px] rounded-full px-2 text-[0.75rem] font-bold cursor-pointer"
                       style={{
                         backgroundColor: drawerTab === 'queue' ? 'var(--bg-surface)' : 'transparent',
                         color: drawerTab === 'queue' ? 'var(--text-primary)' : 'var(--text-secondary)',
@@ -873,7 +940,7 @@ export function StaffDeliveryDispatchPage() {
                       role="tab"
                       aria-selected={drawerTab === 'drivers'}
                       onClick={() => setDrawerTab('drivers')}
-                      className="min-h-[34px] rounded-lg px-2 text-[0.75rem] font-bold cursor-pointer"
+                      className="min-h-[34px] rounded-full px-2 text-[0.75rem] font-bold cursor-pointer"
                       style={{
                         backgroundColor: drawerTab === 'drivers' ? 'var(--bg-surface)' : 'transparent',
                         color: drawerTab === 'drivers' ? 'var(--text-primary)' : 'var(--text-secondary)',
@@ -1209,6 +1276,114 @@ export function StaffDeliveryDispatchPage() {
       {/* TAB 3: DRIVERS, OWNTRACKS DEVICES, VEHICLES, PRIVATE DOCS & EXPENSES */}
       {tab === 'fleet' ? (
         <div className="space-y-6">
+          {/* Driver Onboarding QR & COD Cash Handover Queue */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <section className="surface-card space-y-3 rounded-2xl p-5">
+              <div className="flex items-center gap-2">
+                <QrCode className="h-5 w-5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+                <div>
+                  <h2 className="font-display text-[1.125rem] font-bold">
+                    Driver QR Onboarding
+                  </h2>
+                  <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                    Generate a 10-minute single-use QR login badge that takes drivers straight to their workspace.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <div className="min-w-[220px] flex-1">
+                  <AnimatedSelect
+                    searchable
+                    aria-label="Select driver for QR onboarding"
+                    value={qrDriverId || fleetDriversQuery.data?.[0]?.membershipId || ''}
+                    onChange={setQrDriverId}
+                    options={(fleetDriversQuery.data ?? []).map((d) => ({
+                      value: d.membershipId,
+                      label: d.displayName
+                    }))}
+                  />
+                </div>
+                <Button
+                  loading={generateQrMutation.isPending}
+                  disabled={!(qrDriverId || fleetDriversQuery.data?.[0]?.membershipId)}
+                  onClick={() => {
+                    const targetId = qrDriverId || fleetDriversQuery.data?.[0]?.membershipId;
+                    if (targetId) generateQrMutation.mutate(targetId);
+                  }}
+                >
+                  <QrCode className="h-4 w-4" aria-hidden="true" />
+                  <span>Generate Login QR</span>
+                </Button>
+              </div>
+            </section>
+
+            <section className="surface-card space-y-3 rounded-2xl p-5">
+              <div className="flex items-center gap-2">
+                <Banknote className="h-5 w-5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+                <div>
+                  <h2 className="font-display text-[1.125rem] font-bold">
+                    COD Cash Handover Verification ({pendingCodHandovers.length})
+                  </h2>
+                  <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                    Verify cash handed over by drivers at the register before counting COD revenue.
+                  </p>
+                </div>
+              </div>
+              {pendingCodHandovers.length === 0 ? (
+                <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                  No driver cash handovers awaiting verification.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {pendingCodHandovers.map((order) => {
+                    const cashInput = codCashInputs[order.id] ?? (order.totalCents / 100).toFixed(2);
+                    const receivedCents = Math.max(0, Math.round(Number.parseFloat(cashInput || '0') * 100));
+                    return (
+                      <div
+                        key={order.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-[0.8125rem]"
+                        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                      >
+                        <div>
+                          <strong>#{order.orderNumber}</strong> · {formatUsdCents(order.totalCents)} due
+                          <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                            {order.pickupName} · Collected by driver
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            aria-label={`Cash received for ${order.orderNumber}`}
+                            value={cashInput}
+                            onChange={(e) =>
+                              setCodCashInputs((prev) => ({ ...prev, [order.id]: e.target.value }))
+                            }
+                            className="min-h-[36px] w-24 rounded-lg border px-2 text-right tabular-nums"
+                            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                          />
+                          <Button
+                            size="sm"
+                            loading={verifyCodHandoverMutation.isPending}
+                            onClick={() =>
+                              verifyCodHandoverMutation.mutate({
+                                orderId: order.id,
+                                receivedAmountCents: receivedCents
+                              })
+                            }
+                          >
+                            Verify Handover
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+
           {/* OwnTracks Device Pairing */}
           <section className="surface-card rounded-2xl p-5 space-y-4">
             <div className="flex items-center gap-2">
@@ -1399,12 +1574,10 @@ export function StaffDeliveryDispatchPage() {
                     className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem]"
                     style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                   />
-                  <input
-                    type="date"
+                  <CustomDatePicker
+                    aria-label="Document expiry date"
                     value={docExpiry}
-                    onChange={(e) => setDocExpiry(e.target.value)}
-                    className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem]"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                    onChange={setDocExpiry}
                   />
                   <Button
                     className="col-span-2"
@@ -1486,7 +1659,7 @@ export function StaffDeliveryDispatchPage() {
                         href={api.staffDelivery.privateMediaUrl(exp.receiptPrivateMediaId)}
                         target="_blank"
                         rel="noreferrer"
-                        className="rounded-lg border px-2.5 py-1.5 text-[0.75rem] font-semibold"
+                        className="rounded-full border px-3 py-1.5 text-[0.75rem] font-semibold"
                         style={{ borderColor: 'var(--border-subtle)' }}
                       >
                         Receipt
@@ -1520,6 +1693,60 @@ export function StaffDeliveryDispatchPage() {
           </section>
         </div>
       ) : null}
+
+      {/* Driver Onboarding QR Modal */}
+      <ModalDialog
+        open={Boolean(generatedQr)}
+        onOpenChange={(open) => {
+          if (!open) setGeneratedQr(null);
+        }}
+        title={generatedQr ? `Driver Onboarding QR · ${generatedQr.driverName}` : 'Driver QR'}
+        description="Driver scans this single-use QR with their phone camera to open and sign into their workspace automatically."
+        maxWidthClass="max-w-md"
+      >
+        {generatedQr ? (
+          <div className="space-y-4 text-center">
+            {(() => {
+              const modules = encodeQrMatrix(generatedQr.onboardingUrl);
+              const size = modules.length;
+              const paths: string[] = [];
+              for (let y = 0; y < size; y++) {
+                for (let x = 0; x < size; x++) {
+                  if (modules[y]![x]) paths.push(`M${x + 2},${y + 2}h1v1h-1z`);
+                }
+              }
+              const viewSize = size + 4;
+              return (
+                <div className="mx-auto w-fit rounded-2xl border bg-white p-3 shadow-sm" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <svg width={210} height={210} viewBox={`0 0 ${viewSize} ${viewSize}`} shapeRendering="crispEdges" role="img" aria-label="Driver onboarding QR code">
+                    <rect width={viewSize} height={viewSize} fill="#FFFFFF" />
+                    <path d={paths.join('')} fill="#111827" />
+                  </svg>
+                </div>
+              );
+            })()}
+            <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+              Expires at {new Date(generatedQr.expiresAt).toLocaleTimeString()} · Single-use token
+            </p>
+            <div className="flex justify-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(generatedQr.onboardingUrl);
+                  showToast('Onboarding link copied');
+                }}
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Copy Onboarding Link</span>
+              </Button>
+              <Button size="sm" onClick={() => setGeneratedQr(null)}>
+                Done
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </ModalDialog>
 
       {/* One-time OwnTracks Pairing Credential Modal */}
       <ModalDialog

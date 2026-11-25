@@ -125,10 +125,10 @@ export interface DeliveryBranchCandidate {
 }
 
 /**
- * Deterministic multi-branch selection rule:
+ * Deterministic nearest-branch selection rule:
  * 1) Eligible now (open, delivery enabled, within ICT hours, under kitchen + delivery cap, items in stock)
- * 2) Lowest computed delivery fee (USD cents)
- * 3) Shortest straight-line (Haversine) distance
+ * 2) Shortest straight-line (Haversine) distance
+ * 3) Lowest computed delivery fee (USD cents)
  * 4) Lowest combined kitchen + delivery load %
  * 5) branch sort_order ASC, then branchId ASC
  */
@@ -139,11 +139,11 @@ export function selectDeterministicBestBranch(
     return null;
   }
   const sorted = [...candidates].sort((a, b) => {
-    if (a.deliveryFeeCents !== b.deliveryFeeCents) {
-      return a.deliveryFeeCents - b.deliveryFeeCents;
-    }
     if (Math.abs(a.distanceKm - b.distanceKm) > 1e-6) {
       return a.distanceKm - b.distanceKm;
+    }
+    if (a.deliveryFeeCents !== b.deliveryFeeCents) {
+      return a.deliveryFeeCents - b.deliveryFeeCents;
     }
     if (a.combinedLoadPct !== b.combinedLoadPct) {
       return a.combinedLoadPct - b.combinedLoadPct;
@@ -242,7 +242,7 @@ export async function evaluateDeliveryQuote(
       reasonCode: 'PIN_REQUIRED',
       reasonMessageEn:
         'Please place a pin on the map so we can verify delivery zone coverage and calculate the straight-line distance fee.',
-      reasonMessageKm:
+      reasonMessageKh:
         'សូមដាក់ម្ជុលលើផែនទី ដើម្បីផ្ទៀងផ្ទាត់តំបន់ដឹកជញ្ជូន និងគណនាថ្លៃសេវាតាមចម្ងាយបន្ទាត់ត្រង់។',
       pinRequired: true,
       distanceBasis: 'straight_line_haversine',
@@ -383,7 +383,7 @@ export async function evaluateDeliveryQuote(
       reasonCode: 'OUT_OF_DELIVERY_ZONE',
       reasonMessageEn:
         'Sorry, this location is outside our active delivery coverage area or delivery hours.',
-      reasonMessageKm:
+      reasonMessageKh:
         'សូមអភ័យទោស ទីតាំងនេះនៅក្រៅតំបន់សេវាដឹកជញ្ជូន ឬម៉ោងដឹកជញ្ជូនបច្ចុប្បន្ន។',
       pinRequired: false,
       distanceBasis: 'straight_line_haversine',
@@ -411,14 +411,8 @@ export async function evaluateDeliveryQuote(
     };
   }
 
-  // Sort zoneMatches by distance first and check top eligible branches (respecting preferredBranchId first if requested)
-  const orderedMatches = [...zoneMatches].sort((a, b) => {
-    if (params.preferredBranchId) {
-      if (a.branch.id === params.preferredBranchId && b.branch.id !== params.preferredBranchId) return -1;
-      if (b.branch.id === params.preferredBranchId && a.branch.id !== params.preferredBranchId) return 1;
-    }
-    return a.distanceKm - b.distanceKm;
-  });
+  // Always sort strictly nearest-first regardless of preferredBranchId so delivery routes from the closest open branch.
+  const orderedMatches = [...zoneMatches].sort((a, b) => a.distanceKm - b.distanceKm);
 
   const eligibleCandidates: DeliveryBranchCandidate[] = [];
   let minOrderBlock: { minOrderCents: number; subtotalCents: number } | null = null;
@@ -426,8 +420,8 @@ export async function evaluateDeliveryQuote(
   let lastBlockReason: string | null = null;
   const totalIncomingCups = params.lines.reduce((s, l) => s + l.quantity, 0);
 
-  // Evaluate up to 8 closest matching branches to keep DB work bounded across 55 branches
-  for (const match of orderedMatches.slice(0, 8)) {
+  // Evaluate up to 12 closest matching branches to keep DB work bounded across all 55 branches
+  for (const match of orderedMatches.slice(0, 12)) {
     if (match.activeDeliveriesCount >= match.maxActiveDeliveries) {
       lastBlockCode = 'BRANCH_DELIVERY_AT_CAPACITY';
       lastBlockReason = `${match.branch.name} is currently at full delivery dispatch capacity.`;
@@ -592,7 +586,7 @@ export async function evaluateDeliveryQuote(
         eligible: false,
         reasonCode: 'BELOW_MIN_ORDER',
         reasonMessageEn: `Minimum order for delivery in this zone is $${minUsd}.`,
-        reasonMessageKm: `ការកម្ម៉ង់អប្បបរមាសម្រាប់ដឹកជញ្ជូនក្នុងតំបន់នេះគឺ $${minUsd}។`,
+        reasonMessageKh: `ការកម្ម៉ង់អប្បបរមាសម្រាប់ដឹកជញ្ជូនក្នុងតំបន់នេះគឺ $${minUsd}។`,
         pinRequired: false,
         distanceBasis: 'straight_line_haversine',
         branchId: null,
@@ -627,7 +621,7 @@ export async function evaluateDeliveryQuote(
       reasonCode: lastBlockCode ?? 'NO_ELIGIBLE_DELIVERY_BRANCH',
       reasonMessageEn:
         lastBlockReason ?? 'No nearby delivery branch can fulfill all items in your bag right now.',
-      reasonMessageKm: 'សាខាដឹកជញ្ជូនជិតបំផុតមិនអាចទទួលការកម្ម៉ង់នេះនៅពេលនេះទេ។',
+      reasonMessageKh: 'សាខាដឹកជញ្ជូនជិតបំផុតមិនអាចទទួលការកម្ម៉ង់នេះនៅពេលនេះទេ។',
       pinRequired: false,
       distanceBasis: 'straight_line_haversine',
       branchId: null,
@@ -719,7 +713,7 @@ export async function evaluateDeliveryQuote(
     eligible: true,
     reasonCode: null,
     reasonMessageEn: null,
-    reasonMessageKm: null,
+    reasonMessageKh: null,
     pinRequired: false,
     distanceBasis: 'straight_line_haversine',
     branchId: best.branchId,

@@ -10,12 +10,15 @@ import type {
   BundleType,
   CashMovementType,
   CmsPublishStatus,
+  CodStatus,
   CustomDomainVerificationStatus,
   CustomerPassStatus,
   DeliveryAssignmentStatus,
   DeliveryFeeType,
   DeliveryZoneType,
   DietaryTag,
+  DiscountScopeType,
+  DiscountType,
   Domain1Permission,
   DriverAvailabilityStatus,
   DriverDocumentType,
@@ -91,6 +94,7 @@ import type {
   ProviderEvidenceStatus,
   PurchaseOrderStatus,
   PurchaseReceiptQualityStatus,
+  RecipeRuleType,
   RecipeUnit,
   RegisterSessionStatus,
   RepairTicketPriority,
@@ -215,6 +219,9 @@ export interface ProductRecipeItemDto {
   ingredientName: string;
   unit: RecipeUnit;
   quantityPerUnit: number;
+  ruleType?: RecipeRuleType;
+  ingredientSlot?: string | null;
+  scaleFactor?: number | null;
   sortOrder: number;
 }
 
@@ -243,6 +250,15 @@ export interface ProductSummaryDto {
   basePriceCents: number;
   scheduledPriceCents?: number | null;
   activePriceLabel?: string | null;
+  discountedPriceCents?: number | null;
+  activeDiscount?: {
+    id: string;
+    name: string;
+    discountType: DiscountType;
+    valueBps: number;
+    valueCents: number;
+    badgeLabel: string;
+  } | null;
   currency: string;
   temperatureMode: TemperatureMode;
   isAvailable: boolean;
@@ -478,6 +494,13 @@ export interface OrderDto {
   deliveryPinCode?: string | null;
   deliveryPinExpiresAt?: string | null;
   deliveryPinStatus?: 'active' | 'consumed' | 'expired' | 'superseded' | 'locked' | null;
+  isCod?: boolean;
+  codAmountCents?: number;
+  codStatus?: CodStatus;
+  codCollectedAt?: string | null;
+  codCollectedAmountCents?: number | null;
+  codSettledAt?: string | null;
+  codNotes?: string | null;
 }
 
 export interface PaymentIntentResponseDto {
@@ -521,6 +544,7 @@ export interface CutluyUsageDto {
 export interface PaymentProvidersConfigDto {
   stripeSandbox: boolean;
   cutluy: boolean;
+  cod?: boolean;
 }
 
 export interface CustomerDto {
@@ -626,6 +650,7 @@ export interface StaffUserDto {
   id: string;
   email: string;
   displayName: string;
+  avatarUrl?: string | null;
   role: StaffRole;
   isActive: boolean;
   createdAt: string;
@@ -955,6 +980,8 @@ export interface CheckoutPricingBreakdownDto {
   checkoutCurrency: SupportedCurrency;
   itemsSubtotalCents: number;
   bundleSavingsCents: number;
+  menuDiscountCents?: number;
+  appliedMenuDiscounts?: AppliedMenuDiscountDto[];
   manualDiscountCents: number;
   adjustmentCode: string | null;
   netItemsCents: number;
@@ -990,6 +1017,8 @@ export interface ProductBundleSlotItemDto {
   isDefault: boolean;
   surchargeCents: number;
   allowModifiers: boolean;
+  defaultOptionValueIds?: string[];
+  unlockedOptionGroupIds?: string[];
   isAvailable: boolean;
   availabilityReasonCode: AvailabilityReasonCode | null;
   unavailableReason: string | null;
@@ -1083,6 +1112,13 @@ export interface BranchIngredientStockDto {
   reservedQuantity: number;
   availableQuantity: number;
   isTrackingEnabled: boolean;
+  imagePath?: string | null;
+  itemType?: InventoryItemType;
+  reorderPoint?: number;
+  parLevel?: number;
+  defaultUnitCostMicroCents?: number;
+  notes?: string;
+  allergenTags?: string[];
   updatedAt: string;
 }
 
@@ -1107,7 +1143,7 @@ export interface MediaAssetDto {
   folder: MediaFolder;
   title: string;
   altText: string;
-  altTextKm: string | null;
+  altTextKh: string | null;
   tags: string[];
   originalUrl: string;
   variants: MediaAssetVariantsDto;
@@ -1383,7 +1419,7 @@ export interface BranchCapacityStatusDto {
   throttleExtraMinutes: number;
   estimatedLeadTimeMinutes: number;
   customerFeedbackEn: string;
-  customerFeedbackKm: string;
+  customerFeedbackKh: string;
 }
 
 export interface PosCashMovementDto {
@@ -1487,6 +1523,7 @@ export interface PaymentReconciliationSummaryDto {
   verifiedCashCents: number;
   verifiedExternalKhqrCents: number;
   verifiedCutluyKhqrCents: number;
+  verifiedStripeCents?: number;
   totalVerifiedRealRevenueCents: number;
   refundedRealCents: number;
   netVerifiedRealRevenueCents: number;
@@ -1499,6 +1536,7 @@ export interface PaymentReconciliationSummaryDto {
   drinkSalesCashCents?: number;
   drinkSalesExternalKhqrCents?: number;
   drinkSalesCutluyKhqrCents?: number;
+  drinkSalesStripeCents?: number;
   drinkSalesVerifiedCents?: number;
   drinkSalesRefundedCents?: number;
   netDrinkSalesCents?: number;
@@ -1515,6 +1553,7 @@ export interface PaymentReconciliationSummaryDto {
   refundedCashCents?: number;
   refundedExternalKhqrCents?: number;
   refundedCutluyKhqrCents?: number;
+  refundedStripeCents?: number;
   netVerifiedCashCents?: number;
   netVerifiedQrCents?: number;
   ambiguousLegacyPassSettlementsCount?: number;
@@ -1553,7 +1592,7 @@ export interface InventoryItemDto {
   merchantId: string;
   itemCode: string;
   name: string;
-  nameKm: string | null;
+  nameKh: string | null;
   itemType: InventoryItemType;
   baseUnit: RecipeUnit;
   reorderPoint: number;
@@ -1561,9 +1600,20 @@ export interface InventoryItemDto {
   defaultUnitCostMicroCents: number;
   weightedAvgCostMicroCents: number;
   costStatus: InventoryCostStatus;
+  imagePath?: string | null;
+  notes?: string;
+  allergenTags?: string[];
   isLotTracked: boolean;
   isActive: boolean;
   updatedAt: string;
+}
+
+export type OpsSignoffStatus = 'staging' | 'approved';
+
+export interface OpsSignoffDto {
+  status: OpsSignoffStatus;
+  signedOffAt: string | null;
+  signedOffBy: string | null;
 }
 
 export interface InventoryLotDto {
@@ -2049,6 +2099,9 @@ export interface ServingRecipeItemInput {
   ingredientName: string;
   unit: RecipeUnit | string;
   quantityPerUnit: number;
+  ruleType?: RecipeRuleType;
+  ingredientSlot?: string | null;
+  scaleFactor?: number | null;
   sortOrder?: number;
 }
 
@@ -2100,7 +2153,7 @@ export interface LoyaltyProgramConfigDto {
   eligibleBranchIds: string[];
   stampRewardType: StampRewardType;
   stampRewardLabel: string;
-  stampRewardLabelKm: string | null;
+  stampRewardLabelKh: string | null;
   stampRewardCapCents: number;
   stampRewardValidityDays: number;
   stampRewardBonusPoints: number;
@@ -2113,11 +2166,11 @@ export interface LoyaltyTierDto {
   merchantId: string;
   code: string;
   name: string;
-  nameKm: string | null;
+  nameKh: string | null;
   minLifetimePoints: number;
   earnMultiplierBps: number;
   perksSummary: string | null;
-  perksSummaryKm: string | null;
+  perksSummaryKh: string | null;
   sortOrder: number;
   isActive: boolean;
 }
@@ -2145,9 +2198,9 @@ export interface PassPlanDto {
   merchantId: string;
   code: string;
   name: string;
-  nameKm: string | null;
+  nameKh: string | null;
   description: string | null;
-  descriptionKm: string | null;
+  descriptionKh: string | null;
   planType: PassPlanType;
   priceCents: number;
   currency: string;
@@ -2168,7 +2221,7 @@ export interface PassTermsSnapshotDto {
   planId: string;
   code: string;
   name: string;
-  nameKm: string | null;
+  nameKh: string | null;
   planType: PassPlanType;
   totalDrinks: number;
   maxDrinksPerDay: number | null;
@@ -2185,7 +2238,7 @@ export interface PassPurchaseTermsSnapshotDto {
   planId: string;
   code: string;
   name: string;
-  nameKm: string | null;
+  nameKh: string | null;
   planType: PassPlanType;
   priceCents: number;
   currency: string;
@@ -2201,7 +2254,7 @@ export interface PassPurchaseTermsSnapshotDto {
 }
 
 export type SettlementReviewStatus = 'ok' | 'ambiguous_legacy_review_required';
-export type CanonicalSettlementProvider = 'cash' | 'external_khqr' | 'cutluy' | 'bank_transfer';
+export type CanonicalSettlementProvider = 'cash' | 'external_khqr' | 'cutluy' | 'bank_transfer' | 'stripe';
 
 export interface CustomerPassPurchaseDto {
   id: string;
@@ -2287,7 +2340,7 @@ export interface StampRewardOfferDto {
   stampsRequired: number;
   rewardType: StampRewardType;
   label: string;
-  labelKm: string | null;
+  labelKh: string | null;
   capCents: number;
   validityDays: number;
   bonusPoints: number;
@@ -2818,10 +2871,10 @@ export interface TrainingModuleDto {
   merchantId: string;
   code: string;
   title: string;
-  titleKm: string | null;
+  titleKh: string | null;
   category: TrainingCategory;
   description: string;
-  descriptionKm: string | null;
+  descriptionKh: string | null;
   isMandatory: boolean;
   validityDays: number | null;
   isActive: boolean;
@@ -2838,7 +2891,7 @@ export interface StaffTrainingAssignmentDto {
   moduleId: string;
   moduleCode: string;
   moduleTitle: string;
-  moduleTitleKm: string | null;
+  moduleTitleKh: string | null;
   category: TrainingCategory;
   status: TrainingAssignmentStatus;
   assignedAt: string;
@@ -2914,7 +2967,7 @@ export interface StaffOperationalContextDto {
 export interface ChecklistTemplateItemDef {
   itemKey: string;
   label: string;
-  labelKm?: string | null;
+  labelKh?: string | null;
   requiresEvidence: boolean;
   sortOrder: number;
 }
@@ -2924,7 +2977,7 @@ export interface ChecklistTemplateVersionDto {
   templateId: string;
   versionNumber: number;
   sopBodyEn: string;
-  sopBodyKm: string | null;
+  sopBodyKh: string | null;
   items: ChecklistTemplateItemDef[];
   publishedAt: string;
   publishedByUserId: string | null;
@@ -2936,7 +2989,7 @@ export interface ChecklistTemplateDto {
   branchId: string | null;
   code: string;
   title: string;
-  titleKm: string | null;
+  titleKh: string | null;
   checklistType: ChecklistType;
   recurrenceRule: ChecklistRecurrenceRule;
   dueTimeLocal: string;
@@ -2953,7 +3006,7 @@ export interface ChecklistRunItemDto {
   runId: string;
   itemKey: string;
   labelSnapshot: string;
-  labelKmSnapshot: string | null;
+  labelKhSnapshot: string | null;
   requiresEvidence: boolean;
   isCompleted: boolean;
   completedByUserId: string | null;
@@ -2986,7 +3039,7 @@ export interface StaffOperationalAlertDto {
   recipientMembershipId: string;
   title: string;
   message: string;
-  messageKm: string | null;
+  messageKh: string | null;
   dedupeKey: string;
   notificationDeliveryId: string | null;
   readAt: string | null;
@@ -3000,12 +3053,12 @@ export interface ChecklistRunDto {
   branchName: string;
   templateId: string;
   templateTitle: string;
-  templateTitleKm: string | null;
+  templateTitleKh: string | null;
   checklistType: ChecklistType;
   templateVersionId: string;
   templateVersionNumber: number;
   sopBodyEnSnapshot: string;
-  sopBodyKmSnapshot: string | null;
+  sopBodyKhSnapshot: string | null;
   shiftId: string | null;
   assignedMembershipId: string | null;
   assignedStaffName: string | null;
@@ -3153,7 +3206,7 @@ export interface MetricDefinitionDto {
   key: string;
   domain: 'sales' | 'operations' | 'inventory_margin' | 'loyalty' | 'forecast';
   labelEn: string;
-  labelKm: string;
+  labelKh: string;
   sourceTables: string[];
   dateBasis: string;
   formula: string;
@@ -3237,9 +3290,9 @@ export interface ReportingOverviewDto {
 }
 
 export interface PaymentMethodBreakdownRowDto {
-  method: 'cash' | 'external_khqr' | 'cutluy' | 'pass_or_points_zero_due';
+  method: 'cash' | 'external_khqr' | 'cutluy' | 'stripe' | 'pass_or_points_zero_due';
   labelEn: string;
-  labelKm: string;
+  labelKh: string;
   orderOrPurchaseCount: number;
   grossAmount: DualCurrencyAmountDto;
   refundedAmount: DualCurrencyAmountDto;
@@ -3295,6 +3348,8 @@ export interface SalesAndPaymentsReportDto {
     pendingVerificationPassAmount: DualCurrencyAmountDto;
     sandboxOrderCount: number;
     sandboxOrderAmount: DualCurrencyAmountDto;
+    pendingCodCount?: number;
+    pendingCodAmount?: DualCurrencyAmountDto;
     duplicateSettlementClaimsPreventedOrFlagged: number;
     ambiguousLegacyPassSettlementsCount: number;
   };
@@ -3440,7 +3495,7 @@ export interface InventoryMarginReportDto {
     unresolvedOpeningCostLayersCount: number;
     unresolvedOpeningCostInventoryQuantity: number;
     warningMessageEn: string | null;
-    warningMessageKm: string | null;
+    warningMessageKh: string | null;
   };
   ingredientUsage: InventoryUsageRowDto[];
   wasteByReason: InventoryWasteReasonRowDto[];
@@ -3467,7 +3522,7 @@ export interface InventoryMarginReportDto {
 export interface DemandForecastDayDto {
   localDate: string;
   weekdayLabelEn: string;
-  weekdayLabelKm: string;
+  weekdayLabelKh: string;
   comparableSampleDays: number;
   usedFallbackAllDays: boolean;
   expectedOrders: number;
@@ -3476,7 +3531,7 @@ export interface DemandForecastDayDto {
   expectedItems: number;
   suggestedBaristas: number;
   confidenceNoteEn: string;
-  confidenceNoteKm: string;
+  confidenceNoteKh: string;
 }
 
 export interface DemandForecastHourlyShareDto {
@@ -3500,11 +3555,11 @@ export interface DemandForecastReportDto {
   totalSampleOrdersCount: number;
   minimumRequiredDays: number;
   methodSummaryEn: string;
-  methodSummaryKm: string;
+  methodSummaryKh: string;
   dailyForecasts: DemandForecastDayDto[];
   hourlyDistribution: DemandForecastHourlyShareDto[];
   advisoryNotesEn: string;
-  advisoryNotesKm: string;
+  advisoryNotesKh: string;
 }
 
 export interface ReportDrilldownResponseDto {
@@ -3514,7 +3569,7 @@ export interface ReportDrilldownResponseDto {
   limit: number;
   offset: number;
   piiRedacted: boolean;
-  columns: Array<{ key: string; labelEn: string; labelKm: string }>;
+  columns: Array<{ key: string; labelEn: string; labelKh: string }>;
   rows: Array<Record<string, string | number | boolean | null>>;
 }
 
@@ -3570,7 +3625,7 @@ export interface DeliveryQuoteDto {
   eligible: boolean;
   reasonCode: string | null;
   reasonMessageEn: string | null;
-  reasonMessageKm: string | null;
+  reasonMessageKh: string | null;
   pinRequired: boolean;
   distanceBasis: 'straight_line_haversine';
   branchId: string | null;
@@ -3688,6 +3743,13 @@ export interface DeliveryAssignmentDto {
   returnedAt: string | null;
   failureReason: string | null;
   returnNote: string | null;
+  isCod?: boolean;
+  codAmountCents?: number;
+  codStatus?: CodStatus;
+  codCollectedAt?: string | null;
+  codCollectedAmountCents?: number | null;
+  codSettledAt?: string | null;
+  codNotes?: string | null;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -3880,4 +3942,54 @@ export interface DeliveryReportDto {
     failedAttemptsCount: number;
     verifiedDeliveryFees: DualCurrencyAmountDto | null;
   }>;
+}
+
+export interface AppliedMenuDiscountDto {
+  discountId: string;
+  code: string | null;
+  name: string;
+  discountType: DiscountType;
+  scopeType: DiscountScopeType;
+  discountCents: number;
+}
+
+export interface MenuDiscountDto {
+  id: string;
+  merchantId: string;
+  code: string | null;
+  name: string;
+  description: string;
+  discountType: DiscountType;
+  scopeType: DiscountScopeType;
+  targetCategoryIds: string[];
+  targetProductIds: string[];
+  branchIds: string[] | null;
+  valueBps: number;
+  valueCents: number;
+  buyQuantity: number | null;
+  getQuantity: number | null;
+  getDiscountBps: number | null;
+  minOrderCents: number;
+  maxDiscountCents: number | null;
+  priority: number;
+  isStackable: boolean;
+  isActive: boolean;
+  isActiveNow?: boolean;
+  startsAt: string | null;
+  endsAt: string | null;
+  daysOfWeek: number[] | null;
+  dailyStartTime: string | null;
+  dailyEndTime: string | null;
+  maxRedemptions: number | null;
+  maxPerCustomer: number | null;
+  redemptionCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DriverOnboardingQrDto {
+  membershipId: string;
+  driverName: string;
+  onboardingUrl: string;
+  expiresAt: string;
 }

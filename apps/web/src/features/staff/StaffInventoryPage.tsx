@@ -1,42 +1,53 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CustomDatePicker } from '../../design-system/DateTimeField.js';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Boxes,
-  CheckCircle2,
   ChefHat,
   ClipboardCheck,
+  Coffee,
   DollarSign,
   Factory,
+  FlaskConical,
+  Info,
+  Package,
   PackageCheck,
   Pencil,
   Plus,
   RefreshCw,
   Search,
-  ShieldAlert,
   Trash2,
   Truck
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ALLERGEN_TAGS,
   INVENTORY_ITEM_TYPES,
   INVENTORY_WASTE_REASONS,
+  RECIPE_RULE_TYPES,
   RECIPE_UNITS,
   calculateProductServingAvailability,
   formatUsdCents,
   type BranchIngredientStockDto,
+  type InventoryItemDto,
   type InventoryItemType,
   type InventoryValuationMethod,
   type InventoryWasteReason,
   type PurchaseOrderDto,
   type PurchaseReceiptQualityStatus,
+  type RecipeRuleType,
   type RecipeUnit,
   type StockTransferDto
 } from '@coffee/shared';
 import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { Button } from '../../design-system/Button.js';
+import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
-import { Checkbox } from '../../design-system/FormControls.js';
+import { Checkbox, ToggleSwitch } from '../../design-system/FormControls.js';
+import { InfiniteScrollSentinel, useInfiniteScroll } from '../../design-system/InfiniteScrollList.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { PageTransition } from '../../design-system/MotionPrimitives.js';
 import { StaffInventorySkeleton } from '../../design-system/PageSkeletons.js';
 import {
   StaffMetricCard,
@@ -50,6 +61,7 @@ import {
   invalidateInventoryAndAvailabilityQueries,
   useInventoryLiveSync
 } from '../../lib/inventorySync.js';
+import { ImageUploadField } from './ImageUploadField.js';
 import { useOptionalStaffBranch } from './StaffBranchContext.js';
 
 type InventoryTab =
@@ -60,9 +72,124 @@ type InventoryTab =
   | 'transfers'
   | 'counts_waste';
 
-function formatMicroCents(microCents: number): string {
-  const usdCents = microCents / 10_000;
-  return `$${(usdCents / 100).toFixed(4)}`;
+/** 1 USD = 100 cents = 1,000,000 micro-cents (10,000 micro-cents per cent). */
+function microCentsToUsdNumber(microCents: number): number {
+  return microCents / 1_000_000;
+}
+
+function formatUsdFromMicroCents(microCents: number): string {
+  const val = microCentsToUsdNumber(microCents);
+  if (val === 0) return '$0.00';
+  if (val < 0.01) return `$${val.toFixed(4)}`;
+  return `$${val.toFixed(2)}`;
+}
+
+function usdToMicroCents(usdText: string): number {
+  const num = Number.parseFloat(usdText || '0');
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.round(num * 1_000_000);
+}
+
+interface IngredientPickerOption {
+  itemCode: string;
+  name: string;
+  unit: RecipeUnit;
+  itemType: InventoryItemType;
+  defaultUnitCostMicroCents: number;
+  availableQuantity?: number;
+}
+
+function mergeCatalogIngredients(
+  catalogItems: InventoryItemDto[],
+  stocks: BranchIngredientStockDto[]
+): IngredientPickerOption[] {
+  const map = new Map<string, IngredientPickerOption>();
+  for (const it of catalogItems) {
+    map.set(it.itemCode, {
+      itemCode: it.itemCode,
+      name: it.name,
+      unit: it.baseUnit,
+      itemType: it.itemType,
+      defaultUnitCostMicroCents: it.weightedAvgCostMicroCents || it.defaultUnitCostMicroCents || 0
+    });
+  }
+  for (const st of stocks) {
+    const existing = map.get(st.ingredientCode);
+    if (existing) {
+      existing.availableQuantity = st.availableQuantity;
+    } else {
+      map.set(st.ingredientCode, {
+        itemCode: st.ingredientCode,
+        name: st.ingredientName,
+        unit: st.unit,
+        itemType: 'ingredient',
+        defaultUnitCostMicroCents: 0,
+        availableQuantity: st.availableQuantity
+      });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function IngredientThumb({
+  itemCode,
+  name,
+  imagePath,
+  itemType = 'ingredient',
+  size = 'md'
+}: {
+  itemCode: string;
+  name: string;
+  imagePath?: string | null;
+  itemType?: InventoryItemType;
+  size?: 'sm' | 'md';
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const dim = size === 'sm' ? 'h-7 w-7 rounded-lg' : 'h-10 w-10 rounded-xl';
+  const iconDim = size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4';
+  const safeCode = itemCode.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const resolvedSrc = imagePath?.trim() || (safeCode ? `/images/ingredients/${safeCode}.webp` : '');
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [resolvedSrc]);
+
+  if (!imgFailed && resolvedSrc) {
+    return (
+      <img
+        src={resolvedSrc}
+        alt={name}
+        loading="lazy"
+        onError={() => setImgFailed(true)}
+        className={`${dim} shrink-0 border object-cover`}
+        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+      />
+    );
+  }
+
+  const Icon = itemType === 'packaging' ? Package : itemType === 'prepared_item' ? FlaskConical : Coffee;
+  const toneBg =
+    itemType === 'packaging'
+      ? 'var(--bg-subtle)'
+      : itemType === 'prepared_item'
+        ? 'var(--signal-preparing-bg)'
+        : 'var(--accent-tint)';
+  const toneFg =
+    itemType === 'packaging'
+      ? 'var(--text-secondary)'
+      : itemType === 'prepared_item'
+        ? 'var(--signal-preparing)'
+        : 'var(--accent-primary)';
+
+  return (
+    <span
+      className={`${dim} inline-flex shrink-0 items-center justify-center border`}
+      style={{ borderColor: 'var(--border-subtle)', backgroundColor: toneBg, color: toneFg }}
+      aria-hidden="true"
+    >
+      <Icon className={iconDim} />
+    </span>
+  );
 }
 
 export function StaffInventoryPage() {
@@ -73,6 +200,7 @@ export function StaffInventoryPage() {
   const [activeTab, setActiveTab] = useState<InventoryTab>('stock');
   const [selectedBranchId, setSelectedBranchId] = useState<string>('');
   const [servingsSearch, setServingsSearch] = useState('');
+  const [receiveDrawerOpen, setReceiveDrawerOpen] = useState(false);
 
   const branchesQuery = useQuery({
     queryKey: ['staff-branches'],
@@ -81,6 +209,10 @@ export function StaffInventoryPage() {
   const locationsQuery = useQuery({
     queryKey: ['staff-inventory-locations'],
     queryFn: () => api.staffInventory.listLocations()
+  });
+  const catalogItemsQuery = useQuery({
+    queryKey: ['staff-inventory-items'],
+    queryFn: () => api.staffInventory.listItems()
   });
 
   const branches =
@@ -102,37 +234,184 @@ export function StaffInventoryPage() {
     enabled: Boolean(activeBranchId),
     refetchInterval: 10_000
   });
+  const menuImagesQuery = useQuery({
+    queryKey: ['staff-menu-recipes', activeBranchId],
+    queryFn: () => api.staffMenu.list(activeBranchId),
+    enabled: Boolean(activeBranchId)
+  });
 
   const invalidateAllInventory = () => {
     invalidateInventoryAndAvailabilityQueries(qc);
     broadcastInventoryAndAvailabilityChange('staff_inventory');
   };
 
-  // Stock & Lot Receive Form
-  const [lotItemCode, setLotItemCode] = useState('espresso_beans');
-  const [lotItemName, setLotItemName] = useState('Kampot Espresso Beans');
+  const ledger = ledgerQuery.data;
+  const lotsScroll = useInfiniteScroll(ledger?.lots ?? [], {
+    initialCount: 25,
+    step: 25,
+    resetKey: activeBranchId
+  });
+  const inventoryLocations = locationsQuery.data?.locations ?? [];
+  const ingredientOptions = useMemo(
+    () => mergeCatalogIngredients(catalogItemsQuery.data?.items ?? [], ledger?.stocks ?? []),
+    [catalogItemsQuery.data?.items, ledger?.stocks]
+  );
+  const itemTypeByCode = useMemo(
+    () => new Map(ingredientOptions.map((item) => [item.itemCode, item.itemType] as const)),
+    [ingredientOptions]
+  );
+  const itemMetaByCode = useMemo(() => {
+    const map = new Map<string, InventoryItemDto>();
+    for (const item of catalogItemsQuery.data?.items ?? []) {
+      map.set(item.itemCode, item);
+    }
+    for (const item of ledger?.items ?? []) {
+      map.set(item.itemCode, item);
+    }
+    return map;
+  }, [catalogItemsQuery.data?.items, ledger?.items]);
+  const productById = useMemo(
+    () => new Map((menuImagesQuery.data?.products ?? []).map((p) => [p.id, p] as const)),
+    [menuImagesQuery.data?.products]
+  );
+
+  // Edit Ingredient Property & Image Modal State
+  const [editingItemDraft, setEditingItemDraft] = useState<{
+    itemCode: string;
+    name: string;
+    nameKh: string;
+    itemType: InventoryItemType;
+    baseUnit: RecipeUnit;
+    reorderPoint: string;
+    parLevel: string;
+    defaultUnitUsd: string;
+    imagePath: string;
+    notes: string;
+    allergenTags: string[];
+    isLotTracked: boolean;
+    isActive: boolean;
+  } | null>(null);
+
+  const saveIngredientMutation = useMutation({
+    mutationFn: () => {
+      if (!editingItemDraft) throw new Error('No ingredient selected.');
+      return api.staffInventory.upsertItem({
+        itemCode: editingItemDraft.itemCode,
+        name: editingItemDraft.name.trim(),
+        nameKh: editingItemDraft.nameKh.trim() || null,
+        itemType: editingItemDraft.itemType,
+        baseUnit: editingItemDraft.baseUnit,
+        reorderPoint: Math.max(0, Number(editingItemDraft.reorderPoint) || 0),
+        parLevel: Math.max(0, Number(editingItemDraft.parLevel) || 0),
+        defaultUnitCostMicroCents: usdToMicroCents(editingItemDraft.defaultUnitUsd),
+        imagePath: editingItemDraft.imagePath.trim() || '',
+        notes: editingItemDraft.notes.trim(),
+        allergenTags: editingItemDraft.allergenTags,
+        isLotTracked: editingItemDraft.isLotTracked,
+        isActive: editingItemDraft.isActive
+      });
+    },
+    onSuccess: () => {
+      showToast('Ingredient properties & photo saved');
+      setEditingItemDraft(null);
+      void qc.invalidateQueries({ queryKey: ['staff-inventory-items'] });
+      invalidateAllInventory();
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to save ingredient.', 'error');
+    }
+  });
+
+  function openIngredientEditor(code: string, fallbackName: string, fallbackUnit: RecipeUnit) {
+    const meta = itemMetaByCode.get(code);
+    setEditingItemDraft({
+      itemCode: code,
+      name: meta?.name ?? fallbackName,
+      nameKh: meta?.nameKh ?? '',
+      itemType: meta?.itemType ?? itemTypeByCode.get(code) ?? 'ingredient',
+      baseUnit: meta?.baseUnit ?? fallbackUnit,
+      reorderPoint: String(meta?.reorderPoint ?? 0),
+      parLevel: String(meta?.parLevel ?? 0),
+      defaultUnitUsd: microCentsToUsdNumber(
+        meta?.defaultUnitCostMicroCents ?? meta?.weightedAvgCostMicroCents ?? 0
+      ).toFixed(4),
+      imagePath: meta?.imagePath ?? '',
+      notes: meta?.notes ?? '',
+      allergenTags: [...(meta?.allergenTags ?? [])],
+      isLotTracked: meta?.isLotTracked ?? true,
+      isActive: meta?.isActive ?? true
+    });
+  }
+
+  // Receive Lot Slide-over Form State (USD instead of micro-cents)
+  const [createNewCatalogItem, setCreateNewCatalogItem] = useState(false);
+  const [lotItemCode, setLotItemCode] = useState('');
+  const [lotItemName, setLotItemName] = useState('');
   const [lotItemType, setLotItemType] = useState<InventoryItemType>('ingredient');
   const [lotUnit, setLotUnit] = useState<RecipeUnit>('g');
-  const [lotNumber, setLotNumber] = useState('LOT-STG-001');
-  const [lotQty, setLotQty] = useState('500');
-  const [lotUnitCostMicro, setLotUnitCostMicro] = useState('320000');
+  const [lotNumber, setLotNumber] = useState('');
+  const [lotQty, setLotQty] = useState('1000');
+  const [lotCostMode, setLotCostMode] = useState<'total' | 'unit'>('total');
+  const [lotTotalUsd, setLotTotalUsd] = useState('24.00');
+  const [lotUnitUsd, setLotUnitUsd] = useState('0.024');
   const [lotExpiresAt, setLotExpiresAt] = useState('');
+
+  useEffect(() => {
+    if (!createNewCatalogItem && !lotItemCode && ingredientOptions.length > 0) {
+      const first = ingredientOptions[0]!;
+      setLotItemCode(first.itemCode);
+      setLotItemName(first.name);
+      setLotUnit(first.unit);
+      setLotItemType(first.itemType);
+      if (first.defaultUnitCostMicroCents > 0) {
+        setLotUnitUsd(microCentsToUsdNumber(first.defaultUnitCostMicroCents).toFixed(4));
+      }
+    }
+  }, [createNewCatalogItem, lotItemCode, ingredientOptions]);
+
+  function handleSelectLotIngredient(code: string) {
+    setLotItemCode(code);
+    const match = ingredientOptions.find((i) => i.itemCode === code);
+    if (match) {
+      setLotItemName(match.name);
+      setLotUnit(match.unit);
+      setLotItemType(match.itemType);
+      if (match.defaultUnitCostMicroCents > 0) {
+        const unitUsd = microCentsToUsdNumber(match.defaultUnitCostMicroCents);
+        setLotUnitUsd(unitUsd.toFixed(4));
+        const q = Number.parseFloat(lotQty || '0');
+        if (q > 0) setLotTotalUsd((unitUsd * q).toFixed(2));
+      }
+    }
+  }
+
+  const computedLotUnitMicro = useMemo(() => {
+    const qtyNum = Math.max(0.0001, Number.parseFloat(lotQty || '1') || 1);
+    if (lotCostMode === 'total') {
+      const totalUsd = Number.parseFloat(lotTotalUsd || '0') || 0;
+      return Math.round((totalUsd / qtyNum) * 1_000_000);
+    }
+    return usdToMicroCents(lotUnitUsd);
+  }, [lotCostMode, lotQty, lotTotalUsd, lotUnitUsd]);
 
   const receiveLotMutation = useMutation({
     mutationFn: () =>
       api.staffInventory.receiveManualLot({
         branchId: activeBranchId,
         itemCode: lotItemCode.trim(),
-        itemName: lotItemName.trim(),
+        itemName: lotItemName.trim() || lotItemCode.trim(),
         itemType: lotItemType,
         unit: lotUnit,
-        lotNumber: lotNumber.trim(),
+        lotNumber:
+          lotNumber.trim() || `LOT-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`,
         quantity: Number(lotQty),
-        unitCostMicroCents: Number(lotUnitCostMicro) || 0,
+        unitCostMicroCents: computedLotUnitMicro,
         expiresAt: lotExpiresAt ? new Date(lotExpiresAt).toISOString() : null
       }),
     onSuccess: (res) => {
       showToast(`Received lot ${res.lot.lotNumber} (${res.lot.quantityOnHand} ${res.lot.unit}).`);
+      setReceiveDrawerOpen(false);
+      setLotNumber('');
       invalidateAllInventory();
     },
     onError: (err) => {
@@ -179,8 +458,6 @@ export function StaffInventoryPage() {
     }
   });
 
-  const ledger = ledgerQuery.data;
-  const inventoryLocations = locationsQuery.data?.locations ?? [];
   const filteredProductServings = useMemo(() => {
     const list = ledger?.productServings ?? [];
     const q = servingsSearch.trim().toLowerCase();
@@ -206,13 +483,9 @@ export function StaffInventoryPage() {
             : 'Unable to load branch inventory context.'
         }
         action={
-          <button
-            type="button"
-            onClick={() => void branchesQuery.refetch()}
-            className="rounded-xl border px-3 py-1.5 text-[0.8125rem] font-semibold cursor-pointer"
-          >
+          <Button size="sm" variant="secondary" onClick={() => void branchesQuery.refetch()}>
             Retry
-          </button>
+          </Button>
         }
       />
     );
@@ -220,25 +493,26 @@ export function StaffInventoryPage() {
 
   const tabs: Array<{ id: InventoryTab; label: string; icon: typeof Boxes }> = [
     { id: 'stock', label: 'Stock & Lots', icon: Boxes },
-    { id: 'recipes', label: 'Recipes & Availability', icon: ChefHat },
+    { id: 'recipes', label: 'BoM Recipes & Servings', icon: ChefHat },
     { id: 'batches', label: 'Batch Prep', icon: Factory },
     { id: 'procurement', label: 'Suppliers & POs', icon: PackageCheck },
-    { id: 'transfers', label: 'Warehouses & Transfers', icon: Truck },
+    { id: 'transfers', label: 'Transfers', icon: Truck },
     { id: 'counts_waste', label: 'Counts, Waste & Costing', icon: ClipboardCheck }
   ];
 
   return (
-    <div className="w-full space-y-6">
+    <PageTransition className="w-full space-y-6">
       <StaffPageHeader
         title="Inventory &amp; Stock Operations"
-        subtitle="FEFO lot ledger, drink and food recipe availability, batch prep, procurement, transfers, and variance costing."
+        subtitle="FEFO lot ledger, modifier-aware Bill of Materials, USD costing, multi-line procurement, and transfers."
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
             {branches.length > 0 ? (
-              <div className="min-w-[240px]">
+              <div className="min-w-[220px]">
                 <AnimatedSelect
                   aria-label="Active Branch"
                   size="sm"
+                  searchable
                   disabled={Boolean(branchCtx?.isLocked)}
                   value={activeBranchId}
                   onChange={(val) => {
@@ -253,432 +527,778 @@ export function StaffInventoryPage() {
               </div>
             ) : null}
 
-            <button
-              type="button"
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={expireUnpaidMutation.isPending}
               onClick={() => expireUnpaidMutation.mutate()}
-              disabled={expireUnpaidMutation.isPending}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-primary)'
-              }}
             >
-              <RefreshCw className="h-4 w-4" aria-hidden="true" />
-              Release Expired Unpaid
-            </button>
-          </>
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Release Expired Holds</span>
+            </Button>
+
+            <Button
+              size="sm"
+              className="rounded-full"
+              onClick={() => setReceiveDrawerOpen(true)}
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>Receive Stock Lot</span>
+            </Button>
+          </div>
         }
       />
 
       {/* Policy & Reconciliation Summary Strip */}
       {ledger ? (
-        <section
-          aria-label="Inventory health summary"
-          className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
-        >
-          <div className="surface-card rounded-2xl p-4">
-            <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              Tracked Stockroom Items
-            </div>
-            <div className="mt-1 text-[1.35rem] font-extrabold tabular-nums">
-              {ledger.stocks.length}
-            </div>
-            <div className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-              {ledger.lots.filter((l) => l.effectiveStatus === 'available').length} eligible FEFO lots
-            </div>
-          </div>
-
-          <div className="surface-card rounded-2xl p-4">
+        <section aria-label="Inventory health summary" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <StaffMetricCard
+            label="Tracked Ingredients"
+            value={String(ledger.stocks.length)}
+            hint={`${ledger.lots.filter((l) => l.effectiveStatus === 'available').length} active FEFO lots · ${ledger.reconciliation.discrepanciesCount} Discrepancies`}
+          />
+          <div className="surface-card rounded-2xl border p-4" style={{ borderColor: 'var(--border-subtle)' }}>
             <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
               Valuation Policy
             </div>
-            <div className="mt-1 flex items-center gap-2">
+            <div className="mt-1 flex items-center justify-between gap-2">
               <span className="text-[1.125rem] font-extrabold uppercase">
                 {ledger.policy.valuationMethod === 'weighted_average' ? 'Weighted Avg' : 'FIFO'}
               </span>
-              <button
-                type="button"
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={updatePolicyMutation.isPending}
                 onClick={() =>
                   updatePolicyMutation.mutate({
                     valuationMethod: ledger.policy.valuationMethod === 'fifo' ? 'weighted_average' : 'fifo'
                   })
                 }
-                disabled={updatePolicyMutation.isPending}
-                className="min-h-[30px] rounded-full border px-2.5 text-[0.7rem] font-semibold cursor-pointer"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
               >
-                Switch to {ledger.policy.valuationMethod === 'fifo' ? 'Weighted Avg' : 'FIFO'}
-              </button>
-            </div>
-            <div className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-              {ledger.policy.valuationPolicyStatus.replace(/_/g, ' ')}
+                Switch
+              </Button>
             </div>
           </div>
-
-          <div className="surface-card rounded-2xl p-4">
-            <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              Unpaid Expiry Window
-            </div>
-            <div className="mt-1 text-[1.35rem] font-extrabold tabular-nums">
-              {ledger.policy.unpaidOrderExpiryMinutes ? `${ledger.policy.unpaidOrderExpiryMinutes} min` : 'Disabled'}
-            </div>
-            <div className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-              Auto-releases unpaid reservations
-            </div>
-          </div>
-
-          <div className="surface-card rounded-2xl p-4">
-            <div className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              Ledger Reconciliation
-            </div>
-            <div className="mt-1 flex items-center gap-1.5 text-[1.125rem] font-extrabold">
-              {ledger.reconciliation.discrepanciesCount === 0 ? (
-                <>
-                  <CheckCircle2 className="h-5 w-5 text-emerald-600" aria-hidden="true" />
-                  <span className="text-emerald-700">0 Discrepancies</span>
-                </>
-              ) : (
-                <>
-                  <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />
-                  <span className="text-amber-700">
-                    {ledger.reconciliation.discrepanciesCount} Discrepancies
-                  </span>
-                </>
-              )}
-            </div>
-            <div className="mt-0.5 text-[0.75rem] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-              {ledger.reconciliation.totalLotsChecked} lots verified vs movements
-            </div>
-          </div>
+          <StaffMetricCard
+            label="Total Stock Value"
+            value={formatUsdCents(
+              Math.round(
+                ledger.lots
+                  .filter((l) => l.quantityOnHand > 0)
+                  .reduce((sum, l) => sum + (l.quantityOnHand * l.unitCostMicroCents) / 10_000, 0)
+              )
+            )}
+            accentColor="var(--price-accent)"
+          />
+          <StaffMetricCard
+            label="Quarantined / Hold Lots"
+            value={String(ledger.lots.filter((l) => l.effectiveStatus === 'quarantined').length)}
+            accentColor={
+              ledger.lots.some((l) => l.effectiveStatus === 'quarantined')
+                ? 'var(--signal-preparing)'
+                : undefined
+            }
+          />
         </section>
       ) : null}
 
-      {/* Accessible Tab Switcher */}
       <StaffSubTabs
-        ariaLabel="Inventory operations sections"
+        ariaLabel="Inventory workflow tabs"
         activeTab={activeTab}
         onChange={setActiveTab}
-        tabs={tabs}
+        tabs={tabs.map((t) => ({ id: t.id, label: t.label }))}
       />
 
       {/* TAB 1: Stock & Lots */}
       {activeTab === 'stock' && ledger ? (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-            {/* Receive Manual Lot Form */}
-            <section className="surface-card rounded-3xl p-5 space-y-4">
-              <h2 className="text-[1.0625rem] font-bold">Receive Stock Lot</h2>
-              <form
-                className="space-y-3"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  receiveLotMutation.mutate();
-                }}
-              >
-                <div className="grid grid-cols-2 gap-3">
-                  <label className="block space-y-1 text-[0.75rem] font-semibold">
-                    <span>Item Code</span>
-                    <input
-                      value={lotItemCode}
-                      onChange={(e) => setLotItemCode(e.target.value)}
-                      required
-                      className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-                    />
-                  </label>
-                  <label className="block space-y-1 text-[0.75rem] font-semibold">
-                    <span>Lot Number</span>
-                    <input
-                      value={lotNumber}
-                      onChange={(e) => setLotNumber(e.target.value)}
-                      required
-                      className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-                    />
-                  </label>
-                </div>
-
-                <label className="block space-y-1 text-[0.75rem] font-semibold">
-                  <span>Item Name</span>
-                  <input
-                    value={lotItemName}
-                    onChange={(e) => setLotItemName(e.target.value)}
-                    required
-                    className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-                  />
-                </label>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="space-y-1 text-[0.75rem] font-semibold">
-                    <span>Type</span>
-                    <AnimatedSelect
-                      aria-label="Inventory item type"
-                      size="sm"
-                      value={lotItemType}
-                      onChange={(val) => setLotItemType(val as InventoryItemType)}
-                      options={INVENTORY_ITEM_TYPES.map((t) => ({ value: t, label: t }))}
-                    />
-                  </div>
-                  <div className="space-y-1 text-[0.75rem] font-semibold">
-                    <span>Unit</span>
-                    <AnimatedSelect
-                      aria-label="Inventory unit"
-                      size="sm"
-                      value={lotUnit}
-                      onChange={(val) => setLotUnit(val as RecipeUnit)}
-                      options={RECIPE_UNITS.map((u) => ({ value: u, label: u }))}
-                    />
-                  </div>
-                  <label className="block space-y-1 text-[0.75rem] font-semibold">
-                    <span>Quantity</span>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0.01"
-                      value={lotQty}
-                      onChange={(e) => setLotQty(e.target.value)}
-                      required
-                      className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-                    />
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <label className="block space-y-1 text-[0.75rem] font-semibold">
-                    <span>Unit Cost (micro-cents)</span>
-                    <input
-                      type="number"
-                      min="0"
-                      value={lotUnitCostMicro}
-                      onChange={(e) => setLotUnitCostMicro(e.target.value)}
-                      className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-                    />
-                  </label>
-                  <label className="block space-y-1 text-[0.75rem] font-semibold">
-                    <span>Expires At (optional)</span>
-                    <input
-                      type="date"
-                      value={lotExpiresAt}
-                      onChange={(e) => setLotExpiresAt(e.target.value)}
-                      className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-                    />
-                  </label>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={receiveLotMutation.isPending}
-                  className="min-h-[44px] w-full rounded-xl px-4 text-[0.875rem] font-bold text-white cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)' }}
-                >
-                  {receiveLotMutation.isPending ? 'Recording Lot...' : 'Receive Into Branch Stockroom'}
-                </button>
-              </form>
-            </section>
-
-            {/* Branch On-Hand / Reserved / Available Summary & Active Lots */}
-            <section className="surface-card rounded-3xl p-5 space-y-5 xl:col-span-2">
+        <div key="tab-stock" className="animate-tab-panel space-y-6">
+          <section className="surface-card space-y-5 rounded-3xl border p-5 sm:p-6" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-[1.0625rem] font-bold">On-Hand, Reserved &amp; Available Balances</h2>
                 <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                  FEFO picking prioritizes earliest valid expiry, excluding expired &amp; quarantined lots.
+                  FEFO picks earliest valid expiry first, automatically skipping expired or quarantined lots.
                 </p>
               </div>
+              <Button size="sm" onClick={() => setReceiveDrawerOpen(true)}>
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>Receive Stock Lot</span>
+              </Button>
+            </div>
 
-              {ledger.stocks.length === 0 ? (
-                <EmptyState
-                  title="No lots received at this branch yet"
-                  message="Receive a stock lot or dispatch a warehouse transfer to begin tracking."
-                />
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-[0.8125rem]">
-                    <thead>
-                      <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
-                        <th className="py-2 pr-3 font-semibold">Item</th>
-                        <th className="py-2 pr-3 font-semibold text-right">On Hand</th>
-                        <th className="py-2 pr-3 font-semibold text-right">Reserved</th>
-                        <th className="py-2 font-semibold text-right">Available</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {ledger.stocks.map((st) => (
+            {ledger.stocks.length === 0 ? (
+              <EmptyState
+                title="No lots received at this branch yet"
+                message="Use Receive Stock Lot or dispatch a warehouse transfer to populate this branch."
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-[0.8125rem]">
+                  <thead>
+                    <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                      <th className="py-2.5 pr-3 font-semibold">Ingredient</th>
+                      <th className="py-2.5 pr-3 text-right font-semibold">On Hand</th>
+                      <th className="py-2.5 pr-3 text-right font-semibold">Reserved</th>
+                      <th className="py-2.5 pr-3 text-right font-semibold">Available</th>
+                      <th className="py-2.5 text-right font-semibold">Customize</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ledger.stocks.map((st) => {
+                      const meta = itemMetaByCode.get(st.ingredientCode);
+                      return (
                         <tr key={st.id} className="border-b last:border-b-0" style={{ borderColor: 'var(--border-subtle)' }}>
-                          <td className="py-2.5 pr-3">
-                            <div className="font-semibold">{st.ingredientName}</div>
-                            <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                              <code>{st.ingredientCode}</code> · {st.unit}
+                          <td className="py-3 pr-3">
+                            <div className="flex items-center gap-3">
+                              <IngredientThumb
+                                itemCode={st.ingredientCode}
+                                name={st.ingredientName}
+                                imagePath={st.imagePath ?? meta?.imagePath}
+                                itemType={st.itemType ?? meta?.itemType ?? itemTypeByCode.get(st.ingredientCode) ?? 'ingredient'}
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate font-semibold">{st.ingredientName}</div>
+                                <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                                  {st.ingredientCode} · {st.unit}
+                                  {(st.parLevel ?? meta?.parLevel) ? ` · Par ${st.parLevel ?? meta?.parLevel}` : ''}
+                                </div>
+                              </div>
                             </div>
                           </td>
-                          <td className="py-2.5 pr-3 text-right font-semibold tabular-nums">
+                          <td className="py-3 pr-3 text-right font-semibold tabular-nums">
                             {st.onHandQuantity} {st.unit}
                           </td>
-                          <td className="py-2.5 pr-3 text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                          <td className="py-3 pr-3 text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                             {st.reservedQuantity} {st.unit}
                           </td>
-                          <td className="py-2.5 text-right font-bold tabular-nums text-emerald-700">
+                          <td className="py-3 pr-3 text-right font-bold tabular-nums" style={{ color: 'var(--signal-ready)' }}>
                             {st.availableQuantity} {st.unit}
                           </td>
+                          <td className="py-3 text-right">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => openIngredientEditor(st.ingredientCode, st.ingredientName, st.unit)}
+                            >
+                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Edit</span>
+                            </Button>
+                          </td>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
 
-                <h3 className="text-[0.9375rem] font-bold">Makeable Servings Now (Estimated Until Checkout Reserves)</h3>
-                {(ledger.productServings?.length ?? 0) > 0 ? (
-                  <div className="space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                        Calculated per recipe item from eligible unreserved lots (`floor(available / needed)`).
-                      </p>
-                      <input
-                        type="search"
-                        value={servingsSearch}
-                        onChange={(e) => setServingsSearch(e.target.value)}
-                        placeholder="Filter menu item or ingredient…"
-                        aria-label="Filter makeable servings"
-                        className="min-h-[36px] rounded-xl border px-3 text-[0.8125rem]"
-                        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-                      />
-                    </div>
-                    <div className="max-h-72 overflow-y-auto rounded-2xl border divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                      {filteredProductServings.map((ps) => (
-                        <div key={ps.productId} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[0.8125rem]" style={{ borderColor: 'var(--border-subtle)' }}>
-                          <div>
-                            <span className="font-semibold">{ps.productName}</span>
+          {/* Makeable Servings Live Preview + Lot FEFO Ledger */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            {(ledger.productServings?.length ?? 0) > 0 ? (
+              <section className="surface-card space-y-3 rounded-3xl border p-5" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-[1rem] font-bold">Makeable Servings Now</h3>
+                    <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                      Derived live from branch BoM recipes and unreserved FEFO lots.
+                    </p>
+                  </div>
+                  <input
+                    type="search"
+                    value={servingsSearch}
+                    onChange={(e) => setServingsSearch(e.target.value)}
+                    placeholder="Filter menu item…"
+                    className="min-h-[38px] rounded-full border px-4 text-[0.8125rem]"
+                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                  />
+                </div>
+                <div className="max-h-80 divide-y overflow-y-auto rounded-2xl border" style={{ borderColor: 'var(--border-subtle)' }}>
+                  {filteredProductServings.map((ps) => {
+                    const productMeta = productById.get(ps.productId);
+                    return (
+                      <div key={ps.productId} className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[0.8125rem]" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <DrinkImage
+                            src={productMeta?.imagePath ?? null}
+                            alt={ps.productName}
+                            className="h-9 w-9 shrink-0 rounded-xl"
+                            compact
+                          />
+                          <div className="min-w-0">
+                            <span className="block truncate font-semibold">{ps.productName}</span>
                             {ps.categoryName ? (
-                              <span className="ml-2 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                              <span className="block text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
                                 {ps.categoryName}
                               </span>
                             ) : null}
                           </div>
+                        </div>
+                      <span
+                        className="shrink-0 rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold tabular-nums"
+                        style={{
+                          backgroundColor:
+                            ps.servingStatus === 'confirmed'
+                              ? 'var(--signal-ready-bg)'
+                              : ps.servingStatus === 'out_of_stock'
+                                ? 'var(--signal-danger-bg)'
+                                : 'var(--signal-preparing-bg)',
+                          color:
+                            ps.servingStatus === 'confirmed'
+                              ? 'var(--signal-ready)'
+                              : ps.servingStatus === 'out_of_stock'
+                                ? 'var(--signal-danger)'
+                                : 'var(--signal-preparing)'
+                        }}
+                      >
+                        {ps.statusSummary}
+                      </span>
+                    </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ) : null}
+
+            <section className="surface-card space-y-3 rounded-3xl border p-5" style={{ borderColor: 'var(--border-subtle)' }}>
+              <h3 className="text-[1rem] font-bold">Active Lots (FEFO Priority)</h3>
+              {ledger.lots.length === 0 ? (
+                <EmptyState
+                  title="No lot records yet"
+                  message="Receive inventory into this branch stockroom to track batch expiries and FEFO consumption."
+                />
+              ) : (
+                <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+                  {lotsScroll.visibleItems.map((lot) => (
+                    <div
+                      key={lot.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border p-3.5 text-[0.8125rem]"
+                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <IngredientThumb
+                          itemCode={lot.itemCode}
+                          name={lot.itemName ?? lot.itemCode}
+                          imagePath={itemMetaByCode.get(lot.itemCode)?.imagePath}
+                          itemType={itemTypeByCode.get(lot.itemCode) ?? 'ingredient'}
+                        />
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold">{lot.itemName}</span>
+                          <span className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                            {lot.lotNumber}
+                          </span>
                           <span
-                            className="rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold tabular-nums"
+                            className="rounded-full px-2 py-0.5 text-[0.6875rem] font-bold uppercase"
                             style={{
                               backgroundColor:
-                                ps.servingStatus === 'confirmed'
-                                  ? 'rgba(16,185,129,0.14)'
-                                  : ps.servingStatus === 'out_of_stock'
-                                    ? 'rgba(239,68,68,0.14)'
-                                    : 'rgba(245,158,11,0.18)',
+                                lot.effectiveStatus === 'available'
+                                  ? 'var(--signal-ready-bg)'
+                                  : lot.effectiveStatus === 'quarantined'
+                                    ? 'var(--signal-preparing-bg)'
+                                    : 'var(--signal-danger-bg)',
                               color:
-                                ps.servingStatus === 'confirmed'
-                                  ? '#047857'
-                                  : ps.servingStatus === 'out_of_stock'
-                                    ? '#b91c1c'
-                                    : '#b45309'
+                                lot.effectiveStatus === 'available'
+                                  ? 'var(--signal-ready)'
+                                  : lot.effectiveStatus === 'quarantined'
+                                    ? 'var(--signal-preparing)'
+                                    : 'var(--signal-danger)'
                             }}
                           >
-                            {ps.statusSummary}
+                            {lot.effectiveStatus}
                           </span>
                         </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-
-              {/* Lot FEFO Table */}
-              <div className="space-y-3 pt-2">
-                <h3 className="text-[0.9375rem] font-bold">Lots (FEFO Priority Order)</h3>
-                {ledger.lots.length === 0 ? (
-                  <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                    No lot records yet.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {ledger.lots.map((lot) => (
-                      <div
-                        key={lot.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5 text-[0.8125rem]"
-                        style={{ borderColor: 'var(--border-subtle)' }}
-                      >
-                        <div className="space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-bold">{lot.lotNumber}</span>
-                            <span
-                              className="rounded-full px-2 py-0.5 text-[0.7rem] font-bold uppercase"
-                              style={{
-                                backgroundColor:
-                                  lot.effectiveStatus === 'available'
-                                    ? 'rgba(16,185,129,0.14)'
-                                    : lot.effectiveStatus === 'quarantined'
-                                      ? 'rgba(245,158,11,0.18)'
-                                      : 'rgba(239,68,68,0.14)',
-                                color:
-                                  lot.effectiveStatus === 'available'
-                                    ? '#047857'
-                                    : lot.effectiveStatus === 'quarantined'
-                                      ? '#b45309'
-                                      : '#b91c1c'
-                              }}
-                            >
-                              {lot.effectiveStatus}
-                            </span>
-                            <span style={{ color: 'var(--text-secondary)' }}>{lot.itemCode}</span>
-                          </div>
-                          <div className="text-[0.75rem] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                            Avail: {lot.availableQuantity} / On hand: {lot.quantityOnHand} {lot.unit} · Cost:{' '}
-                            {formatMicroCents(lot.unitCostMicroCents)}/{lot.unit}
-                            {lot.expiresAt ? ` · Exp: ${lot.expiresAt.slice(0, 10)}` : ' · No expiry'}
-                          </div>
+                        <div className="text-[0.75rem] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                          Avail {lot.availableQuantity} / {lot.quantityOnHand} {lot.unit} · Cost{' '}
+                          {formatUsdFromMicroCents(lot.unitCostMicroCents)}/{lot.unit}
+                          {lot.expiresAt ? ` · Exp ${lot.expiresAt.slice(0, 10)}` : ' · No expiry'}
                         </div>
-
-                        <div className="flex items-center gap-2">
-                          {lot.status !== 'quarantined' && lot.quantityOnHand > 0 ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                lotStatusMutation.mutate({
-                                  lotId: lot.id,
-                                  status: 'quarantined',
-                                  reason: 'Staff quality hold inspection'
-                                })
-                              }
-                              className="min-h-[38px] rounded-xl border px-3 text-[0.75rem] font-semibold cursor-pointer"
-                              style={{ borderColor: 'var(--border-subtle)' }}
-                            >
-                              Quarantine
-                            </button>
-                          ) : null}
-                          {lot.status === 'quarantined' ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                lotStatusMutation.mutate({
-                                  lotId: lot.id,
-                                  status: 'available',
-                                  reason: 'Released after QC pass'
-                                })
-                              }
-                              className="min-h-[38px] rounded-xl border px-3 text-[0.75rem] font-semibold cursor-pointer"
-                              style={{ borderColor: 'var(--border-subtle)' }}
-                            >
-                              Release QC
-                            </button>
-                          ) : null}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                      <div className="flex items-center gap-1.5">
+                        {lot.status !== 'quarantined' && lot.quantityOnHand > 0 ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() =>
+                              lotStatusMutation.mutate({
+                                lotId: lot.id,
+                                status: 'quarantined',
+                                reason: 'Staff quality hold inspection'
+                              })
+                            }
+                          >
+                            Quarantine
+                          </Button>
+                        ) : lot.status === 'quarantined' ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() =>
+                              lotStatusMutation.mutate({
+                                lotId: lot.id,
+                                status: 'available',
+                                reason: 'Released after QC pass'
+                              })
+                            }
+                          >
+                            Release QC
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                  <InfiniteScrollSentinel
+                    hasMore={lotsScroll.hasMore}
+                    remainingCount={lotsScroll.remainingCount}
+                    sentinelRef={lotsScroll.sentinelRef}
+                    onLoadMore={lotsScroll.loadMore}
+                    itemLabel="lots"
+                  />
+                </div>
+              )}
             </section>
           </div>
         </div>
       ) : null}
 
-      {/* TAB 2: Recipes & Availability */}
+      {/* Receive Lot Modal (USD Costing + Searchable Picker) */}
+      <ModalDialog
+        open={receiveDrawerOpen}
+        onOpenChange={setReceiveDrawerOpen}
+        title="Receive Stock Lot"
+        description="Log incoming ingredients or packaging in USD with automatic unit cost calculation."
+        maxWidthClass="max-w-xl"
+      >
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            receiveLotMutation.mutate();
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[0.75rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+              Ingredient Selection
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setCreateNewCatalogItem((prev) => !prev);
+                if (!createNewCatalogItem) {
+                  setLotItemCode('');
+                  setLotItemName('');
+                }
+              }}
+              className="text-[0.75rem] font-semibold underline cursor-pointer"
+              style={{ color: 'var(--accent-primary)' }}
+            >
+              {createNewCatalogItem ? 'Pick Existing Ingredient' : '+ Create New Ingredient'}
+            </button>
+          </div>
+
+          {!createNewCatalogItem && ingredientOptions.length > 0 ? (
+            <div className="space-y-1">
+              <label className="block text-[0.8125rem] font-semibold">Search Ingredient</label>
+              <AnimatedSelect
+                searchable
+                aria-label="Select catalog ingredient"
+                value={lotItemCode}
+                onChange={handleSelectLotIngredient}
+                options={ingredientOptions.map((opt) => ({
+                  value: opt.itemCode,
+                  label: `${opt.name} (${opt.unit})${opt.availableQuantity !== undefined ? ` · ${opt.availableQuantity} on hand` : ''}`
+                }))}
+              />
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1 text-[0.8125rem] font-semibold">
+                <span>Ingredient Name</span>
+                <input
+                  required
+                  value={lotItemName}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setLotItemName(v);
+                    if (!lotItemCode || createNewCatalogItem) {
+                      setLotItemCode(
+                        v
+                          .toLowerCase()
+                          .replace(/[^a-z0-9]+/g, '_')
+                          .replace(/^_+|_+$/g, '')
+                      );
+                    }
+                  }}
+                  placeholder="Oat Milk 1L"
+                  className="min-h-[42px] w-full rounded-xl border px-3 text-[0.875rem]"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                />
+              </label>
+              <label className="block space-y-1 text-[0.8125rem] font-semibold">
+                <span>Catalog Code</span>
+                <input
+                  required
+                  value={lotItemCode}
+                  onChange={(e) => setLotItemCode(e.target.value)}
+                  placeholder="oat_milk"
+                  className="min-h-[42px] w-full rounded-xl border px-3 text-[0.875rem]"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                />
+              </label>
+            </div>
+          )}
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <div className="space-y-1">
+              <span className="block text-[0.8125rem] font-semibold">Type</span>
+              <AnimatedSelect
+                aria-label="Item type"
+                size="sm"
+                value={lotItemType}
+                onChange={(val) => setLotItemType(val as InventoryItemType)}
+                options={INVENTORY_ITEM_TYPES.map((t) => ({ value: t, label: t }))}
+              />
+            </div>
+            <div className="space-y-1">
+              <span className="block text-[0.8125rem] font-semibold">Unit</span>
+              <AnimatedSelect
+                aria-label="Unit"
+                size="sm"
+                value={lotUnit}
+                onChange={(val) => setLotUnit(val as RecipeUnit)}
+                options={RECIPE_UNITS.map((u) => ({ value: u, label: u }))}
+              />
+            </div>
+            <label className="block space-y-1 text-[0.8125rem] font-semibold">
+              <span>Qty ({lotUnit})</span>
+              <input
+                type="number"
+                step="any"
+                min="0.01"
+                required
+                value={lotQty}
+                onChange={(e) => setLotQty(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+              />
+            </label>
+          </div>
+
+          <div className="space-y-2 rounded-2xl border p-3.5" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[0.8125rem] font-semibold">Cost Entry (USD)</span>
+              <div className="inline-flex rounded-full p-0.5" style={{ backgroundColor: 'var(--bg-canvas)' }}>
+                {(['total', 'unit'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setLotCostMode(m)}
+                    className="rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold cursor-pointer"
+                    style={{
+                      backgroundColor: lotCostMode === m ? 'var(--accent-primary)' : 'transparent',
+                      color: lotCostMode === m ? 'var(--on-accent)' : 'var(--text-secondary)'
+                    }}
+                  >
+                    {m === 'total' ? 'Total Spend' : `Per ${lotUnit}`}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {lotCostMode === 'total' ? (
+              <label className="block space-y-1 text-[0.75rem] font-medium">
+                <span>Total Invoice Amount (USD)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  required
+                  value={lotTotalUsd}
+                  onChange={(e) => setLotTotalUsd(e.target.value)}
+                  className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                />
+              </label>
+            ) : (
+              <label className="block space-y-1 text-[0.75rem] font-medium">
+                <span>Cost Per {lotUnit} (USD)</span>
+                <input
+                  type="number"
+                  step="0.0001"
+                  min="0"
+                  required
+                  value={lotUnitUsd}
+                  onChange={(e) => setLotUnitUsd(e.target.value)}
+                  className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                />
+              </label>
+            )}
+            <p className="text-[0.75rem] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+              Effective Cost: <strong>{formatUsdFromMicroCents(computedLotUnitMicro)}/{lotUnit}</strong>
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block space-y-1 text-[0.8125rem] font-semibold">
+              <span>Lot # (blank = auto)</span>
+              <input
+                value={lotNumber}
+                onChange={(e) => setLotNumber(e.target.value)}
+                placeholder="LOT-2026-01"
+                className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem]"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+              />
+            </label>
+            <div className="block space-y-1 text-[0.8125rem] font-semibold">
+              <span>Expiry Date</span>
+              <CustomDatePicker
+                aria-label="Expiry Date"
+                value={lotExpiresAt}
+                onChange={setLotExpiresAt}
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setReceiveDrawerOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={receiveLotMutation.isPending}>
+              Receive Into Stockroom
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* Edit Ingredient Properties & Picture Modal */}
+      <ModalDialog
+        open={Boolean(editingItemDraft)}
+        onOpenChange={(open) => {
+          if (!open) setEditingItemDraft(null);
+        }}
+        title={
+          editingItemDraft
+            ? `Customize Ingredient · ${editingItemDraft.name}`
+            : 'Customize Ingredient'
+        }
+        description="Customize stock properties, par/reorder thresholds, USD unit cost, allergens, and photo."
+        maxWidthClass="max-w-xl"
+      >
+        {editingItemDraft ? (
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveIngredientMutation.mutate();
+            }}
+          >
+            <ImageUploadField
+              label="Ingredient Photo"
+              drinkName={editingItemDraft.name}
+              value={editingItemDraft.imagePath}
+              onChange={(url) =>
+                setEditingItemDraft((prev) => (prev ? { ...prev, imagePath: url } : null))
+              }
+            />
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block space-y-1 text-[0.8125rem] font-semibold">
+                <span>Ingredient Name (EN)</span>
+                <input
+                  required
+                  value={editingItemDraft.name}
+                  onChange={(e) =>
+                    setEditingItemDraft((prev) =>
+                      prev ? { ...prev, name: e.target.value } : null
+                    )
+                  }
+                  className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem]"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                />
+              </label>
+              <label className="block space-y-1 text-[0.8125rem] font-semibold">
+                <span>Khmer Name (optional)</span>
+                <input
+                  value={editingItemDraft.nameKh}
+                  onChange={(e) =>
+                    setEditingItemDraft((prev) =>
+                      prev ? { ...prev, nameKh: e.target.value } : null
+                    )
+                  }
+                  className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem]"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="col-span-2 sm:col-span-1 space-y-1">
+                <span className="block text-[0.75rem] font-semibold">Type</span>
+                <AnimatedSelect
+                  size="sm"
+                  aria-label="Edit ingredient type"
+                  value={editingItemDraft.itemType}
+                  onChange={(v) =>
+                    setEditingItemDraft((prev) =>
+                      prev ? { ...prev, itemType: v as InventoryItemType } : null
+                    )
+                  }
+                  options={INVENTORY_ITEM_TYPES.map((t) => ({ value: t, label: t }))}
+                />
+              </div>
+              <div className="col-span-2 sm:col-span-1 space-y-1">
+                <span className="block text-[0.75rem] font-semibold">Base Unit</span>
+                <AnimatedSelect
+                  size="sm"
+                  aria-label="Edit ingredient base unit"
+                  value={editingItemDraft.baseUnit}
+                  onChange={(v) =>
+                    setEditingItemDraft((prev) =>
+                      prev ? { ...prev, baseUnit: v as RecipeUnit } : null
+                    )
+                  }
+                  options={RECIPE_UNITS.map((u) => ({ value: u, label: u }))}
+                />
+              </div>
+              <label className="block space-y-1 text-[0.75rem] font-semibold">
+                <span>Reorder Point</span>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={editingItemDraft.reorderPoint}
+                  onChange={(e) =>
+                    setEditingItemDraft((prev) =>
+                      prev ? { ...prev, reorderPoint: e.target.value } : null
+                    )
+                  }
+                  className="min-h-[38px] w-full rounded-xl border px-2.5 text-[0.875rem] tabular-nums"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                />
+              </label>
+              <label className="block space-y-1 text-[0.75rem] font-semibold">
+                <span>Par Level</span>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={editingItemDraft.parLevel}
+                  onChange={(e) =>
+                    setEditingItemDraft((prev) =>
+                      prev ? { ...prev, parLevel: e.target.value } : null
+                    )
+                  }
+                  className="min-h-[38px] w-full rounded-xl border px-2.5 text-[0.875rem] tabular-nums"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block space-y-1 text-[0.8125rem] font-semibold">
+                <span>Default Unit Cost (USD per {editingItemDraft.baseUnit})</span>
+                <input
+                  type="number"
+                  step="0.0001"
+                  min="0"
+                  value={editingItemDraft.defaultUnitUsd}
+                  onChange={(e) =>
+                    setEditingItemDraft((prev) =>
+                      prev ? { ...prev, defaultUnitUsd: e.target.value } : null
+                    )
+                  }
+                  className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                />
+              </label>
+              <label className="block space-y-1 text-[0.8125rem] font-semibold">
+                <span>Storage / Handling Notes</span>
+                <input
+                  value={editingItemDraft.notes}
+                  onChange={(e) =>
+                    setEditingItemDraft((prev) =>
+                      prev ? { ...prev, notes: e.target.value } : null
+                    )
+                  }
+                  placeholder="Keep refrigerated 2–4°C, 7d shelf life open"
+                  className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem]"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                />
+              </label>
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="block text-[0.75rem] font-semibold">Allergen Tags</span>
+              <div className="flex flex-wrap gap-1.5">
+                {ALLERGEN_TAGS.map((tag) => {
+                  const active = editingItemDraft.allergenTags.includes(tag);
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() =>
+                        setEditingItemDraft((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                allergenTags: active
+                                  ? prev.allergenTags.filter((t) => t !== tag)
+                                  : [...prev.allergenTags, tag]
+                              }
+                            : null
+                        )
+                      }
+                      className="rounded-full border px-2.5 py-0.5 text-[0.75rem] font-semibold uppercase cursor-pointer"
+                      style={{
+                        borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                        backgroundColor: active ? 'var(--accent-tint)' : 'var(--bg-canvas)',
+                        color: active ? 'var(--accent-primary)' : 'var(--text-secondary)'
+                      }}
+                    >
+                      {tag}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-5 pt-1">
+              <ToggleSwitch
+                checked={editingItemDraft.isLotTracked}
+                onChange={(checked) =>
+                  setEditingItemDraft((prev) => (prev ? { ...prev, isLotTracked: checked } : null))
+                }
+                label="FEFO Lot Tracked"
+              />
+              <ToggleSwitch
+                checked={editingItemDraft.isActive}
+                onChange={(checked) =>
+                  setEditingItemDraft((prev) => (prev ? { ...prev, isActive: checked } : null))
+                }
+                label="Active Catalog Item"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="secondary" onClick={() => setEditingItemDraft(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" loading={saveIngredientMutation.isPending}>
+                Save Ingredient
+              </Button>
+            </div>
+          </form>
+        ) : null}
+      </ModalDialog>
+
+      {/* TAB 2: Modifier-Aware BoM Recipes */}
       {activeTab === 'recipes' && activeBranchId ? (
         <RecipesAvailabilityTab
           branchId={activeBranchId}
           stocks={ledger?.stocks ?? []}
+          ingredientOptions={ingredientOptions}
+          itemMetaByCode={itemMetaByCode}
           onChanged={invalidateAllInventory}
           showToast={showToast}
         />
@@ -688,16 +1308,18 @@ export function StaffInventoryPage() {
       {activeTab === 'batches' && activeBranchId ? (
         <BatchPrepTab
           branchId={activeBranchId}
+          ingredientOptions={ingredientOptions}
           onChanged={invalidateAllInventory}
           showToast={showToast}
         />
       ) : null}
 
-      {/* TAB 4: Suppliers & Purchasing */}
+      {/* TAB 4: Suppliers & POs */}
       {activeTab === 'procurement' && activeBranchId ? (
         <ProcurementTab
           branchId={activeBranchId}
           locations={inventoryLocations}
+          ingredientOptions={ingredientOptions}
           onChanged={invalidateAllInventory}
           showToast={showToast}
         />
@@ -708,7 +1330,6 @@ export function StaffInventoryPage() {
         <TransfersTab
           branchId={activeBranchId}
           locations={inventoryLocations}
-          lots={ledger?.lots ?? []}
           onChanged={invalidateAllInventory}
           showToast={showToast}
         />
@@ -718,25 +1339,27 @@ export function StaffInventoryPage() {
       {activeTab === 'counts_waste' && activeBranchId ? (
         <CountsWasteCostingTab
           branchId={activeBranchId}
-          lots={ledger?.lots ?? []}
+          ingredientOptions={ingredientOptions}
           onChanged={invalidateAllInventory}
           showToast={showToast}
         />
       ) : null}
-    </div>
+    </PageTransition>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Sub-panels
-// ---------------------------------------------------------------------------
+// ============================================================================
+// Batch Prep Tab (Multi-line Inputs + Slide-over Drawer)
+// ============================================================================
 
 function BatchPrepTab({
   branchId,
+  ingredientOptions,
   onChanged,
   showToast
 }: {
   branchId: string;
+  ingredientOptions: IngredientPickerOption[];
   onChanged: () => void;
   showToast: (msg: string, tone?: 'error' | 'neutral') => void;
 }) {
@@ -745,14 +1368,16 @@ function BatchPrepTab({
     queryFn: () => api.staffInventory.listBatches({ branchId })
   });
 
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [outputItemCode, setOutputItemCode] = useState('cold_brew_concentrate');
   const [outputItemName, setOutputItemName] = useState('Kampot Cold Brew Concentrate');
   const [outputUnit, setOutputUnit] = useState<RecipeUnit>('ml');
-  const [outputLotNumber, setOutputLotNumber] = useState('CB-BATCH-STG');
+  const [outputLotNumber, setOutputLotNumber] = useState('CB-BATCH-01');
   const [expectedOutput, setExpectedOutput] = useState('1000');
   const [actualOutput, setActualOutput] = useState('920');
-  const [inputItemCode, setInputItemCode] = useState('espresso_beans');
-  const [inputQty, setInputQty] = useState('100');
+  const [inputLines, setInputLines] = useState<Array<{ itemCode: string; quantityUsed: string }>>(() => [
+    { itemCode: ingredientOptions[0]?.itemCode ?? 'espresso_beans', quantityUsed: '100' }
+  ]);
 
   const createBatchMutation = useMutation({
     mutationFn: () =>
@@ -764,10 +1389,13 @@ function BatchPrepTab({
         outputLotNumber: outputLotNumber.trim(),
         expectedOutputQuantity: Number(expectedOutput),
         actualOutputQuantity: Number(actualOutput),
-        inputs: [{ itemCode: inputItemCode.trim(), quantityUsed: Number(inputQty) }]
+        inputs: inputLines
+          .filter((l) => l.itemCode && Number(l.quantityUsed) > 0)
+          .map((l) => ({ itemCode: l.itemCode.trim(), quantityUsed: Number(l.quantityUsed) }))
       }),
     onSuccess: (res) => {
       showToast(`Prepared ${res.batch.batchNumber} (${res.batch.yieldPct}% yield).`);
+      setDrawerOpen(false);
       onChanged();
     },
     onError: (err) => {
@@ -778,153 +1406,244 @@ function BatchPrepTab({
   const batches = batchesQuery.data?.batches ?? [];
 
   return (
-    <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-      <section className="surface-card rounded-3xl p-5 space-y-4">
-        <h2 className="text-[1.0625rem] font-bold">Record Prepared Batch</h2>
-        <form
-          className="space-y-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            createBatchMutation.mutate();
-          }}
-        >
-          <label className="block space-y-1 text-[0.75rem] font-semibold">
-            <span>Output Item Code</span>
-            <input
-              value={outputItemCode}
-              onChange={(e) => setOutputItemCode(e.target.value)}
-              className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-            />
-          </label>
-          <label className="block space-y-1 text-[0.75rem] font-semibold">
-            <span>Output Item Name</span>
-            <input
-              value={outputItemName}
-              onChange={(e) => setOutputItemName(e.target.value)}
-              className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-            />
-          </label>
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block space-y-1 text-[0.75rem] font-semibold">
-              <span>Output Lot</span>
-              <input
-                value={outputLotNumber}
-                onChange={(e) => setOutputLotNumber(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-              />
-            </label>
-            <div className="space-y-1 text-[0.75rem] font-semibold">
-              <span>Unit</span>
-              <AnimatedSelect
-                aria-label="Batch output unit"
-                value={outputUnit}
-                onChange={(val) => setOutputUnit(val as RecipeUnit)}
-                options={RECIPE_UNITS.map((u) => ({ value: u, label: u }))}
-              />
-            </div>
+    <div key="tab-batches" className="animate-tab-panel space-y-4">
+      <section className="surface-card space-y-4 rounded-3xl border p-5 sm:p-6" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[1.0625rem] font-bold">Prepared Batches &amp; Yield Ledger</h2>
+            <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+              Convert raw roasted beans or syrup inputs into tracked branch batches with USD cost roll-ups.
+            </p>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block space-y-1 text-[0.75rem] font-semibold">
-              <span>Expected Output</span>
-              <input
-                type="number"
-                step="any"
-                value={expectedOutput}
-                onChange={(e) => setExpectedOutput(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-              />
-            </label>
-            <label className="block space-y-1 text-[0.75rem] font-semibold">
-              <span>Actual Output</span>
-              <input
-                type="number"
-                step="any"
-                value={actualOutput}
-                onChange={(e) => setActualOutput(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-              />
-            </label>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block space-y-1 text-[0.75rem] font-semibold">
-              <span>Input Item Code</span>
-              <input
-                value={inputItemCode}
-                onChange={(e) => setInputItemCode(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-              />
-            </label>
-            <label className="block space-y-1 text-[0.75rem] font-semibold">
-              <span>Input Qty Used</span>
-              <input
-                type="number"
-                step="any"
-                value={inputQty}
-                onChange={(e) => setInputQty(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-              />
-            </label>
-          </div>
-          <button
-            type="submit"
-            disabled={createBatchMutation.isPending}
-            className="min-h-[44px] w-full rounded-xl px-4 text-[0.875rem] font-bold text-white cursor-pointer"
-            style={{ backgroundColor: 'var(--accent)' }}
-          >
-            {createBatchMutation.isPending ? 'Producing...' : 'Record Batch Output'}
-          </button>
-        </form>
-      </section>
+          <Button size="sm" onClick={() => setDrawerOpen(true)}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>Run Batch Prep</span>
+          </Button>
+        </div>
 
-      <section className="surface-card rounded-3xl p-5 space-y-3 xl:col-span-2">
-        <h2 className="text-[1.0625rem] font-bold">Prepared Batches &amp; Yield Ledger</h2>
         {batches.length === 0 ? (
           <EmptyState title="No prepared batches recorded" message="Record cold brew or house syrup preparation to track yield and cost roll-ups." />
         ) : (
-          <div className="space-y-3">
+          <div className="grid gap-3 md:grid-cols-2">
             {batches.map((b) => (
               <div
                 key={b.id}
-                className="rounded-2xl border p-4 text-[0.8125rem] space-y-1.5"
-                style={{ borderColor: 'var(--border-subtle)' }}
+                className="space-y-1.5 rounded-2xl border p-4 text-[0.8125rem]"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold">
-                    {b.batchNumber} · {b.outputItemName} ({b.outputLotNumber})
+                    {b.batchNumber} · {b.outputItemName}
                   </div>
-                  <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[0.75rem] font-bold text-emerald-800 tabular-nums">
+                  <span
+                    className="rounded-full px-2.5 py-0.5 text-[0.75rem] font-bold tabular-nums"
+                    style={{ backgroundColor: 'var(--signal-ready-bg)', color: 'var(--signal-ready)' }}
+                  >
                     Yield {b.yieldPct}%
                   </span>
                 </div>
                 <div className="tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                  Output: {b.actualOutputQuantity} / {b.expectedOutputQuantity} {b.outputUnit} · Input Cost:{' '}
-                  {formatUsdCents(b.totalInputCostCents)} · Rolled Unit Cost:{' '}
-                  {formatMicroCents(b.outputUnitCostMicroCents)}/{b.outputUnit}
+                  Lot {b.outputLotNumber} · {b.actualOutputQuantity} / {b.expectedOutputQuantity} {b.outputUnit}
+                </div>
+                <div className="tabular-nums font-medium">
+                  Input Cost {formatUsdCents(b.totalInputCostCents)} · Rolled{' '}
+                  {formatUsdFromMicroCents(b.outputUnitCostMicroCents)}/{b.outputUnit}
                 </div>
               </div>
             ))}
           </div>
         )}
       </section>
+
+      <ModalDialog
+        open={drawerOpen}
+        onOpenChange={setDrawerOpen}
+        title="Run Batch Prep"
+        description="Select one or more raw ingredients to roll into an in-house prepared lot."
+        maxWidthClass="max-w-2xl"
+      >
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            createBatchMutation.mutate();
+          }}
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block space-y-1 text-[0.8125rem] font-semibold">
+              <span>Output Product Name</span>
+              <input
+                required
+                value={outputItemName}
+                onChange={(e) => setOutputItemName(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem]"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+              />
+            </label>
+            <label className="block space-y-1 text-[0.8125rem] font-semibold">
+              <span>Output Code</span>
+              <input
+                required
+                value={outputItemCode}
+                onChange={(e) => setOutputItemCode(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem]"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block space-y-1 text-[0.8125rem] font-semibold">
+              <span>Batch Lot #</span>
+              <input
+                required
+                value={outputLotNumber}
+                onChange={(e) => setOutputLotNumber(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem]"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+              />
+            </label>
+            <div className="space-y-1">
+              <span className="block text-[0.8125rem] font-semibold">Output Unit</span>
+              <AnimatedSelect
+                size="sm"
+                aria-label="Output unit"
+                value={outputUnit}
+                onChange={(val) => setOutputUnit(val as RecipeUnit)}
+                options={RECIPE_UNITS.map((u) => ({ value: u, label: u }))}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block space-y-1 text-[0.8125rem] font-semibold">
+              <span>Expected Output ({outputUnit})</span>
+              <input
+                type="number"
+                step="any"
+                required
+                value={expectedOutput}
+                onChange={(e) => setExpectedOutput(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+              />
+            </label>
+            <label className="block space-y-1 text-[0.8125rem] font-semibold">
+              <span>Actual Output ({outputUnit})</span>
+              <input
+                type="number"
+                step="any"
+                required
+                value={actualOutput}
+                onChange={(e) => setActualOutput(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+              />
+            </label>
+          </div>
+
+          <div className="space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="flex items-center justify-between">
+              <span className="text-[0.8125rem] font-bold">Raw Inputs Consumed</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setInputLines((prev) => [
+                    ...prev,
+                    { itemCode: ingredientOptions[0]?.itemCode ?? 'espresso_beans', quantityUsed: '50' }
+                  ])
+                }
+                className="text-[0.75rem] font-semibold underline cursor-pointer"
+                style={{ color: 'var(--accent-primary)' }}
+              >
+                + Add Ingredient
+              </button>
+            </div>
+            {inputLines.map((line, idx) => (
+              <div key={idx} className="grid grid-cols-12 items-center gap-2">
+                <div className="col-span-7">
+                  <AnimatedSelect
+                    searchable
+                    size="sm"
+                    aria-label={`Batch input ${idx + 1}`}
+                    value={line.itemCode}
+                    onChange={(v) =>
+                      setInputLines((prev) =>
+                        prev.map((row, rIdx) => (rIdx === idx ? { ...row, itemCode: v } : row))
+                      )
+                    }
+                    options={ingredientOptions.map((o) => ({
+                      value: o.itemCode,
+                      label: `${o.name} (${o.unit})`
+                    }))}
+                  />
+                </div>
+                <div className="col-span-4">
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    value={line.quantityUsed}
+                    onChange={(e) =>
+                      setInputLines((prev) =>
+                        prev.map((row, rIdx) =>
+                          rIdx === idx ? { ...row, quantityUsed: e.target.value } : row
+                        )
+                      )
+                    }
+                    className="min-h-[38px] w-full rounded-xl border px-2.5 text-[0.8125rem] tabular-nums"
+                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                  />
+                </div>
+                <div className="col-span-1 flex justify-end">
+                  {inputLines.length > 1 ? (
+                    <button
+                      type="button"
+                      onClick={() => setInputLines((prev) => prev.filter((_, rIdx) => rIdx !== idx))}
+                      className="text-[var(--signal-danger)] cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setDrawerOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={createBatchMutation.isPending}>
+              Record Batch Output
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
     </div>
   );
+}
+
+// ============================================================================
+// Procurement Tab (USD Costs + Multi-line PO + Multi-line Receiving Drawer)
+// ============================================================================
+
+interface PoDraftLine {
+  itemCode: string;
+  orderedQuantity: string;
+  totalUsd: string;
 }
 
 function ProcurementTab({
   branchId,
   locations,
+  ingredientOptions,
   onChanged,
   showToast
 }: {
   branchId: string;
   locations: Array<{ id: string; locationType: string; name: string; branchId: string | null }>;
+  ingredientOptions: IngredientPickerOption[];
   onChanged: () => void;
   showToast: (msg: string, tone?: 'error' | 'neutral') => void;
 }) {
@@ -941,19 +1660,25 @@ function ProcurementTab({
     queryFn: () => api.staffInventory.listPurchaseOrders()
   });
 
-  const [supCode, setSupCode] = useState('SUP-KAMPOT-ROAST');
-  const [supName, setSupName] = useState('Kampot Highland Roasters');
+  const [poDrawerOpen, setPoDrawerOpen] = useState(false);
+  const [supplierDrawerOpen, setSupplierDrawerOpen] = useState(false);
+  const [receivingPo, setReceivingPo] = useState<PurchaseOrderDto | null>(null);
+
+  const [supCode, setSupCode] = useState('');
+  const [supName, setSupName] = useState('');
   const [poSupplierId, setPoSupplierId] = useState('');
   const [poDestLocId, setPoDestLocId] = useState('');
-  const [poItemCode, setPoItemCode] = useState('espresso_beans');
-  const [poQty, setPoQty] = useState('1000');
-  const [poUnitCostMicro, setPoUnitCostMicro] = useState('320000');
+  const [poLines, setPoLines] = useState<PoDraftLine[]>(() => [
+    {
+      itemCode: ingredientOptions[0]?.itemCode ?? 'espresso_beans',
+      orderedQuantity: '1000',
+      totalUsd: '32.00'
+    }
+  ]);
 
-  // Receiving modal/inline state keyed by PO id
-  const [rcptQty, setRcptQty] = useState<Record<string, string>>({});
-  const [rcptRejQty, setRcptRejQty] = useState<Record<string, string>>({});
-  const [rcptLot, setRcptLot] = useState<Record<string, string>>({});
-  const [rcptQuality, setRcptQuality] = useState<Record<string, PurchaseReceiptQualityStatus>>({});
+  const [rcptLines, setRcptLines] = useState<
+    Record<string, { qty: string; rejected: string; lotNumber: string; quality: PurchaseReceiptQualityStatus }>
+  >({});
 
   const suppliers = suppliersQuery.data?.suppliers ?? [];
   const effectiveSupplierId = poSupplierId || suppliers[0]?.id || '';
@@ -965,6 +1690,9 @@ function ProcurementTab({
     onSuccess: (res) => {
       showToast(`Supplier ${res.supplier.name} added.`);
       setPoSupplierId(res.supplier.id);
+      setSupCode('');
+      setSupName('');
+      setSupplierDrawerOpen(false);
       onChanged();
     },
     onError: (err) => showToast(err instanceof ApiClientError ? err.message : 'Failed.', 'error')
@@ -975,16 +1703,21 @@ function ProcurementTab({
       api.staffInventory.createPurchaseOrder({
         supplierId: effectiveSupplierId,
         destinationLocationId: effectiveDestLocId,
-        lines: [
-          {
-            itemCode: poItemCode.trim(),
-            orderedQuantity: Number(poQty),
-            unitCostMicroCents: Number(poUnitCostMicro) || 0
-          }
-        ]
+        lines: poLines
+          .filter((l) => l.itemCode && Number(l.orderedQuantity) > 0)
+          .map((l) => {
+            const qty = Number(l.orderedQuantity);
+            const totalUsd = Number.parseFloat(l.totalUsd || '0') || 0;
+            return {
+              itemCode: l.itemCode,
+              orderedQuantity: qty,
+              unitCostMicroCents: Math.round((totalUsd / Math.max(0.0001, qty)) * 1_000_000)
+            };
+          })
       }),
     onSuccess: (res) => {
-      showToast(`Created PO ${res.purchaseOrder.poNumber}. Review before submitting.`);
+      showToast(`Created PO ${res.purchaseOrder.poNumber}.`);
+      setPoDrawerOpen(false);
       onChanged();
     },
     onError: (err) => showToast(err instanceof ApiClientError ? err.message : 'Could not create PO.', 'error')
@@ -993,7 +1726,7 @@ function ProcurementTab({
   const submitPoMutation = useMutation({
     mutationFn: (poId: string) => api.staffInventory.submitPurchaseOrder(poId),
     onSuccess: (res) => {
-      showToast(`Submitted ${res.purchaseOrder.poNumber} for approval.`);
+      showToast(`Submitted ${res.purchaseOrder.poNumber}.`);
       onChanged();
     }
   });
@@ -1007,23 +1740,26 @@ function ProcurementTab({
   });
 
   const receivePoMutation = useMutation({
-    mutationFn: (po: PurchaseOrderDto) => {
-      const line = po.lines[0]!;
-      return api.staffInventory.receivePurchaseOrder(po.id, {
+    mutationFn: (po: PurchaseOrderDto) =>
+      api.staffInventory.receivePurchaseOrder(po.id, {
         idempotencyKey: `ui-rcpt-${po.id}-${po.receipts.length + 1}-${Date.now()}`,
-        lines: [
-          {
-            poLineId: line.id,
-            receivedQuantity: Number(rcptQty[po.id] ?? line.remainingQuantity),
-            rejectedQuantity: Number(rcptRejQty[po.id] ?? 0),
-            qualityStatus: rcptQuality[po.id] ?? 'accepted',
-            lotNumber: rcptLot[po.id]?.trim() || `${po.poNumber}-L${po.receipts.length + 1}`
-          }
-        ]
-      });
-    },
+        lines: po.lines
+          .filter((l) => l.remainingQuantity > 0)
+          .map((line) => {
+            const draft = rcptLines[line.id];
+            return {
+              poLineId: line.id,
+              receivedQuantity: Number(draft?.qty ?? line.remainingQuantity),
+              rejectedQuantity: Number(draft?.rejected ?? 0),
+              qualityStatus: draft?.quality ?? 'accepted',
+              lotNumber:
+                draft?.lotNumber?.trim() || `${po.poNumber}-L${po.receipts.length + 1}`
+            };
+          })
+      }),
     onSuccess: (res) => {
       showToast(`Received delivery onto ${res.purchaseOrder.poNumber} (${res.purchaseOrder.status}).`);
+      setReceivingPo(null);
       onChanged();
     },
     onError: (err) => showToast(err instanceof ApiClientError ? err.message : 'Receiving failed.', 'error')
@@ -1032,21 +1768,47 @@ function ProcurementTab({
   const suggestions = suggestionsQuery.data?.suggestions ?? [];
   const purchaseOrders = posQuery.data?.purchaseOrders ?? [];
 
+  function openReceiveDrawer(po: PurchaseOrderDto) {
+    const initial: Record<
+      string,
+      { qty: string; rejected: string; lotNumber: string; quality: PurchaseReceiptQualityStatus }
+    > = {};
+    for (const line of po.lines) {
+      initial[line.id] = {
+        qty: String(line.remainingQuantity),
+        rejected: '0',
+        lotNumber: `${po.poNumber}-L${po.receipts.length + 1}`,
+        quality: 'accepted'
+      };
+    }
+    setRcptLines(initial);
+    setReceivingPo(po);
+  }
+
   return (
-    <div className="space-y-6">
-      {/* Manual Ordering Notice + Replenishment Suggestions */}
-      <section className="surface-card rounded-3xl p-5 space-y-3">
+    <div key="tab-procurement" className="animate-tab-panel space-y-6">
+      <section className="surface-card space-y-3 rounded-3xl border p-5" style={{ borderColor: 'var(--border-subtle)' }}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-[1.0625rem] font-bold">Replenishment Suggestions (Manual Review)</h2>
+            <h2 className="text-[1.0625rem] font-bold">Replenishment Suggestions</h2>
             <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-              Low-stock recommendations only — staff manually review and place purchase orders (no auto-ordering or external messages).
+              Low-stock alerts based on branch par levels · Manual Draft → Approve (no auto-ordering or external messages).
             </p>
           </div>
+          <div className="flex gap-2">
+            <Button size="sm" variant="secondary" onClick={() => setSupplierDrawerOpen(true)}>
+              + Add Supplier
+            </Button>
+            <Button size="sm" onClick={() => setPoDrawerOpen(true)}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>New Purchase Order</span>
+            </Button>
+          </div>
         </div>
+
         {suggestions.length === 0 ? (
           <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-            All items are currently above configured reorder points.
+            All ingredients are above reorder points.
           </p>
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -1054,273 +1816,414 @@ function ProcurementTab({
               <div
                 key={`${s.locationId}-${s.itemCode}`}
                 className="flex items-center justify-between gap-3 rounded-2xl border p-3.5 text-[0.8125rem]"
-                style={{ borderColor: 'var(--border-subtle)' }}
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
               >
-                <div>
-                  <div className="font-bold">{s.itemName}</div>
-                  <div className="tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                    Avail: {s.availableQuantity} {s.unit} · Reorder @ {s.reorderPoint} · Par {s.parLevel}
+                <div className="flex min-w-0 items-center gap-3">
+                  <IngredientThumb itemCode={s.itemCode} name={s.itemName} />
+                  <div className="min-w-0">
+                    <div className="truncate font-bold">{s.itemName}</div>
+                    <div className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                      Avail {s.availableQuantity} {s.unit} · Reorder @ {s.reorderPoint}
+                    </div>
                   </div>
                 </div>
-                <button
-                  type="button"
+                <Button
+                  size="sm"
+                  variant="secondary"
                   onClick={() => {
-                    setPoItemCode(s.itemCode);
-                    setPoQty(String(s.suggestedOrderQuantity));
+                    setPoLines([
+                      {
+                        itemCode: s.itemCode,
+                        orderedQuantity: String(s.suggestedOrderQuantity),
+                        totalUsd: '25.00'
+                      }
+                    ]);
                     setPoDestLocId(s.locationId);
+                    setPoDrawerOpen(true);
                   }}
-                  className="min-h-[38px] rounded-xl border px-3 text-[0.75rem] font-semibold cursor-pointer"
-                  style={{ borderColor: 'var(--border-subtle)' }}
                 >
-                  Draft PO (+{s.suggestedOrderQuantity} {s.unit})
-                </button>
+                  Draft PO (+{s.suggestedOrderQuantity})
+                </Button>
               </div>
             ))}
           </div>
         )}
       </section>
 
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-        {/* Create Supplier & Draft PO */}
-        <div className="space-y-5">
-          <section className="surface-card rounded-3xl p-5 space-y-3">
-            <h2 className="text-[1.0625rem] font-bold">Register Supplier</h2>
-            <form
-              className="space-y-2.5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                createSupplierMutation.mutate();
-              }}
-            >
-              <input
-                value={supCode}
-                onChange={(e) => setSupCode(e.target.value)}
-                placeholder="Supplier code"
-                className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-              />
-              <input
-                value={supName}
-                onChange={(e) => setSupName(e.target.value)}
-                placeholder="Supplier name"
-                className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-              />
+      <section className="surface-card space-y-4 rounded-3xl border p-5" style={{ borderColor: 'var(--border-subtle)' }}>
+        <h2 className="text-[1.0625rem] font-bold">Purchase Orders ({purchaseOrders.length})</h2>
+        {purchaseOrders.length === 0 ? (
+          <EmptyState title="No purchase orders yet" message="Create a purchase order to order stock from your suppliers." />
+        ) : (
+          <div className="space-y-3">
+            {purchaseOrders.map((po) => {
+              const hasOpenQty = po.lines.some((l) => l.remainingQuantity > 0);
+              return (
+                <div
+                  key={po.id}
+                  className="space-y-3 rounded-2xl border p-4 text-[0.8125rem]"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold">{po.poNumber}</span> · {po.supplierName} →{' '}
+                      {po.destinationLocationName}
+                    </div>
+                    <span className="rounded-full border px-2.5 py-0.5 text-[0.6875rem] font-bold uppercase">
+                      {po.status.replace(/_/g, ' ')}
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    {po.lines.map((line) => (
+                      <div key={line.id} className="flex flex-wrap justify-between gap-2 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                        <span>
+                          <strong>{line.itemCode}</strong>: Ordered {line.orderedQuantity} {line.unit} · Received{' '}
+                          {line.receivedQuantity} · Remaining {line.remainingQuantity}
+                        </span>
+                        <span>{formatUsdFromMicroCents(line.unitCostMicroCents)}/{line.unit}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {po.status === 'draft' ? (
+                      <Button size="sm" variant="secondary" onClick={() => submitPoMutation.mutate(po.id)}>
+                        Submit for Approval
+                      </Button>
+                    ) : null}
+                    {po.status === 'submitted' ? (
+                      <Button size="sm" onClick={() => approvePoMutation.mutate(po.id)}>
+                        Approve PO
+                      </Button>
+                    ) : null}
+                    {(po.status === 'approved' || po.status === 'partially_received') && hasOpenQty ? (
+                      <Button size="sm" onClick={() => openReceiveDrawer(po)}>
+                        Receive Delivery
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <ModalDialog open={supplierDrawerOpen} onOpenChange={setSupplierDrawerOpen} title="Register Supplier" maxWidthClass="max-w-md">
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            createSupplierMutation.mutate();
+          }}
+        >
+          <label className="block space-y-1 text-[0.8125rem] font-semibold">
+            <span>Supplier Name</span>
+            <input
+              required
+              value={supName}
+              onChange={(e) => setSupName(e.target.value)}
+              placeholder="Kampot Highland Roasters"
+              className="min-h-[42px] w-full rounded-xl border px-3 text-[0.875rem]"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+            />
+          </label>
+          <label className="block space-y-1 text-[0.8125rem] font-semibold">
+            <span>Supplier Code</span>
+            <input
+              required
+              value={supCode}
+              onChange={(e) => setSupCode(e.target.value.toUpperCase())}
+              placeholder="SUP-KAMPOT-ROAST"
+              className="min-h-[42px] w-full rounded-xl border px-3 text-[0.875rem]"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+            />
+          </label>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setSupplierDrawerOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={createSupplierMutation.isPending}>
+              Save Supplier
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={poDrawerOpen}
+        onOpenChange={setPoDrawerOpen}
+        title="New Purchase Order"
+        description="Build a multi-line supplier PO in USD."
+        maxWidthClass="max-w-2xl"
+      >
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            createPoMutation.mutate();
+          }}
+        >
+          <div className="space-y-1">
+            <label className="block text-[0.8125rem] font-semibold">Supplier</label>
+            <AnimatedSelect
+              searchable
+              aria-label="Supplier"
+              value={effectiveSupplierId}
+              onChange={setPoSupplierId}
+              options={suppliers.map((s) => ({ value: s.id, label: `${s.name} (${s.code})` }))}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="block text-[0.8125rem] font-semibold">Destination Location</label>
+            <AnimatedSelect
+              searchable
+              aria-label="Destination location"
+              value={effectiveDestLocId}
+              onChange={setPoDestLocId}
+              options={locations.map((l) => ({ value: l.id, label: l.name }))}
+            />
+          </div>
+
+          <div className="space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="flex items-center justify-between">
+              <span className="text-[0.8125rem] font-bold">Order Lines</span>
               <button
-                type="submit"
-                disabled={createSupplierMutation.isPending}
-                className="min-h-[44px] w-full rounded-xl border px-4 text-[0.875rem] font-bold cursor-pointer"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                type="button"
+                onClick={() =>
+                  setPoLines((prev) => [
+                    ...prev,
+                    {
+                      itemCode: ingredientOptions[0]?.itemCode ?? 'espresso_beans',
+                      orderedQuantity: '500',
+                      totalUsd: '16.00'
+                    }
+                  ])
+                }
+                className="text-[0.75rem] font-semibold underline cursor-pointer"
+                style={{ color: 'var(--accent-primary)' }}
               >
-                Save Supplier
+                + Add Line
               </button>
-            </form>
-          </section>
-
-          <section className="surface-card rounded-3xl p-5 space-y-3">
-            <h2 className="text-[1.0625rem] font-bold">Raise Purchase Order</h2>
-            <form
-              className="space-y-2.5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                createPoMutation.mutate();
-              }}
-            >
-              <div className="space-y-1 text-[0.75rem] font-semibold">
-                <span>Supplier</span>
-                <AnimatedSelect
-                  aria-label="Purchase order supplier"
-                  value={effectiveSupplierId}
-                  onChange={setPoSupplierId}
-                  options={suppliers.map((s) => ({
-                    value: s.id,
-                    label: `${s.name} (${s.code})`
-                  }))}
-                />
+            </div>
+            {poLines.map((line, idx) => (
+              <div key={idx} className="space-y-2 rounded-2xl border p-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex-1">
+                    <AnimatedSelect
+                      searchable
+                      size="sm"
+                      aria-label={`PO line item ${idx + 1}`}
+                      value={line.itemCode}
+                      onChange={(v) =>
+                        setPoLines((prev) =>
+                          prev.map((row, rIdx) => (rIdx === idx ? { ...row, itemCode: v } : row))
+                        )
+                      }
+                      options={ingredientOptions.map((o) => ({
+                        value: o.itemCode,
+                        label: `${o.name} (${o.unit})`
+                      }))}
+                    />
+                  </div>
+                  {poLines.length > 1 ? (
+                    <button
+                      type="button"
+                      onClick={() => setPoLines((prev) => prev.filter((_, rIdx) => rIdx !== idx))}
+                      className="text-[var(--signal-danger)] cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block space-y-1 text-[0.75rem] font-semibold">
+                    <span>Quantity</span>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      value={line.orderedQuantity}
+                      onChange={(e) =>
+                        setPoLines((prev) =>
+                          prev.map((row, rIdx) =>
+                            rIdx === idx ? { ...row, orderedQuantity: e.target.value } : row
+                          )
+                        )
+                      }
+                      className="min-h-[38px] w-full rounded-xl border px-2.5 text-[0.8125rem] tabular-nums"
+                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                    />
+                  </label>
+                  <label className="block space-y-1 text-[0.75rem] font-semibold">
+                    <span>Line Total (USD)</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={line.totalUsd}
+                      onChange={(e) =>
+                        setPoLines((prev) =>
+                          prev.map((row, rIdx) =>
+                            rIdx === idx ? { ...row, totalUsd: e.target.value } : row
+                          )
+                        )
+                      }
+                      className="min-h-[38px] w-full rounded-xl border px-2.5 text-[0.8125rem] tabular-nums"
+                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                    />
+                  </label>
+                </div>
               </div>
+            ))}
+          </div>
 
-              <div className="space-y-1 text-[0.75rem] font-semibold">
-                <span>Destination Warehouse / Stockroom</span>
-                <AnimatedSelect
-                  aria-label="Destination warehouse or stockroom"
-                  value={effectiveDestLocId}
-                  onChange={setPoDestLocId}
-                  options={locations.map((l) => ({
-                    value: l.id,
-                    label: l.name
-                  }))}
-                />
-              </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setPoDrawerOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={!effectiveSupplierId} loading={createPoMutation.isPending}>
+              Create Draft PO
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
 
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  value={poItemCode}
-                  onChange={(e) => setPoItemCode(e.target.value)}
-                  placeholder="Item code"
-                  className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-                />
-                <input
-                  type="number"
-                  step="any"
-                  value={poQty}
-                  onChange={(e) => setPoQty(e.target.value)}
-                  placeholder="Order qty"
-                  className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-                />
-              </div>
-              <input
-                type="number"
-                value={poUnitCostMicro}
-                onChange={(e) => setPoUnitCostMicro(e.target.value)}
-                placeholder="Unit cost micro-cents"
-                className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-              />
-              <button
-                type="submit"
-                disabled={createPoMutation.isPending || !effectiveSupplierId}
-                className="min-h-[44px] w-full rounded-xl px-4 text-[0.875rem] font-bold text-white cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)' }}
-              >
-                Create Draft PO
-              </button>
-            </form>
-          </section>
-        </div>
-
-        {/* Purchase Orders List */}
-        <section className="surface-card rounded-3xl p-5 space-y-4 xl:col-span-2">
-          <h2 className="text-[1.0625rem] font-bold">Purchase Orders &amp; Partial Receiving</h2>
-          {purchaseOrders.length === 0 ? (
-            <EmptyState title="No purchase orders yet" message="Create a draft PO after registering a supplier." />
-          ) : (
-            <div className="space-y-3">
-              {purchaseOrders.map((po) => {
-                const line = po.lines[0];
+      <ModalDialog
+        open={Boolean(receivingPo)}
+        onOpenChange={(open) => {
+          if (!open) setReceivingPo(null);
+        }}
+        title={receivingPo ? `Receive ${receivingPo.poNumber}` : 'Receive PO'}
+        description="Log received & rejected quantities and assign destination lot numbers."
+        maxWidthClass="max-w-2xl"
+      >
+        {receivingPo ? (
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              receivePoMutation.mutate(receivingPo);
+            }}
+          >
+            {receivingPo.lines
+              .filter((l) => l.remainingQuantity > 0)
+              .map((line) => {
+                const draft = rcptLines[line.id] ?? {
+                  qty: String(line.remainingQuantity),
+                  rejected: '0',
+                  lotNumber: `${receivingPo.poNumber}-L1`,
+                  quality: 'accepted' as PurchaseReceiptQualityStatus
+                };
                 return (
                   <div
-                    key={po.id}
-                    className="rounded-2xl border p-4 text-[0.8125rem] space-y-3"
-                    style={{ borderColor: 'var(--border-subtle)' }}
+                    key={line.id}
+                    className="space-y-2.5 rounded-2xl border p-3.5 text-[0.8125rem]"
+                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="font-bold">{po.poNumber}</span> · {po.supplierName} →{' '}
-                        {po.destinationLocationName}
-                      </div>
-                      <span className="rounded-full border px-2.5 py-0.5 text-[0.7rem] font-bold uppercase">
-                        {po.status.replace(/_/g, ' ')}
-                      </span>
+                    <div className="font-bold">
+                      {line.itemCode} · Remaining {line.remainingQuantity} {line.unit}
                     </div>
-                    {line ? (
-                      <div className="tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {line.itemCode}: Ordered {line.orderedQuantity} {line.unit} · Received {line.receivedQuantity} · Rejected{' '}
-                        {line.rejectedQuantity} · Remaining {line.remainingQuantity}
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="space-y-1 text-[0.75rem]">
+                        <span>Accepted Qty</span>
+                        <input
+                          type="number"
+                          step="any"
+                          value={draft.qty}
+                          onChange={(e) =>
+                            setRcptLines((prev) => ({
+                              ...prev,
+                              [line.id]: { ...draft, qty: e.target.value }
+                            }))
+                          }
+                          className="min-h-[38px] w-full rounded-xl border px-2.5 tabular-nums"
+                          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                        />
+                      </label>
+                      <label className="space-y-1 text-[0.75rem]">
+                        <span>Rejected Qty</span>
+                        <input
+                          type="number"
+                          step="any"
+                          value={draft.rejected}
+                          onChange={(e) =>
+                            setRcptLines((prev) => ({
+                              ...prev,
+                              [line.id]: { ...draft, rejected: e.target.value }
+                            }))
+                          }
+                          className="min-h-[38px] w-full rounded-xl border px-2.5 tabular-nums"
+                          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                        />
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="space-y-1 text-[0.75rem]">
+                        <span>Lot #</span>
+                        <input
+                          value={draft.lotNumber}
+                          onChange={(e) =>
+                            setRcptLines((prev) => ({
+                              ...prev,
+                              [line.id]: { ...draft, lotNumber: e.target.value }
+                            }))
+                          }
+                          className="min-h-[38px] w-full rounded-xl border px-2.5"
+                          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                        />
+                      </label>
+                      <div className="space-y-1 text-[0.75rem]">
+                        <span>QC Status</span>
+                        <AnimatedSelect
+                          size="sm"
+                          aria-label={`Quality status for ${line.itemCode}`}
+                          value={draft.quality}
+                          onChange={(v) =>
+                            setRcptLines((prev) => ({
+                              ...prev,
+                              [line.id]: { ...draft, quality: v as PurchaseReceiptQualityStatus }
+                            }))
+                          }
+                          options={[
+                            { value: 'accepted', label: 'Accepted' },
+                            { value: 'partial', label: 'Partial' },
+                            { value: 'quarantined', label: 'Quarantine' },
+                            { value: 'rejected', label: 'Rejected' }
+                          ]}
+                        />
                       </div>
-                    ) : null}
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {po.status === 'draft' ? (
-                        <button
-                          type="button"
-                          onClick={() => submitPoMutation.mutate(po.id)}
-                          className="min-h-[38px] rounded-xl border px-3 font-semibold cursor-pointer"
-                        >
-                          Submit for Approval
-                        </button>
-                      ) : null}
-                      {po.status === 'submitted' ? (
-                        <button
-                          type="button"
-                          onClick={() => approvePoMutation.mutate(po.id)}
-                          className="min-h-[38px] rounded-xl px-3 font-semibold text-white cursor-pointer"
-                          style={{ backgroundColor: 'var(--accent)' }}
-                        >
-                          Approve PO
-                        </button>
-                      ) : null}
-                      {(po.status === 'approved' || po.status === 'partially_received') && line && line.remainingQuantity > 0 ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input
-                            type="number"
-                            step="any"
-                            aria-label={`Receive quantity for ${po.poNumber}`}
-                            placeholder="Recv qty"
-                            value={rcptQty[po.id] ?? String(line.remainingQuantity)}
-                            onChange={(e) => setRcptQty((p) => ({ ...p, [po.id]: e.target.value }))}
-                            className="min-h-[38px] w-24 rounded-xl border px-2.5 tabular-nums"
-                            style={{ borderColor: 'var(--border-subtle)' }}
-                          />
-                          <input
-                            type="number"
-                            step="any"
-                            aria-label={`Rejected quantity for ${po.poNumber}`}
-                            placeholder="Rej"
-                            value={rcptRejQty[po.id] ?? '0'}
-                            onChange={(e) => setRcptRejQty((p) => ({ ...p, [po.id]: e.target.value }))}
-                            className="min-h-[38px] w-20 rounded-xl border px-2.5 tabular-nums"
-                            style={{ borderColor: 'var(--border-subtle)' }}
-                          />
-                          <input
-                            aria-label={`Lot number for ${po.poNumber}`}
-                            placeholder="Lot #"
-                            value={rcptLot[po.id] ?? ''}
-                            onChange={(e) => setRcptLot((p) => ({ ...p, [po.id]: e.target.value }))}
-                            className="min-h-[38px] w-32 rounded-xl border px-2.5"
-                            style={{ borderColor: 'var(--border-subtle)' }}
-                          />
-                          <div className="min-w-[130px]">
-                            <AnimatedSelect
-                              aria-label={`Receipt quality for ${po.poNumber}`}
-                              size="sm"
-                              value={rcptQuality[po.id] ?? 'accepted'}
-                              onChange={(val) =>
-                                setRcptQuality((p) => ({
-                                  ...p,
-                                  [po.id]: val as PurchaseReceiptQualityStatus
-                                }))
-                              }
-                              options={[
-                                { value: 'accepted', label: 'accepted' },
-                                { value: 'quarantined', label: 'quarantined' },
-                                { value: 'rejected', label: 'rejected' }
-                              ]}
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => receivePoMutation.mutate(po)}
-                            className="min-h-[38px] rounded-xl px-3 font-semibold text-white cursor-pointer"
-                            style={{ backgroundColor: 'var(--accent)' }}
-                          >
-                            Receive Delivery
-                          </button>
-                        </div>
-                      ) : null}
                     </div>
                   </div>
                 );
               })}
+
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setReceivingPo(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" loading={receivePoMutation.isPending}>
+                Confirm Goods Receipt
+              </Button>
             </div>
-          )}
-        </section>
-      </div>
+          </form>
+        ) : null}
+      </ModalDialog>
     </div>
   );
 }
 
+// ============================================================================
+// Transfers Tab (Fixed: Queries Actual Source Location Lots!)
+// ============================================================================
+
 function TransfersTab({
   branchId,
   locations,
-  lots,
   onChanged,
   showToast
 }: {
   branchId: string;
   locations: Array<{ id: string; locationType: string; name: string; branchId: string | null }>;
-  lots: Array<{ id: string; itemCode: string; lotNumber: string; availableQuantity: number; locationId: string }>;
   onChanged: () => void;
   showToast: (msg: string, tone?: 'error' | 'neutral') => void;
 }) {
@@ -1329,31 +2232,50 @@ function TransfersTab({
     queryFn: () => api.staffInventory.listTransfers()
   });
 
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [sourceLocId, setSourceLocId] = useState('');
   const [destLocId, setDestLocId] = useState('');
   const [sourceLotId, setSourceLotId] = useState('');
   const [reqQty, setReqQty] = useState('100');
 
-  const effectiveSourceId = sourceLocId || locations[0]?.id || '';
+  const effectiveSourceId =
+    sourceLocId ||
+    locations.find((l) => l.locationType === 'central_warehouse')?.id ||
+    locations[0]?.id ||
+    '';
   const effectiveDestId =
-    destLocId || locations.find((l) => l.branchId === branchId)?.id || locations[1]?.id || '';
-  const selectedLot = lots.find((l) => l.id === sourceLotId) ?? lots[0];
+    destLocId ||
+    locations.find((l) => l.branchId === branchId)?.id ||
+    locations.find((l) => l.id !== effectiveSourceId)?.id ||
+    '';
+
+  const sourceLotsQuery = useQuery({
+    queryKey: ['staff-inventory-location-lots', effectiveSourceId],
+    queryFn: () => api.staffInventory.listLocationLots(effectiveSourceId),
+    enabled: Boolean(effectiveSourceId)
+  });
+
+  const sourceLots = (sourceLotsQuery.data?.lots ?? []).filter((l) => l.availableQuantity > 0);
+  const selectedLot = sourceLots.find((l) => l.id === sourceLotId) ?? sourceLots[0];
 
   const createTrMutation = useMutation({
-    mutationFn: () =>
-      api.staffInventory.createTransfer({
+    mutationFn: () => {
+      if (!selectedLot) throw new Error('Select a source lot with available quantity.');
+      return api.staffInventory.createTransfer({
         sourceLocationId: effectiveSourceId,
         destinationLocationId: effectiveDestId,
         lines: [
           {
-            itemCode: selectedLot?.itemCode ?? 'espresso_beans',
-            sourceLotId: selectedLot?.id ?? sourceLotId,
+            itemCode: selectedLot.itemCode,
+            sourceLotId: selectedLot.id,
             requestedQuantity: Number(reqQty)
           }
         ]
-      }),
+      });
+    },
     onSuccess: (res) => {
       showToast(`Requested transfer ${res.transfer.transferNumber}.`);
+      setDrawerOpen(false);
       onChanged();
     },
     onError: (err) => showToast(err instanceof ApiClientError ? err.message : 'Transfer request failed.', 'error')
@@ -1369,7 +2291,7 @@ function TransfersTab({
   const dispatchMutation = useMutation({
     mutationFn: (id: string) => api.staffInventory.dispatchTransfer(id),
     onSuccess: () => {
-      showToast('Transfer dispatched (stock now in transit).');
+      showToast('Transfer dispatched (in transit).');
       onChanged();
     }
   });
@@ -1383,7 +2305,7 @@ function TransfersTab({
         }))
       }),
     onSuccess: () => {
-      showToast('Transfer received at destination preserving lot, expiry & cost.');
+      showToast('Transfer received preserving lot, expiry & cost.');
       onChanged();
     }
   });
@@ -1391,76 +2313,21 @@ function TransfersTab({
   const transfers = transfersQuery.data?.transfers ?? [];
 
   return (
-    <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-      <section className="surface-card rounded-3xl p-5 space-y-3">
-        <h2 className="text-[1.0625rem] font-bold">Request Warehouse / Branch Transfer</h2>
-        <form
-          className="space-y-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            createTrMutation.mutate();
-          }}
-        >
-          <div className="space-y-1 text-[0.75rem] font-semibold">
-            <span>Source Location</span>
-            <AnimatedSelect
-              aria-label="Transfer source location"
-              value={effectiveSourceId}
-              onChange={setSourceLocId}
-              options={locations.map((l) => ({
-                value: l.id,
-                label: `${l.name} (${l.locationType})`
-              }))}
-            />
+    <div key="tab-transfers" className="animate-tab-panel space-y-4">
+      <section className="surface-card space-y-4 rounded-3xl border p-5 sm:p-6" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[1.0625rem] font-bold">Warehouse &amp; Inter-Branch Transfers</h2>
+            <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+              Move FEFO lots cleanly from Central Warehouse or another stockroom into your branch.
+            </p>
           </div>
-          <div className="space-y-1 text-[0.75rem] font-semibold">
-            <span>Destination Location</span>
-            <AnimatedSelect
-              aria-label="Transfer destination location"
-              value={effectiveDestId}
-              onChange={setDestLocId}
-              options={locations.map((l) => ({
-                value: l.id,
-                label: `${l.name} (${l.locationType})`
-              }))}
-            />
-          </div>
-          <div className="space-y-1 text-[0.75rem] font-semibold">
-            <span>Source Lot</span>
-            <AnimatedSelect
-              aria-label="Transfer source lot"
-              value={selectedLot?.id ?? ''}
-              onChange={setSourceLotId}
-              options={lots.map((l) => ({
-                value: l.id,
-                label: `${l.lotNumber} · ${l.itemCode} (${l.availableQuantity} avail)`
-              }))}
-            />
-          </div>
-          <label className="block space-y-1 text-[0.75rem] font-semibold">
-            <span>Quantity</span>
-            <input
-              type="number"
-              step="any"
-              value={reqQty}
-              onChange={(e) => setReqQty(e.target.value)}
-              className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-            />
-          </label>
-          <button
-            type="submit"
-            disabled={createTrMutation.isPending || !selectedLot}
-            className="min-h-[44px] w-full rounded-xl px-4 text-[0.875rem] font-bold text-white cursor-pointer"
-            style={{ backgroundColor: 'var(--accent)' }}
-          >
-            Request Stock Transfer
-          </button>
-        </form>
-      </section>
+          <Button size="sm" onClick={() => setDrawerOpen(true)}>
+            <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
+            <span>Request Stock Transfer</span>
+          </Button>
+        </div>
 
-      <section className="surface-card rounded-3xl p-5 space-y-3 xl:col-span-2">
-        <h2 className="text-[1.0625rem] font-bold">Active Transfers &amp; In-Transit Stock</h2>
         {transfers.length === 0 ? (
           <EmptyState title="No transfers recorded" message="Dispatch stock between Central Warehouse and branch stockrooms." />
         ) : (
@@ -1468,14 +2335,14 @@ function TransfersTab({
             {transfers.map((tr) => (
               <div
                 key={tr.id}
-                className="rounded-2xl border p-4 text-[0.8125rem] space-y-2"
-                style={{ borderColor: 'var(--border-subtle)' }}
+                className="space-y-2 rounded-2xl border p-4 text-[0.8125rem]"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold">
                     {tr.transferNumber}: {tr.sourceLocationName} → {tr.destinationLocationName}
                   </div>
-                  <span className="rounded-full border px-2.5 py-0.5 text-[0.7rem] font-bold uppercase">
+                  <span className="rounded-full border px-2.5 py-0.5 text-[0.6875rem] font-bold uppercase">
                     {tr.status.replace(/_/g, ' ')}
                   </span>
                 </div>
@@ -1487,33 +2354,19 @@ function TransfersTab({
                 ))}
                 <div className="flex flex-wrap gap-2 pt-1">
                   {tr.status === 'requested' ? (
-                    <button
-                      type="button"
-                      onClick={() => approveMutation.mutate(tr.id)}
-                      className="min-h-[38px] rounded-xl border px-3 font-semibold cursor-pointer"
-                    >
+                    <Button size="sm" variant="secondary" onClick={() => approveMutation.mutate(tr.id)}>
                       Approve
-                    </button>
+                    </Button>
                   ) : null}
                   {tr.status === 'approved' ? (
-                    <button
-                      type="button"
-                      onClick={() => dispatchMutation.mutate(tr.id)}
-                      className="min-h-[38px] rounded-xl px-3 font-semibold text-white cursor-pointer"
-                      style={{ backgroundColor: 'var(--accent)' }}
-                    >
+                    <Button size="sm" onClick={() => dispatchMutation.mutate(tr.id)}>
                       Dispatch In Transit
-                    </button>
+                    </Button>
                   ) : null}
                   {tr.status === 'in_transit' || tr.status === 'partially_received' ? (
-                    <button
-                      type="button"
-                      onClick={() => receiveMutation.mutate(tr)}
-                      className="min-h-[38px] rounded-xl px-3 font-semibold text-white cursor-pointer"
-                      style={{ backgroundColor: '#047857' }}
-                    >
+                    <Button size="sm" onClick={() => receiveMutation.mutate(tr)}>
                       Receive Transfer
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
               </div>
@@ -1521,18 +2374,122 @@ function TransfersTab({
           </div>
         )}
       </section>
+
+      <ModalDialog
+        open={drawerOpen}
+        onOpenChange={setDrawerOpen}
+        title="Request Stock Transfer"
+        description="Lots displayed below come directly from the selected Source Location."
+        maxWidthClass="max-w-xl"
+      >
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            createTrMutation.mutate();
+          }}
+        >
+          <div className="space-y-1">
+            <label className="block text-[0.8125rem] font-semibold">Source Location</label>
+            <AnimatedSelect
+              searchable
+              aria-label="Transfer source location"
+              value={effectiveSourceId}
+              onChange={(v) => {
+                setSourceLocId(v);
+                setSourceLotId('');
+              }}
+              options={locations.map((l) => ({
+                value: l.id,
+                label: `${l.name} (${l.locationType.replace(/_/g, ' ')})`
+              }))}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-[0.8125rem] font-semibold">Destination Location</label>
+            <AnimatedSelect
+              searchable
+              aria-label="Transfer destination location"
+              value={effectiveDestId}
+              onChange={setDestLocId}
+              options={locations
+                .filter((l) => l.id !== effectiveSourceId)
+                .map((l) => ({
+                  value: l.id,
+                  label: `${l.name} (${l.locationType.replace(/_/g, ' ')})`
+                }))}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-[0.8125rem] font-semibold">
+              Available Lot at Source {sourceLotsQuery.isLoading ? '(loading…)' : `(${sourceLots.length})`}
+            </label>
+            {sourceLots.length === 0 ? (
+              <p className="rounded-xl border p-3 text-[0.8125rem]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                No available lots found at this source location.
+              </p>
+            ) : (
+              <>
+                <AnimatedSelect
+                  searchable
+                  aria-label="Transfer source lot"
+                  value={selectedLot?.id ?? ''}
+                  onChange={setSourceLotId}
+                  options={sourceLots.map((l) => ({
+                    value: l.id,
+                    label: `${l.itemName} · #${l.lotNumber} (${l.availableQuantity} ${l.unit} avail)`
+                  }))}
+                />
+                <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                  Showing {sourceLots.length} active FEFO lot{sourceLots.length === 1 ? '' : 's'} currently in stock at this source location. Use New Purchase Order to order any catalog ingredient.
+                </p>
+              </>
+            )}
+          </div>
+
+          <label className="block space-y-1 text-[0.8125rem] font-semibold">
+            <span>Transfer Quantity {selectedLot ? `(${selectedLot.unit})` : ''}</span>
+            <input
+              type="number"
+              step="any"
+              min="0.01"
+              max={selectedLot?.availableQuantity}
+              required
+              value={reqQty}
+              onChange={(e) => setReqQty(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+            />
+          </label>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setDrawerOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={!selectedLot} loading={createTrMutation.isPending}>
+              Request Transfer
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
     </div>
   );
 }
 
+// ============================================================================
+// Counts, Waste & USD Costing Tab
+// ============================================================================
+
 function CountsWasteCostingTab({
   branchId,
-  lots,
+  ingredientOptions,
   onChanged,
   showToast
 }: {
   branchId: string;
-  lots: Array<{ id: string; itemCode: string; lotNumber: string; quantityOnHand: number }>;
+  ingredientOptions: IngredientPickerOption[];
   onChanged: () => void;
   showToast: (msg: string, tone?: 'error' | 'neutral') => void;
 }) {
@@ -1549,17 +2506,18 @@ function CountsWasteCostingTab({
     queryFn: () => api.staffInventory.usageAndYieldReport(branchId)
   });
 
-  const [countItemCode, setCountItemCode] = useState('espresso_beans');
+  const defaultCode = ingredientOptions[0]?.itemCode ?? 'espresso_beans';
+  const [countItemCode, setCountItemCode] = useState(defaultCode);
   const [countQty, setCountQty] = useState('100');
 
-  const [wasteItemCode, setWasteItemCode] = useState('espresso_beans');
+  const [wasteItemCode, setWasteItemCode] = useState(defaultCode);
   const [wasteReason, setWasteReason] = useState<InventoryWasteReason>('preparation_waste');
   const [wasteQty, setWasteQty] = useState('10');
   const [alreadyConsumed, setAlreadyConsumed] = useState(false);
 
-  const [costItemCode, setCostItemCode] = useState('espresso_beans');
-  const [costMicroCents, setCostMicroCents] = useState('350000');
-  const [costReason, setCostReason] = useState('Supplier freight cost adjustment');
+  const [costItemCode, setCostItemCode] = useState(defaultCode);
+  const [costUsdPerUnit, setCostUsdPerUnit] = useState('0.035');
+  const [costReason, setCostReason] = useState('Supplier price revision');
 
   const createCountMutation = useMutation({
     mutationFn: () =>
@@ -1568,7 +2526,7 @@ function CountsWasteCostingTab({
         lines: [{ itemCode: countItemCode.trim(), countedQuantity: Number(countQty) }]
       }),
     onSuccess: (res) => {
-      showToast(`Count ${res.count.countNumber} submitted for manager approval.`);
+      showToast(`Count ${res.count.countNumber} submitted for approval.`);
       onChanged();
     },
     onError: (err) => showToast(err instanceof ApiClientError ? err.message : 'Count failed.', 'error')
@@ -1593,7 +2551,7 @@ function CountsWasteCostingTab({
         alreadyDeductedFromStock: alreadyConsumed
       }),
     onSuccess: () => {
-      showToast('Waste record logged.');
+      showToast('Waste event recorded.');
       onChanged();
     },
     onError: (err) => showToast(err instanceof ApiClientError ? err.message : 'Waste log failed.', 'error')
@@ -1603,118 +2561,192 @@ function CountsWasteCostingTab({
     mutationFn: () =>
       api.staffInventory.createCostAdjustment({
         itemCode: costItemCode.trim(),
-        newUnitCostMicroCents: Number(costMicroCents),
+        newUnitCostMicroCents: usdToMicroCents(costUsdPerUnit),
         reason: costReason.trim()
       }),
     onSuccess: () => {
-      showToast('Cost adjustment recorded without mutating historical transactions.');
+      showToast('Additive cost correction logged in USD.');
       onChanged();
     }
   });
 
-  void lots;
+  const [subTab, setSubTab] = useState<'counts' | 'waste' | 'costing'>('counts');
   const counts = countsQuery.data?.counts ?? [];
   const wasteRecords = wasteQuery.data?.wasteRecords ?? [];
   const report = usageQuery.data?.report;
 
   return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        {/* Physical Counts */}
-        <section className="surface-card rounded-3xl p-5 space-y-4">
-          <h2 className="text-[1.0625rem] font-bold">Physical Stock Counts &amp; Manager Approval</h2>
+    <div key="tab-counts" className="animate-tab-panel space-y-5">
+      <div
+        className="inline-flex flex-wrap gap-1 rounded-full border p-1"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+        role="tablist"
+        aria-label="Counts, Waste and Costing views"
+      >
+        {(
+          [
+            { id: 'counts', label: `Cycle Counts (${counts.length})` },
+            { id: 'waste', label: `Waste & Spoilage (${wasteRecords.length})` },
+            { id: 'costing', label: 'USD Costing & Usage' }
+          ] as const
+        ).map((t) => {
+          const active = subTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setSubTab(t.id)}
+              className="min-h-[38px] rounded-full px-4 text-[0.8125rem] font-semibold transition-colors cursor-pointer"
+              style={{
+                backgroundColor: active ? 'var(--accent-primary)' : 'transparent',
+                color: active ? 'var(--on-accent)' : 'var(--text-secondary)'
+              }}
+            >
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {subTab === 'counts' ? (
+        <section className="surface-card space-y-4 rounded-3xl border p-5" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[1.0625rem] font-bold">Physical Stock Counts</h2>
+              <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                Submit physical counts and review stock variances before posting adjustments.
+              </p>
+            </div>
+          </div>
+
           <form
-            className="flex flex-wrap gap-2"
+            className="flex flex-wrap items-end gap-2 rounded-2xl border p-3.5"
+            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
             onSubmit={(e) => {
               e.preventDefault();
               createCountMutation.mutate();
             }}
           >
-            <input
-              value={countItemCode}
-              onChange={(e) => setCountItemCode(e.target.value)}
-              placeholder="Item code"
-              className="min-h-[44px] flex-1 rounded-xl border px-3 text-[0.875rem]"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-            />
-            <input
-              type="number"
-              step="any"
-              value={countQty}
-              onChange={(e) => setCountQty(e.target.value)}
-              placeholder="Counted qty"
-              className="min-h-[44px] w-28 rounded-xl border px-3 text-[0.875rem] tabular-nums"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-            />
-            <button
-              type="submit"
-              className="min-h-[44px] rounded-xl px-4 text-[0.875rem] font-bold text-white cursor-pointer"
-              style={{ backgroundColor: 'var(--accent)' }}
-            >
+            <div className="min-w-[220px] flex-1 space-y-1">
+              <label className="text-[0.75rem] font-semibold">Ingredient</label>
+              <AnimatedSelect
+                searchable
+                size="sm"
+                aria-label="Physical count ingredient"
+                value={countItemCode}
+                onChange={setCountItemCode}
+                options={ingredientOptions.map((o) => ({ value: o.itemCode, label: `${o.name} (${o.unit})` }))}
+              />
+            </div>
+            <label className="space-y-1 text-[0.75rem] font-semibold">
+              <span>Counted Qty</span>
+              <input
+                type="number"
+                step="any"
+                value={countQty}
+                onChange={(e) => setCountQty(e.target.value)}
+                className="min-h-[40px] w-32 rounded-xl border px-3 text-[0.875rem] tabular-nums"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+              />
+            </label>
+            <Button type="submit" size="sm" loading={createCountMutation.isPending}>
               Submit Count
-            </button>
+            </Button>
           </form>
 
-          <div className="space-y-2">
-            {counts.map((c) => (
-              <div
-                key={c.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border p-3 text-[0.8125rem]"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <div>
-                  <div className="font-bold">
-                    {c.countNumber} · <span className="uppercase">{c.status}</span>
-                  </div>
-                  {c.lines.map((l) => (
-                    <div key={l.id} className="tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                      {l.itemCode}: Expected {l.expectedQuantity} vs Counted {l.countedQuantity} (Var{' '}
-                      {l.varianceQuantity > 0 ? `+${l.varianceQuantity}` : l.varianceQuantity})
+          {counts.length === 0 ? (
+            <EmptyState
+              title="No physical counts submitted"
+              message="Log an ingredient count above to reconcile expected vs counted stock."
+            />
+          ) : (
+            <div className="divide-y rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border-subtle)' }}>
+              {counts.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[0.8125rem]"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2 font-bold">
+                      <span>{c.countNumber}</span>
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[0.6875rem] uppercase"
+                        style={{
+                          backgroundColor:
+                            c.status === 'approved'
+                              ? 'var(--signal-ready-bg)'
+                              : c.status === 'rejected'
+                                ? 'var(--signal-danger-bg)'
+                                : 'var(--signal-preparing-bg)',
+                          color:
+                            c.status === 'approved'
+                              ? 'var(--signal-ready)'
+                              : c.status === 'rejected'
+                                ? 'var(--signal-danger)'
+                                : 'var(--signal-preparing)'
+                        }}
+                      >
+                        {c.status}
+                      </span>
                     </div>
-                  ))}
-                </div>
-                {c.status === 'submitted' ? (
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => approveCountMutation.mutate({ countId: c.id, decision: 'approve' })}
-                      className="min-h-[36px] rounded-xl bg-emerald-700 px-3 text-[0.75rem] font-semibold text-white cursor-pointer"
-                    >
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => approveCountMutation.mutate({ countId: c.id, decision: 'reject' })}
-                      className="min-h-[36px] rounded-xl border px-3 text-[0.75rem] font-semibold cursor-pointer"
-                    >
-                      Reject
-                    </button>
+                    {c.lines.map((l) => (
+                      <div key={l.id} className="tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                        {l.itemCode}: Expected {l.expectedQuantity} vs Counted {l.countedQuantity} (Variance{' '}
+                        {l.varianceQuantity > 0 ? `+${l.varianceQuantity}` : l.varianceQuantity})
+                      </div>
+                    ))}
                   </div>
-                ) : null}
-              </div>
-            ))}
-          </div>
+                  {c.status === 'submitted' ? (
+                    <div className="flex gap-1.5">
+                      <Button size="sm" onClick={() => approveCountMutation.mutate({ countId: c.id, decision: 'approve' })}>
+                        Approve
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => approveCountMutation.mutate({ countId: c.id, decision: 'reject' })}
+                      >
+                        Reject
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
         </section>
+      ) : null}
 
-        {/* Waste & Spoilage */}
-        <section className="surface-card rounded-3xl p-5 space-y-4">
-          <h2 className="text-[1.0625rem] font-bold">Waste &amp; Spoilage</h2>
+      {subTab === 'waste' ? (
+        <section className="surface-card space-y-4 rounded-3xl border p-5" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div>
+            <h2 className="text-[1.0625rem] font-bold">Waste &amp; Spoilage Log</h2>
+            <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+              Log expired stock, preparation spills, or QC rejects with FIFO cost impact.
+            </p>
+          </div>
           <form
-            className="space-y-3"
+            className="space-y-3 rounded-2xl border p-3.5"
+            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
             onSubmit={(e) => {
               e.preventDefault();
               recordWasteMutation.mutate();
             }}
           >
-            <div className="grid grid-cols-3 gap-2">
-              <input
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <AnimatedSelect
+                searchable
+                size="sm"
+                aria-label="Waste ingredient"
                 value={wasteItemCode}
-                onChange={(e) => setWasteItemCode(e.target.value)}
-                placeholder="Item code"
-                className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                onChange={setWasteItemCode}
+                options={ingredientOptions.map((o) => ({ value: o.itemCode, label: `${o.name} (${o.unit})` }))}
               />
               <AnimatedSelect
+                size="sm"
                 aria-label="Waste reason"
                 value={wasteReason}
                 onChange={(val) => setWasteReason(val as InventoryWasteReason)}
@@ -1729,120 +2761,139 @@ function CountsWasteCostingTab({
                 value={wasteQty}
                 onChange={(e) => setWasteQty(e.target.value)}
                 placeholder="Qty"
-                className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem] tabular-nums"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                className="min-h-[40px] rounded-xl border px-3 text-[0.8125rem] tabular-nums"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
               />
             </div>
-            <Checkbox
-              checked={alreadyConsumed}
-              onChange={setAlreadyConsumed}
-              label="Already deducted on order/batch (log waste cost without double-deducting stock)"
-            />
-            <button
-              type="submit"
-              className="min-h-[44px] w-full rounded-xl border px-4 text-[0.875rem] font-bold cursor-pointer"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-            >
-              Record Waste Event
-            </button>
-          </form>
-
-          <div className="space-y-2">
-            {wasteRecords.slice(0, 6).map((w) => (
-              <div
-                key={w.id}
-                className="flex items-center justify-between rounded-xl border px-3 py-2 text-[0.8125rem]"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <div>
-                  <span className="font-semibold">{w.itemCode}</span> · {w.reason.replace(/_/g, ' ')} (
-                  {w.quantity} {w.unit})
-                  {w.alreadyDeductedFromStock ? ' · already deducted' : ''}
-                </div>
-                <div className="font-bold tabular-nums">{formatUsdCents(w.totalCostCents)}</div>
-              </div>
-            ))}
-          </div>
-        </section>
-      </div>
-
-      {/* Cost Adjustment & Expected vs Actual Usage Report */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section className="surface-card rounded-3xl p-5 space-y-3">
-          <div className="flex items-center gap-2">
-            <DollarSign className="h-5 w-5" aria-hidden="true" />
-            <h2 className="text-[1.0625rem] font-bold">Historical Cost Correction (Additive)</h2>
-          </div>
-          <form
-            className="space-y-2.5"
-            onSubmit={(e) => {
-              e.preventDefault();
-              costAdjMutation.mutate();
-            }}
-          >
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                value={costItemCode}
-                onChange={(e) => setCostItemCode(e.target.value)}
-                placeholder="Item code"
-                className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Checkbox
+                checked={alreadyConsumed}
+                onChange={setAlreadyConsumed}
+                label="Already deducted on order/batch (cost-only entry)"
               />
-              <input
-                type="number"
-                value={costMicroCents}
-                onChange={(e) => setCostMicroCents(e.target.value)}
-                placeholder="Unit cost micro-cents"
-                className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem] tabular-nums"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-              />
+              <Button type="submit" size="sm" loading={recordWasteMutation.isPending}>
+                Record Waste Event
+              </Button>
             </div>
-            <input
-              value={costReason}
-              onChange={(e) => setCostReason(e.target.value)}
-              placeholder="Audit reason"
-              className="min-h-[44px] w-full rounded-xl border px-3 text-[0.8125rem]"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-            />
-            <button
-              type="submit"
-              className="min-h-[44px] w-full rounded-xl border px-4 text-[0.875rem] font-bold cursor-pointer"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-            >
-              Record Cost Adjustment
-            </button>
           </form>
-        </section>
 
-        <section className="surface-card rounded-3xl p-5 space-y-3">
-          <h2 className="text-[1.0625rem] font-bold">Expected vs Actual Usage &amp; Batch Yield</h2>
-          {report ? (
-            <div className="space-y-2 text-[0.8125rem]">
-              {report.expectedIngredientUsage.slice(0, 6).map((u) => (
-                <div key={u.itemCode} className="flex justify-between tabular-nums">
-                  <span className="font-semibold">{u.itemCode}</span>
-                  <span>
-                    Expected {u.expectedQuantity} {u.unit} · Consumed {u.consumedQuantity} · Wasted{' '}
-                    {u.wastedQuantity}
-                  </span>
+          {wasteRecords.length === 0 ? (
+            <EmptyState
+              title="No waste events logged"
+              message="Recorded spoilage or calibration waste appears here with USD cost attribution."
+            />
+          ) : (
+            <div className="divide-y rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border-subtle)' }}>
+              {wasteRecords.map((w) => (
+                <div
+                  key={w.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[0.8125rem]"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                >
+                  <div>
+                    <span className="font-bold">{w.itemCode}</span> ·{' '}
+                    <span className="capitalize">{w.reason.replace(/_/g, ' ')}</span> ({w.quantity}{' '}
+                    {w.unit})
+                  </div>
+                  <div className="font-bold tabular-nums">{formatUsdCents(w.totalCostCents)}</div>
                 </div>
               ))}
-              {report.expectedIngredientUsage.length === 0 ? (
-                <p style={{ color: 'var(--text-secondary)' }}>No order consumption recorded yet.</p>
-              ) : null}
             </div>
-          ) : null}
+          )}
         </section>
-      </div>
+      ) : null}
+
+      {subTab === 'costing' ? (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <section className="surface-card space-y-3 rounded-3xl border p-5" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="flex items-center gap-2">
+              <DollarSign className="h-5 w-5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+              <h2 className="text-[1.0625rem] font-bold">Unit Cost Correction (USD)</h2>
+            </div>
+            <form
+              className="space-y-2.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                costAdjMutation.mutate();
+              }}
+            >
+              <div className="grid grid-cols-2 gap-2">
+                <AnimatedSelect
+                  searchable
+                  size="sm"
+                  aria-label="Cost adjustment ingredient"
+                  value={costItemCode}
+                  onChange={setCostItemCode}
+                  options={ingredientOptions.map((o) => ({ value: o.itemCode, label: `${o.name} (${o.unit})` }))}
+                />
+                <input
+                  type="number"
+                  step="0.0001"
+                  min="0"
+                  value={costUsdPerUnit}
+                  onChange={(e) => setCostUsdPerUnit(e.target.value)}
+                  placeholder="New unit cost (USD)"
+                  className="min-h-[40px] rounded-xl border px-3 text-[0.8125rem] tabular-nums"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                />
+              </div>
+              <input
+                value={costReason}
+                onChange={(e) => setCostReason(e.target.value)}
+                placeholder="Audit reason"
+                className="min-h-[40px] w-full rounded-xl border px-3 text-[0.8125rem]"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+              />
+              <Button type="submit" size="sm" variant="secondary" loading={costAdjMutation.isPending}>
+                Record Cost Adjustment
+              </Button>
+            </form>
+          </section>
+
+          <section className="surface-card space-y-3 rounded-3xl border p-5" style={{ borderColor: 'var(--border-subtle)' }}>
+            <h2 className="text-[1.0625rem] font-bold">Expected vs Actual Usage</h2>
+            {report ? (
+              <div className="divide-y rounded-2xl border overflow-hidden text-[0.8125rem]" style={{ borderColor: 'var(--border-subtle)' }}>
+                {report.expectedIngredientUsage.slice(0, 12).map((u) => (
+                  <div
+                    key={u.itemCode}
+                    className="flex justify-between px-3.5 py-2.5 tabular-nums"
+                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                  >
+                    <span className="font-semibold">{u.itemCode}</span>
+                    <span>
+                      Exp {u.expectedQuantity} {u.unit} · Used {u.consumedQuantity} · Waste {u.wastedQuantity}
+                    </span>
+                  </div>
+                ))}
+                {report.expectedIngredientUsage.length === 0 ? (
+                  <EmptyState
+                    title="No order consumption recorded yet"
+                    message="Theoretical ingredient usage will populate as prepared orders are completed at this branch."
+                  />
+                ) : null}
+              </div>
+            ) : null}
+          </section>
+        </div>
+      ) : null}
     </div>
   );
 }
+
+// ============================================================================
+// Modifier-Aware BoM Recipe Editor Tab
+// ============================================================================
 
 interface RecipeRowDraft {
   ingredientCode: string;
   ingredientName: string;
   unit: RecipeUnit;
   quantityPerUnit: string;
+  ruleType: RecipeRuleType;
+  optionValueId: string;
+  ingredientSlot: string;
+  scaleFactor: string;
 }
 
 type StaffMenuProductRow = StaffMenuResponse['products'][number];
@@ -1850,20 +2901,24 @@ type StaffMenuProductRow = StaffMenuResponse['products'][number];
 function RecipesAvailabilityTab({
   branchId,
   stocks,
+  ingredientOptions,
+  itemMetaByCode,
   onChanged,
   showToast
 }: {
   branchId: string;
   stocks: BranchIngredientStockDto[];
+  ingredientOptions: IngredientPickerOption[];
+  itemMetaByCode: Map<string, InventoryItemDto>;
   onChanged: () => void;
   showToast: (msg: string, tone?: 'error' | 'neutral') => void;
 }) {
   const qc = useQueryClient();
   const [searchTerm, setSearchTerm] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'low_or_out' | 'configured' | 'unconfigured'>('all');
+  const [detailRowProductId, setDetailRowProductId] = useState<string | null>(null);
   const [editingProduct, setEditingProduct] = useState<StaffMenuProductRow | null>(null);
   const [draftRows, setDraftRows] = useState<RecipeRowDraft[]>([]);
-  const [selectedStockCode, setSelectedStockCode] = useState('');
 
   const menuQuery = useQuery({
     queryKey: ['staff-menu-recipes', branchId],
@@ -1882,16 +2937,19 @@ function RecipesAvailabilityTab({
         ingredientName: string;
         unit: RecipeUnit;
         quantityPerUnit: number;
+        optionValueId?: string | null;
+        ruleType?: RecipeRuleType;
+        ingredientSlot?: string | null;
+        scaleFactor?: number | null;
         sortOrder: number;
       }>;
     }) => api.staffMenu.updateProduct(productId, { recipeItems }),
-    onSuccess: (_res, vars) => {
-      showToast('Recipe saved and live stock availability updated.');
+    onSuccess: () => {
+      showToast('BoM recipe saved and branch serving capacity updated.');
       setEditingProduct(null);
-      qc.invalidateQueries({ queryKey: ['staff-menu-recipes', branchId] });
-      qc.invalidateQueries({ queryKey: ['staff-menu'] });
+      void qc.invalidateQueries({ queryKey: ['staff-menu-recipes', branchId] });
+      void qc.invalidateQueries({ queryKey: ['staff-menu'] });
       onChanged();
-      void vars;
     },
     onError: (err) => {
       showToast(err instanceof ApiClientError ? err.message : 'Could not save recipe.', 'error');
@@ -1937,37 +2995,10 @@ function RecipesAvailabilityTab({
         soldOut += 1;
       } else {
         sellable += 1;
-        if (max !== null && max > 0 && max < 10) {
-          lowStock += 1;
-        }
+        if (max !== null && max > 0 && max < 10) lowStock += 1;
       }
     }
     return { configured, sellable, lowStock, soldOut };
-  }, [computedRows]);
-
-  const limitingAlerts = useMemo(() => {
-    const map = new Map<string, { code: string; name: string; unit: string; available: number; impactedProducts: number }>();
-    for (const row of computedRows) {
-      const max = row.availability.servingsRemaining;
-      if (max === null || max >= 10) continue;
-      for (const ing of row.availability.ingredientBreakdowns) {
-        if (ing.possibleServings !== null && ing.possibleServings <= max) {
-          const existing = map.get(ing.ingredientCode);
-          if (existing) {
-            existing.impactedProducts += 1;
-          } else {
-            map.set(ing.ingredientCode, {
-              code: ing.ingredientCode,
-              name: ing.ingredientName,
-              unit: ing.unit,
-              available: ing.availableQuantity ?? 0,
-              impactedProducts: 1
-            });
-          }
-        }
-      }
-    }
-    return Array.from(map.values()).sort((a, b) => a.available - b.available).slice(0, 6);
   }, [computedRows]);
 
   const filteredRows = useMemo(() => {
@@ -1984,35 +3015,30 @@ function RecipesAvailabilityTab({
           );
         if (!matches) return false;
       }
-      if (filterMode === 'low_or_out') {
-        return availability.servingsRemaining !== null && availability.servingsRemaining < 10;
-      }
-      if (filterMode === 'configured') {
-        return recipeItems.length > 0;
-      }
-      if (filterMode === 'unconfigured') {
-        return recipeItems.length === 0;
-      }
+      if (filterMode === 'low_or_out') return availability.servingsRemaining !== null && availability.servingsRemaining < 10;
+      if (filterMode === 'configured') return recipeItems.length > 0;
+      if (filterMode === 'unconfigured') return recipeItems.length === 0;
       return true;
     });
   }, [computedRows, filterMode, searchTerm]);
 
   const modalPreviewAvailability = useMemo(() => {
     if (!editingProduct) return null;
-    const validItems = draftRows
+    const baseItems = draftRows
+      .filter((r) => !r.optionValueId && r.ingredientCode && Number(r.quantityPerUnit) > 0)
       .map((r) => ({
         ingredientCode: r.ingredientCode.trim(),
         ingredientName: r.ingredientName.trim() || r.ingredientCode.trim(),
         unit: r.unit,
-        quantityPerUnit: Number(r.quantityPerUnit)
-      }))
-      .filter((r) => r.ingredientCode && Number.isFinite(r.quantityPerUnit) && r.quantityPerUnit > 0);
+        quantityPerUnit: Number(r.quantityPerUnit),
+        optionValueId: null
+      }));
     return calculateProductServingAvailability({
       productId: editingProduct.id,
       productSlug: editingProduct.slug,
       productName: editingProduct.name,
       categoryName: editingProduct.categoryName,
-      recipeItems: validItems,
+      recipeItems: baseItems,
       ingredientStocks: stocks,
       hasBranchContext: true
     });
@@ -2025,41 +3051,31 @@ function RecipesAvailabilityTab({
         ingredientCode: r.ingredientCode,
         ingredientName: r.ingredientName,
         unit: r.unit,
-        quantityPerUnit: String(r.quantityPerUnit)
+        quantityPerUnit: String(r.quantityPerUnit),
+        ruleType: r.ruleType ?? 'add',
+        optionValueId: r.optionValueId ?? '',
+        ingredientSlot: r.ingredientSlot ?? '',
+        scaleFactor: r.scaleFactor !== null && r.scaleFactor !== undefined ? String(r.scaleFactor) : ''
       }))
     );
-    setSelectedStockCode(stocks[0]?.ingredientCode ?? '');
   }
 
-  function addStockIngredientRow(code: string) {
-    const stock = stocks.find((s) => s.ingredientCode === code);
-    if (!stock) {
-      setDraftRows((prev) => [
-        ...prev,
-        { ingredientCode: '', ingredientName: '', unit: 'g', quantityPerUnit: '18' }
-      ]);
-      return;
-    }
-    setDraftRows((prev) => [
-      ...prev,
-      {
-        ingredientCode: stock.ingredientCode,
-        ingredientName: stock.ingredientName,
-        unit: stock.unit,
-        quantityPerUnit: stock.unit === 'ml' ? '150' : stock.unit === 'g' ? '18' : '1'
+  const productOptionValueChoices = useMemo(() => {
+    if (!editingProduct) return [];
+    const list: Array<{ value: string; label: string }> = [{ value: '', label: 'Base Recipe (Always)' }];
+    for (const grp of editingProduct.optionGroups ?? []) {
+      for (const val of grp.values) {
+        list.push({ value: val.id, label: `Option: ${grp.name} -> ${val.label}` });
       }
-    ]);
-  }
+    }
+    return list;
+  }, [editingProduct]);
 
   return (
-    <div className="space-y-6">
+    <div key="tab-recipes" className="animate-tab-panel space-y-6">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <StaffMetricCard label="Tracked Recipes" value={String(metrics.configured)} />
-        <StaffMetricCard
-          label="Sellable Items"
-          value={String(metrics.sellable)}
-          accentColor="var(--accent-primary)"
-        />
+        <StaffMetricCard label="Tracked BoM Recipes" value={String(metrics.configured)} />
+        <StaffMetricCard label="Sellable Items" value={String(metrics.sellable)} accentColor="var(--accent-primary)" />
         <StaffMetricCard
           label="Low Stock (<10)"
           value={String(metrics.lowStock)}
@@ -2072,49 +3088,18 @@ function RecipesAvailabilityTab({
         />
       </div>
 
-      {limitingAlerts.length > 0 ? (
-        <section
-          aria-label="Restock decision alerts"
-          className="surface-card rounded-3xl border p-5 space-y-3"
-          style={{ borderColor: 'var(--border-subtle)' }}
-        >
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: 'var(--signal-warning)' }} />
-            <h2 className="text-[1rem] font-bold">Purchasing &amp; Prep Priority Alerts</h2>
-          </div>
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
-            {limitingAlerts.map((alert) => (
-              <div
-                key={alert.code}
-                className="rounded-2xl border px-3.5 py-2.5 text-[0.8125rem]"
-                style={{
-                  borderColor: alert.available <= 0 ? 'var(--signal-danger)' : 'var(--border-subtle)',
-                  backgroundColor: alert.available <= 0 ? 'var(--signal-danger-bg)' : 'var(--bg-subtle)'
-                }}
-              >
-                <div className="font-bold">{alert.name}</div>
-                <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                  <code>{alert.code}</code> · {alert.available} {alert.unit} remaining · limits{' '}
-                  {alert.impactedProducts} item{alert.impactedProducts === 1 ? '' : 's'}
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      <section className="surface-card rounded-3xl p-5 space-y-4">
+      <section className="surface-card space-y-4 rounded-3xl border p-5" style={{ borderColor: 'var(--border-subtle)' }}>
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
-            <h2 className="text-[1.0625rem] font-bold">Drink &amp; Food Recipe Availability</h2>
+            <h2 className="text-[1.0625rem] font-bold">Drink &amp; Food Bill of Materials</h2>
             <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-              Calculated live from unreserved FEFO branch lots so your team can decide what to restock, batch-prep, or 86.
+              Attach base ingredients and option-linked rules (milk swaps, cup sizes, hot/iced, sweetness scaling).
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative w-full sm:w-56">
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2"
+                <Search
+                className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2"
                 style={{ color: 'var(--text-secondary)' }}
                 aria-hidden="true"
               />
@@ -2122,18 +3107,17 @@ function RecipesAvailabilityTab({
                 type="search"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Filter items or ingredients…"
-                aria-label="Filter recipes"
-                className="min-h-[38px] w-full rounded-xl border pl-9 pr-3 text-[0.8125rem]"
+                placeholder="Filter menu or ingredient…"
+                className="min-h-[38px] w-full rounded-full border pr-3.5 pl-9 text-[0.8125rem]"
                 style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
               />
             </div>
             {(
               [
                 { id: 'all', label: 'All' },
-                { id: 'low_or_out', label: 'Low / Sold Out' },
-                { id: 'configured', label: 'With Recipe' },
-                { id: 'unconfigured', label: 'Needs Recipe' }
+                { id: 'low_or_out', label: 'Low / Out' },
+                { id: 'configured', label: 'With BoM' },
+                { id: 'unconfigured', label: 'Needs BoM' }
               ] as const
             ).map((f) => (
               <button
@@ -2154,126 +3138,279 @@ function RecipesAvailabilityTab({
 
         {menuQuery.isLoading ? (
           <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-            Loading product recipes…
+            Loading menu recipes…
           </p>
         ) : filteredRows.length === 0 ? (
-          <EmptyState
-            title="No items match your recipe filter"
-            message="Switch filter pills or add recipes to connect menu items with stockroom ingredients."
-          />
+          <EmptyState title="No items match your recipe filter" message="Switch filter pills or edit a drink recipe." />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-[0.8125rem]">
-              <thead>
-                <tr
-                  className="border-b text-[0.75rem] uppercase tracking-wide"
-                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
+            {filteredRows.map(({ product, recipeItems, availability }) => {
+              const max = availability.servingsRemaining;
+              const modifierRuleCount = recipeItems.filter((r) => r.optionValueId).length;
+              const isSoldOut = max === 0;
+              const isLow = max !== null && max > 0 && max < 10;
+              return (
+                <div
+                  key={product.id}
+                  onClick={() => setDetailRowProductId(product.id)}
+                  className="surface-card flex flex-col justify-between gap-3 rounded-2xl border p-4 text-left transition-all hover:border-[var(--accent-primary)] hover:shadow-sm cursor-pointer"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: 'var(--bg-canvas)'
+                  }}
                 >
-                  <th className="py-2.5 pr-3 font-semibold">Menu Item</th>
-                  <th className="py-2.5 pr-3 font-semibold">Recipe Ingredients</th>
-                  <th className="py-2.5 pr-3 font-semibold text-right">Makeable Servings</th>
-                  <th className="py-2.5 font-semibold text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredRows.map(({ product, recipeItems, availability }) => {
-                  const max = availability.servingsRemaining;
-                  const statusBg =
-                    max === null
-                      ? 'var(--bg-subtle)'
-                      : max === 0
-                        ? 'var(--signal-danger-bg)'
-                        : max < 10
-                          ? 'var(--signal-warning-bg)'
-                          : 'var(--signal-ready-bg)';
-                  const statusColor =
-                    max === null
-                      ? 'var(--text-secondary)'
-                      : max === 0
-                        ? 'var(--signal-danger)'
-                        : max < 10
-                          ? 'var(--signal-warning)'
-                          : 'var(--signal-ready)';
-                  return (
-                    <tr
-                      key={product.id}
-                      className="border-b last:border-b-0"
-                      style={{ borderColor: 'var(--border-subtle)' }}
-                    >
-                      <td className="py-3 pr-3 align-top">
-                        <div className="font-bold">{product.name}</div>
-                        <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                          {product.categoryName} · {formatUsdCents(product.basePriceCents)}
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <DrinkImage
+                          src={product.imagePath ?? null}
+                          alt={product.name}
+                          className="h-12 w-12 shrink-0 rounded-xl"
+                          compact
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-[0.9375rem] font-bold">{product.name}</div>
+                          <div className="truncate text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                            {product.categoryName} · {formatUsdCents(product.basePriceCents)}
+                          </div>
                         </div>
-                      </td>
-                      <td className="py-3 pr-3 align-top">
-                        {recipeItems.length === 0 ? (
-                          <span className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                            No recipe linked (unlimited unless marked unavailable)
+                      </div>
+                      <span
+                        className="shrink-0 rounded-full px-2.5 py-0.5 text-[0.6875rem] font-bold tabular-nums"
+                        style={{
+                          backgroundColor: isSoldOut
+                            ? 'var(--signal-danger-bg)'
+                            : isLow
+                              ? 'var(--signal-preparing-bg)'
+                              : 'var(--signal-ready-bg)',
+                          color: isSoldOut
+                            ? 'var(--signal-danger)'
+                            : isLow
+                              ? 'var(--signal-preparing)'
+                              : 'var(--signal-ready)'
+                        }}
+                      >
+                        {max === null ? 'Unbounded' : max === 0 ? 'Sold Out (0)' : `${max} left`}
+                      </span>
+                    </div>
+
+                    {recipeItems.length === 0 ? (
+                      <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                        No BoM rules linked yet
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {availability.ingredientBreakdowns.map((ing) => (
+                          <span
+                            key={`${ing.ingredientCode}-${ing.unit}`}
+                            className="inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[0.75rem]"
+                            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                          >
+                            <IngredientThumb
+                              itemCode={ing.ingredientCode}
+                              name={ing.ingredientName}
+                              imagePath={itemMetaByCode.get(ing.ingredientCode)?.imagePath}
+                              size="sm"
+                            />
+                            <span className="truncate">
+                              {ing.ingredientName}: {ing.requiredPerServing} {ing.unit}
+                            </span>
                           </span>
-                        ) : (
-                          <div className="flex flex-wrap gap-1.5">
-                            {availability.ingredientBreakdowns.map((ing) => (
-                              <span
-                                key={`${ing.ingredientCode}-${ing.unit}`}
-                                className="rounded-lg border px-2 py-0.5 text-[0.75rem]"
-                                style={{
-                                  borderColor: 'var(--border-subtle)',
-                                  backgroundColor: 'var(--bg-subtle)'
-                                }}
-                              >
-                                <code>{ing.ingredientCode}</code>: {ing.requiredPerServing}{' '}
-                                {ing.unit} ({ing.availableQuantity ?? 0} avail)
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 pr-3 align-top text-right">
-                        <span
-                          className="inline-flex items-center rounded-full px-2.5 py-1 text-[0.75rem] font-bold tabular-nums"
-                          style={{ backgroundColor: statusBg, color: statusColor }}
-                        >
-                          {max === null
-                            ? 'Unbounded'
-                            : max === 0
-                              ? '0 (Sold Out)'
-                              : `${max} servings`}
-                        </span>
-                        {availability.limitingIngredientName ? (
-                          <div className="mt-1 text-[0.6875rem]" style={{ color: 'var(--text-secondary)' }}>
-                            Limited by {availability.limitingIngredientName}
-                          </div>
+                        ))}
+                        {modifierRuleCount > 0 ? (
+                          <span
+                            className="rounded-lg px-2 py-0.5 text-[0.75rem] font-semibold"
+                            style={{ backgroundColor: 'var(--accent-tint)', color: 'var(--accent-primary)' }}
+                          >
+                            +{modifierRuleCount} modifier rule{modifierRuleCount === 1 ? '' : 's'}
+                          </span>
                         ) : null}
-                      </td>
-                      <td className="py-3 align-top text-right">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => openRecipeModal(product)}
-                        >
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Edit Recipe</span>
-                        </Button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <div
+                    className="flex items-center justify-between gap-2 border-t pt-2.5"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDetailRowProductId(product.id);
+                      }}
+                      className="inline-flex items-center gap-1 text-[0.75rem] font-medium cursor-pointer hover:underline"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>View Full BoM</span>
+                    </button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openRecipeModal(product);
+                      }}
+                    >
+                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Edit BoM</span>
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
+
+      {/* Full-Detail BoM Popup on Card Click */}
+      {(() => {
+        const detailRow = detailRowProductId
+          ? computedRows.find((r) => r.product.id === detailRowProductId) ?? null
+          : null;
+        return (
+          <ModalDialog
+            open={Boolean(detailRow)}
+            onOpenChange={(open) => {
+              if (!open) setDetailRowProductId(null);
+            }}
+            title={detailRow ? `${detailRow.product.name} · Full BoM Detail` : 'Full BoM Detail'}
+            description="Complete base recipe, per-serving USD ingredient cost, live branch stock, and modifier override rules."
+            maxWidthClass="max-w-2xl"
+          >
+            {detailRow ? (
+              <div className="space-y-4">
+                <div
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                >
+                  <div className="flex items-center gap-3">
+                    <DrinkImage
+                      src={detailRow.product.imagePath ?? null}
+                      alt={detailRow.product.name}
+                      className="h-14 w-14 rounded-2xl"
+                      compact
+                    />
+                    <div>
+                      <div className="text-[1rem] font-bold">{detailRow.product.name}</div>
+                      <div className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                        {detailRow.product.categoryName} · {formatUsdCents(detailRow.product.basePriceCents)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                      Branch Makeable
+                    </div>
+                    <div className="text-[1.125rem] font-extrabold tabular-nums">
+                      {detailRow.availability.servingsRemaining === null
+                        ? 'Unbounded'
+                        : `${detailRow.availability.servingsRemaining} servings`}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-[0.75rem] font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                    Recipe Rules ({detailRow.recipeItems.length})
+                  </div>
+                  {detailRow.recipeItems.length === 0 ? (
+                    <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                      No BoM rules configured yet for this item.
+                    </p>
+                  ) : (
+                    <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                      {detailRow.recipeItems.map((rule) => {
+                        const meta = itemMetaByCode.get(rule.ingredientCode);
+                        const stockRow = stocks.find((s) => s.ingredientCode === rule.ingredientCode);
+                        const unitCostMicro =
+                          meta?.weightedAvgCostMicroCents || meta?.defaultUnitCostMicroCents || 0;
+                        const servingCostMicro = Math.round(unitCostMicro * rule.quantityPerUnit);
+                        return (
+                          <div
+                            key={rule.id}
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3 text-[0.8125rem]"
+                            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <IngredientThumb
+                                itemCode={rule.ingredientCode}
+                                name={rule.ingredientName}
+                                imagePath={meta?.imagePath}
+                                size="sm"
+                              />
+                              <div className="min-w-0">
+                                <div className="font-semibold">
+                                  {rule.ingredientName}
+                                  {rule.optionValueId ? (
+                                    <span
+                                      className="ml-2 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                                      style={{
+                                        backgroundColor: 'var(--accent-tint)',
+                                        color: 'var(--accent-primary)'
+                                      }}
+                                    >
+                                      Modifier · {(rule.ruleType ?? 'add').replace(/_/g, ' ')}
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className="ml-2 rounded-full px-2 py-0.5 text-[0.6875rem]"
+                                      style={{
+                                        backgroundColor: 'var(--bg-subtle)',
+                                        color: 'var(--text-secondary)'
+                                      }}
+                                    >
+                                      Base
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[0.75rem] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                                  Uses {rule.quantityPerUnit} {rule.unit}
+                                  {rule.scaleFactor ? ` (×${rule.scaleFactor})` : ''} · Stock:{' '}
+                                  {stockRow ? `${stockRow.availableQuantity} ${stockRow.unit}` : '—'}
+                                  {servingCostMicro > 0
+                                    ? ` · Est. ${formatUsdFromMicroCents(servingCostMicro)}/serving`
+                                    : ''}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <Button variant="secondary" onClick={() => setDetailRowProductId(null)}>
+                    Close
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      const prod = detailRow.product;
+                      setDetailRowProductId(null);
+                      openRecipeModal(prod);
+                    }}
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Edit BoM</span>
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </ModalDialog>
+        );
+      })()}
 
       <ModalDialog
         open={Boolean(editingProduct)}
         onOpenChange={(open) => {
           if (!open) setEditingProduct(null);
         }}
-        title={editingProduct ? `Recipe: ${editingProduct.name}` : 'Edit Recipe'}
-        description="Define per-serving ingredient usage so branch stock automatically drives real-time availability."
-        maxWidthClass="max-w-2xl"
+        title={editingProduct ? `BoM Recipe: ${editingProduct.name}` : 'Edit Recipe'}
+        description="Define base ingredients and option-linked swaps/scales so stock reflects every customer choice."
+        maxWidthClass="max-w-3xl"
       >
         {editingProduct ? (
           <div className="space-y-4">
@@ -2281,178 +3418,204 @@ function RecipesAvailabilityTab({
               className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-[0.8125rem]"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
             >
-              <span className="font-semibold">Live Makeable Estimate (This Branch):</span>
+              <span className="font-semibold">Live Base Makeable Estimate:</span>
               <span className="font-extrabold tabular-nums">
                 {modalPreviewAvailability?.servingsRemaining === null ||
                 modalPreviewAvailability?.servingsRemaining === undefined
-                  ? 'No recipe rows (Unbounded)'
-                  : `${modalPreviewAvailability.servingsRemaining} servings${modalPreviewAvailability.limitingIngredientName ? ` (limited by ${modalPreviewAvailability.limitingIngredientName})` : ''}`}
+                  ? 'No base rules'
+                  : `${modalPreviewAvailability.servingsRemaining} servings`}
               </span>
             </div>
 
-            {stocks.length > 0 ? (
-              <div className="flex flex-wrap items-end gap-2">
-                <div className="min-w-[220px] flex-1 space-y-1 text-[0.75rem] font-semibold">
-                  <span>Quick Add Stockroom Ingredient</span>
-                  <AnimatedSelect
-                    aria-label="Select stockroom ingredient to add"
-                    size="sm"
-                    value={selectedStockCode || stocks[0]?.ingredientCode || ''}
-                    onChange={setSelectedStockCode}
-                    options={stocks.map((st) => ({
-                      value: st.ingredientCode,
-                      label: `${st.ingredientName} (${st.availableQuantity} ${st.unit})`
-                    }))}
-                  />
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() =>
-                    addStockIngredientRow(selectedStockCode || stocks[0]?.ingredientCode || '')
-                  }
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Add From Stock</span>
-                </Button>
-              </div>
-            ) : null}
-
-            <div className="space-y-2.5">
+            <div className="max-h-[55vh] space-y-2.5 overflow-y-auto pr-1">
               {draftRows.map((row, idx) => (
                 <div
                   key={idx}
-                  className="grid grid-cols-1 gap-2 rounded-2xl border p-3 sm:grid-cols-12 sm:items-end"
+                  className="space-y-2 rounded-2xl border p-3"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                 >
-                  <div className="space-y-1 sm:col-span-3">
-                    <span className="block text-[0.75rem] font-semibold">Code</span>
-                    <input
-                      value={row.ingredientCode}
-                      onChange={(e) =>
-                        setDraftRows((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, ingredientCode: e.target.value } : item
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 sm:items-end">
+                    <div className="space-y-1 sm:col-span-5">
+                      <span className="block text-[0.75rem] font-semibold">Ingredient</span>
+                      <AnimatedSelect
+                        searchable
+                        size="sm"
+                        aria-label={`BoM ingredient ${idx + 1}`}
+                        value={row.ingredientCode}
+                        onChange={(code) => {
+                          const match = ingredientOptions.find((o) => o.itemCode === code);
+                          setDraftRows((prev) =>
+                            prev.map((item, i) =>
+                              i === idx
+                                ? {
+                                    ...item,
+                                    ingredientCode: code,
+                                    ingredientName: match?.name ?? code,
+                                    unit: match?.unit ?? item.unit
+                                  }
+                                : item
+                            )
+                          );
+                        }}
+                        options={ingredientOptions.map((o) => ({
+                          value: o.itemCode,
+                          label: `${o.name} (${o.unit})`
+                        }))}
+                      />
+                    </div>
+                    <div className="space-y-1 sm:col-span-3">
+                      <span className="block text-[0.75rem] font-semibold">Rule Mechanics</span>
+                      <AnimatedSelect
+                        size="sm"
+                        aria-label={`BoM rule type ${idx + 1}`}
+                        value={row.ruleType}
+                        onChange={(v) =>
+                          setDraftRows((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, ruleType: v as RecipeRuleType } : item))
                           )
-                        )
-                      }
-                      placeholder="espresso_beans"
-                      className="min-h-[38px] w-full rounded-xl border px-2.5 text-[0.8125rem]"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div className="space-y-1 sm:col-span-4">
-                    <span className="block text-[0.75rem] font-semibold">Ingredient Name</span>
-                    <input
-                      value={row.ingredientName}
-                      onChange={(e) =>
-                        setDraftRows((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, ingredientName: e.target.value } : item
+                        }
+                        options={RECIPE_RULE_TYPES.map((rt) => ({
+                          value: rt,
+                          label: rt.replace(/_/g, ' ')
+                        }))}
+                      />
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <span className="block text-[0.75rem] font-semibold">
+                        {row.ruleType === 'scale_group' ? 'Scale Factor' : `Qty (${row.unit})`}
+                      </span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={row.ruleType === 'scale_group' ? row.scaleFactor || '1' : row.quantityPerUnit}
+                        onChange={(e) =>
+                          setDraftRows((prev) =>
+                            prev.map((item, i) =>
+                              i === idx
+                                ? row.ruleType === 'scale_group'
+                                  ? { ...item, scaleFactor: e.target.value }
+                                  : { ...item, quantityPerUnit: e.target.value }
+                                : item
+                            )
                           )
-                        )
-                      }
-                      placeholder="Kampot Espresso Beans"
-                      className="min-h-[38px] w-full rounded-xl border px-2.5 text-[0.8125rem]"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    />
+                        }
+                        className="min-h-[38px] w-full rounded-xl border px-2.5 text-[0.8125rem] tabular-nums"
+                        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                    </div>
+                    <div className="flex justify-end sm:col-span-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setDraftRows((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Button>
+                    </div>
                   </div>
-                  <div className="space-y-1 sm:col-span-2">
-                    <span className="block text-[0.75rem] font-semibold">Per Cup</span>
-                    <input
-                      type="number"
-                      min="0.01"
-                      step="any"
-                      value={row.quantityPerUnit}
-                      onChange={(e) =>
-                        setDraftRows((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, quantityPerUnit: e.target.value } : item
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <span className="block text-[0.6875rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                        Trigger Condition (Base or Option Value)
+                      </span>
+                      <AnimatedSelect
+                        searchable
+                        size="sm"
+                        aria-label={`BoM option trigger ${idx + 1}`}
+                        value={row.optionValueId}
+                        onChange={(v) =>
+                          setDraftRows((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, optionValueId: v } : item))
                           )
-                        )
-                      }
-                      className="tabular-nums min-h-[38px] w-full rounded-xl border px-2.5 text-[0.8125rem]"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div className="space-y-1 sm:col-span-2">
-                    <span className="block text-[0.75rem] font-semibold">Unit</span>
-                    <AnimatedSelect
-                      aria-label={`Recipe row unit ${idx + 1}`}
-                      size="sm"
-                      value={row.unit}
-                      onChange={(val) =>
-                        setDraftRows((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, unit: val as RecipeUnit } : item
+                        }
+                        options={productOptionValueChoices}
+                      />
+                    </div>
+                    <label className="block space-y-1">
+                      <span className="block text-[0.6875rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                        Ingredient Slot (milk, espresso, sweetener, ice…)
+                      </span>
+                      <input
+                        value={row.ingredientSlot}
+                        onChange={(e) =>
+                          setDraftRows((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, ingredientSlot: e.target.value } : item))
                           )
-                        )
-                      }
-                      options={RECIPE_UNITS.map((u) => ({ value: u, label: u }))}
-                    />
-                  </div>
-                  <div className="flex justify-end sm:col-span-1">
-                    <button
-                      type="button"
-                      aria-label={`Remove recipe row ${idx + 1}`}
-                      onClick={() =>
-                        setDraftRows((prev) => prev.filter((_, i) => i !== idx))
-                      }
-                      className="flex h-9 w-9 items-center justify-center rounded-xl cursor-pointer"
-                      style={{ color: 'var(--signal-danger)' }}
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </button>
+                        }
+                        placeholder="Optional slot tag (e.g. milk)"
+                        className="min-h-[38px] w-full rounded-xl border px-2.5 text-[0.8125rem]"
+                        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                    </label>
                   </div>
                 </div>
               ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
               <Button
                 type="button"
                 size="sm"
                 variant="secondary"
-                onClick={() =>
+                onClick={() => {
+                  const def = ingredientOptions[0];
                   setDraftRows((prev) => [
                     ...prev,
-                    { ingredientCode: '', ingredientName: '', unit: 'g', quantityPerUnit: '18' }
-                  ])
-                }
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Add Blank Ingredient Row</span>
-              </Button>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="secondary" onClick={() => setEditingProduct(null)}>
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                loading={saveRecipeMutation.isPending}
-                onClick={() => {
-                  const cleaned = draftRows
-                    .map((r, sortOrder) => ({
-                      ingredientCode: r.ingredientCode.trim(),
-                      ingredientName: r.ingredientName.trim() || r.ingredientCode.trim(),
-                      unit: r.unit,
-                      quantityPerUnit: Number(r.quantityPerUnit),
-                      sortOrder
-                    }))
-                    .filter(
-                      (r) =>
-                        r.ingredientCode.length > 0 &&
-                        Number.isFinite(r.quantityPerUnit) &&
-                        r.quantityPerUnit > 0
-                    );
-                  saveRecipeMutation.mutate({
-                    productId: editingProduct.id,
-                    recipeItems: cleaned
-                  });
+                    {
+                      ingredientCode: def?.itemCode ?? 'espresso_beans',
+                      ingredientName: def?.name ?? 'Kampot Espresso Beans',
+                      unit: def?.unit ?? 'g',
+                      quantityPerUnit: def?.unit === 'ml' ? '150' : def?.unit === 'g' ? '18' : '1',
+                      ruleType: 'add',
+                      optionValueId: '',
+                      ingredientSlot: '',
+                      scaleFactor: ''
+                    }
+                  ]);
                 }}
               >
-                Save Recipe
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Add BoM Rule Row</span>
               </Button>
+              <div className="flex gap-2">
+                <Button type="button" variant="secondary" onClick={() => setEditingProduct(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  loading={saveRecipeMutation.isPending}
+                  onClick={() => {
+                    const cleaned = draftRows
+                      .filter((r) => r.ingredientCode.trim().length > 0)
+                      .map((r, sortOrder) => ({
+                        ingredientCode: r.ingredientCode.trim(),
+                        ingredientName: r.ingredientName.trim() || r.ingredientCode.trim(),
+                        unit: r.unit,
+                        quantityPerUnit:
+                          r.ruleType === 'omit' || r.ruleType === 'scale_group'
+                            ? 0
+                            : Math.max(0.0001, Number(r.quantityPerUnit) || 0),
+                        optionValueId: r.optionValueId ? r.optionValueId : null,
+                        ruleType: r.ruleType,
+                        ingredientSlot: r.ingredientSlot.trim() || null,
+                        scaleFactor:
+                          r.ruleType === 'scale_group' && r.scaleFactor
+                            ? Number(r.scaleFactor)
+                            : null,
+                        sortOrder
+                      }));
+                    saveRecipeMutation.mutate({
+                      productId: editingProduct.id,
+                      recipeItems: cleaned
+                    });
+                  }}
+                >
+                  Save BoM Recipe
+                </Button>
+              </div>
             </div>
           </div>
         ) : null}

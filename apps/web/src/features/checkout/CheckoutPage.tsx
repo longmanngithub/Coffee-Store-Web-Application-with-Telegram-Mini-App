@@ -8,6 +8,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
+  Banknote,
   Check,
   CheckCircle2,
   CreditCard,
@@ -18,6 +19,7 @@ import {
   QrCode,
   RefreshCw,
   ShieldAlert,
+  Tag,
   Ticket
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -374,11 +376,15 @@ export function CheckoutPage() {
   const [contactPhone, setContactPhone] = useState('');
   const [tipCents, setTipCents] = useState<number>(0);
   const [adjustmentCode, setAdjustmentCode] = useState('');
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [appliedPromoCode, setAppliedPromoCode] = useState('');
+  const [promoCodeError, setPromoCodeError] = useState<string | null>(null);
+  const [resolvedDeliveryBranchId, setResolvedDeliveryBranchId] = useState<string | null>(null);
   const [checkoutCurrency, setCheckoutCurrency] = useState<SupportedCurrency>('USD');
   const [guestStarting, setGuestStarting] = useState(false);
   const [importingPhone, setImportingPhone] = useState(false);
   const [activeOrder, setActiveOrder] = useState<OrderDto | null>(null);
-  const [selectedMethod, setSelectedMethod] = useState<'cutluy' | 'stripe' | null>(null);
+  const [selectedMethod, setSelectedMethod] = useState<'cutluy' | 'stripe' | 'cod' | null>(null);
   const [paymentSession, setPaymentSession] = useState<
     PaymentIntentResponseDto | StripeCheckoutSessionResponseDto | null
   >(null);
@@ -391,21 +397,27 @@ export function CheckoutPage() {
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
 
   const trimmedAdjustmentCode = adjustmentCode.trim();
+  const effectiveBranchId =
+    fulfillmentMode === 'delivery' && resolvedDeliveryBranchId
+      ? resolvedDeliveryBranchId
+      : branchId;
   const cartBreakdownQuery = useQuery({
     queryKey: [
       'cart',
       merchantSlug ?? 'kampot-coffee',
-      branchId ?? null,
+      effectiveBranchId ?? null,
       tipCents,
       trimmedAdjustmentCode,
+      appliedPromoCode,
       checkoutCurrency
     ],
     queryFn: async () =>
       (
         await api.cart.get({
-          ...(branchId ? { branchId } : {}),
+          ...(effectiveBranchId ? { branchId: effectiveBranchId } : {}),
           ...(tipCents > 0 ? { tipCents } : {}),
           ...(trimmedAdjustmentCode ? { adjustmentCode: trimmedAdjustmentCode } : {}),
+          ...(appliedPromoCode ? { promoCode: appliedPromoCode } : {}),
           checkoutCurrency
         })
       ).cart,
@@ -426,7 +438,7 @@ export function CheckoutPage() {
   const redemptionPreviewQuery = useQuery({
     queryKey: [
       'loyalty-redemption-preview',
-      branchId ?? null,
+      effectiveBranchId ?? null,
       selectedPassId || null,
       passDrinksToRedeem,
       redeemPointsInput,
@@ -436,7 +448,7 @@ export function CheckoutPage() {
     queryFn: async () => {
       if (typeof api.loyalty?.redemptionPreview !== 'function') return null;
       const res = await api.loyalty.redemptionPreview({
-        ...(branchId ? { branchId } : {}),
+        ...(effectiveBranchId ? { branchId: effectiveBranchId } : {}),
         ...(selectedPassId ? { passId: selectedPassId, passDrinksToRedeem } : {}),
         ...(redeemPointsInput > 0 ? { redeemPoints: redeemPointsInput } : {})
       });
@@ -451,15 +463,20 @@ export function CheckoutPage() {
   });
   const loyaltyPreview = redemptionPreviewQuery.data ?? null;
 
-  const resolvedMethod: 'cutluy' | 'stripe' =
-    selectedMethod ??
-    (activeOrder?.latestPayment?.provider === 'cutluy'
-      ? 'cutluy'
-      : activeOrder?.latestPayment?.provider === 'stripe'
-        ? 'stripe'
-        : providersQuery.data?.cutluy
+  const codAllowedForOrder =
+    activeOrder?.fulfillmentMode === 'delivery' && providersQuery.data?.cod !== false;
+  const resolvedMethod: 'cutluy' | 'stripe' | 'cod' =
+    selectedMethod && (selectedMethod !== 'cod' || codAllowedForOrder)
+      ? selectedMethod
+      : activeOrder?.isCod
+        ? 'cod'
+        : activeOrder?.latestPayment?.provider === 'cutluy'
           ? 'cutluy'
-          : 'stripe');
+          : activeOrder?.latestPayment?.provider === 'stripe'
+            ? 'stripe'
+            : providersQuery.data?.cutluy
+              ? 'cutluy'
+              : 'stripe';
 
   const existingOrderQuery = useQuery({
     queryKey: ['order', existingOrderId],
@@ -548,6 +565,52 @@ export function CheckoutPage() {
     }
   });
 
+  const applyPromoMutation = useMutation({
+    mutationFn: (code: string) =>
+      api.cart.applyPromoCode({
+        code,
+        ...(effectiveBranchId ? { branchId: effectiveBranchId } : {}),
+        ...(tipCents > 0 ? { tipCents } : {}),
+        checkoutCurrency
+      }),
+    onSuccess: (res) => {
+      setAppliedPromoCode(res.code);
+      setPromoCodeInput(res.code);
+      setPromoCodeError(null);
+      qc.setQueryData(
+        [
+          'cart',
+          merchantSlug ?? 'kampot-coffee',
+          effectiveBranchId ?? null,
+          tipCents,
+          trimmedAdjustmentCode,
+          res.code,
+          checkoutCurrency
+        ],
+        res.cart
+      );
+      showToast(`Promo code ${res.code} applied`);
+    },
+    onError: (err) => {
+      setAppliedPromoCode('');
+      setPromoCodeError(err instanceof ApiClientError ? err.message : 'Invalid or expired promo code.');
+    }
+  });
+
+  const confirmCodMutation = useMutation({
+    mutationFn: (orderId: string) => api.payments.confirmCod({ orderId }),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ['cart'] });
+      void qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.setQueryData(['order', res.order.id], res.order);
+      showToast('Cash on Delivery confirmed — kitchen notified!');
+      navigate(toTenant(`/orders/${res.order.id}?placed=1`), { replace: true });
+    },
+    onError: (err) => {
+      setCheckoutError(err instanceof ApiClientError ? err.message : 'Unable to confirm Cash on Delivery.');
+    }
+  });
+
   const savedAddressesQuery = useQuery({
     queryKey: ['customer-addresses'],
     queryFn: async () => (await api.addresses.list()).addresses,
@@ -622,6 +685,15 @@ export function CheckoutPage() {
       Boolean(selectedDeliveryDraft)
   });
 
+  useEffect(() => {
+    if (fulfillmentMode !== 'delivery') {
+      setResolvedDeliveryBranchId(null);
+      return;
+    }
+    const nextBranch = deliveryQuoteQuery.data?.eligible ? deliveryQuoteQuery.data.branchId : null;
+    setResolvedDeliveryBranchId((prev) => (prev === nextBranch ? prev : nextBranch));
+  }, [fulfillmentMode, deliveryQuoteQuery.data?.eligible, deliveryQuoteQuery.data?.branchId]);
+
   const createOrderMutation = useMutation({
     mutationFn: () => {
       const deliveryQuote = deliveryQuoteQuery.data;
@@ -676,6 +748,7 @@ export function CheckoutPage() {
         checkoutCurrency,
         ...(tipCents > 0 ? { tipCents } : {}),
         ...(trimmedAdjustmentCode ? { adjustmentCode: trimmedAdjustmentCode } : {}),
+        ...(appliedPromoCode ? { promoCode: appliedPromoCode } : {}),
         ...(selectedPassId ? { passId: selectedPassId, passDrinksToRedeem } : {}),
         ...(redeemPointsInput > 0 ? { redeemPoints: redeemPointsInput } : {}),
         ...(resolvedCart ? { expectedTotalCents: netExpected } : {})
@@ -691,7 +764,7 @@ export function CheckoutPage() {
         void qc.invalidateQueries({ queryKey: ['cart'] });
         void qc.invalidateQueries({ queryKey: ['orders'] });
         showToast(
-          locale === 'km'
+          locale === 'kh'
             ? 'បានបញ្ជាក់ការកម្ម៉ង់ដោយ Pass ($0.00) ដោយជោគជ័យ!'
             : 'Pass-covered order ($0.00) confirmed — no cash payment needed!'
         );
@@ -998,7 +1071,7 @@ export function CheckoutPage() {
         <div
           role="radiogroup"
           aria-label={t('checkout.fulfillment_mode')}
-          className="grid grid-cols-2 gap-2 rounded-2xl border p-1.5"
+          className="grid grid-cols-2 gap-2 rounded-full border p-1.5"
           style={{
             backgroundColor: 'var(--bg-subtle)',
             borderColor: 'var(--border-subtle)'
@@ -1017,7 +1090,7 @@ export function CheckoutPage() {
                   setCheckoutError(null);
                   setCheckoutErrorCode(null);
                 }}
-                className="min-h-[44px] rounded-xl px-4 py-2 text-[0.875rem] font-bold transition-all cursor-pointer"
+                className="min-h-[44px] rounded-full px-4 py-2 text-[0.875rem] font-bold transition-all cursor-pointer"
                 style={{
                   backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
                   color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
@@ -1063,7 +1136,7 @@ export function CheckoutPage() {
         <ErrorBanner
           title={
             checkoutErrorCode === 'DELIVERY_QUOTE_CHANGED'
-              ? locale === 'km'
+              ? locale === 'kh'
                 ? 'ថ្លៃដឹកជញ្ជូន ឬសាខាត្រូវបានកែប្រែ — សូមពិនិត្យ និងបញ្ជាក់ម្តងទៀត'
                 : 'Delivery quote updated — review and confirm to place order'
               : checkoutErrorCode === 'PRICE_CHANGED_RECONFIRM'
@@ -1280,8 +1353,8 @@ export function CheckoutPage() {
                       color: 'var(--signal-danger)'
                     }}
                   >
-                    {locale === 'km'
-                      ? (deliveryQuoteQuery.data.reasonMessageKm ??
+                    {locale === 'kh'
+                      ? (deliveryQuoteQuery.data.reasonMessageKh ??
                         deliveryQuoteQuery.data.reasonMessageEn ??
                         'ទីតាំងនេះមិនអាចដឹកជញ្ជូនបានទេ។')
                       : (deliveryQuoteQuery.data.reasonMessageEn ??
@@ -1457,9 +1530,76 @@ export function CheckoutPage() {
                   </div>
                 </div>
 
+                <div className="space-y-2 border-t pt-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <label htmlFor="promo-code-input" className="block text-[0.8125rem] font-semibold">
+                    Promo Code
+                  </label>
+                  <div className="flex gap-2">
+                    <div className="relative flex-1">
+                      <Tag
+                        className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2"
+                        style={{ color: 'var(--text-secondary)' }}
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="promo-code-input"
+                        type="text"
+                        maxLength={40}
+                        value={promoCodeInput}
+                        onChange={(e) => {
+                          setPromoCodeInput(e.target.value.toUpperCase());
+                          if (promoCodeError) setPromoCodeError(null);
+                        }}
+                        placeholder="Enter campaign code (e.g. MORNING15)…"
+                        className="min-h-[40px] w-full rounded-xl border pr-3 pl-8.5 text-[0.875rem] uppercase"
+                        style={{
+                          backgroundColor: 'var(--bg-canvas)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)'
+                        }}
+                      />
+                    </div>
+                    {appliedPromoCode && appliedPromoCode === promoCodeInput.trim().toUpperCase() ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setAppliedPromoCode('');
+                          setPromoCodeInput('');
+                          setPromoCodeError(null);
+                        }}
+                      >
+                        Remove
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={!promoCodeInput.trim()}
+                        loading={applyPromoMutation.isPending}
+                        onClick={() => applyPromoMutation.mutate(promoCodeInput.trim())}
+                      >
+                        Apply
+                      </Button>
+                    )}
+                  </div>
+                  {appliedPromoCode ? (
+                    <p className="text-[0.75rem] font-semibold" style={{ color: 'var(--signal-ready)' }}>
+                      Promo code {appliedPromoCode} active
+                    </p>
+                  ) : null}
+                  {promoCodeError ? (
+                    <p className="text-[0.75rem]" style={{ color: 'var(--signal-danger)' }}>
+                      {promoCodeError}
+                    </p>
+                  ) : null}
+                </div>
+
                 <div className="space-y-1">
                   <label htmlFor="adjustment-code" className="block text-[0.8125rem] font-semibold">
-                    Approved Adjustment / Promo Code
+                    Approved Adjustment Code
                   </label>
                   <input
                     id="adjustment-code"
@@ -1478,7 +1618,8 @@ export function CheckoutPage() {
                 </div>
 
                 {cart.pricingBreakdown &&
-                (cart.pricingBreakdown.manualDiscountCents > 0 ||
+                ((cart.pricingBreakdown.menuDiscountCents ?? 0) > 0 ||
+                  cart.pricingBreakdown.manualDiscountCents > 0 ||
                   cart.pricingBreakdown.serviceChargeCents > 0 ||
                   cart.pricingBreakdown.exclusiveTaxCents > 0 ||
                   cart.pricingBreakdown.inclusiveTaxCents > 0 ||
@@ -1500,6 +1641,17 @@ export function CheckoutPage() {
                             ? 'FREE ($0.00)'
                             : `+${formatUsdCents(deliveryQuote.deliveryFeeCents)}`}
                         </span>
+                      </div>
+                    ) : null}
+                    {(cart.pricingBreakdown.menuDiscountCents ?? 0) > 0 ? (
+                      <div className="flex justify-between font-semibold" style={{ color: 'var(--signal-ready)' }}>
+                        <span>
+                          Menu Discount
+                          {cart.pricingBreakdown.appliedMenuDiscounts?.length
+                            ? ` (${cart.pricingBreakdown.appliedMenuDiscounts.map((d) => d.name).join(', ')})`
+                            : ''}
+                        </span>
+                        <span>-{formatUsdCents(cart.pricingBreakdown.menuDiscountCents!)}</span>
                       </div>
                     ) : null}
                     {cart.pricingBreakdown.manualDiscountCents > 0 ? (
@@ -1725,7 +1877,7 @@ export function CheckoutPage() {
             </div>
           ) : null}
 
-          {/* Step 2: Payment Method Selector + CutLuy KHQR or Stripe Sandbox */}
+          {/* Step 2: Payment Method Selector + CutLuy KHQR, Cash on Delivery, or Stripe Sandbox */}
           {activeOrder ? (
             <div className="space-y-5">
               {/* Payment Method Switcher */}
@@ -1733,7 +1885,11 @@ export function CheckoutPage() {
                 <div className="text-[0.8125rem] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   Choose Payment Method
                 </div>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2" role="radiogroup" aria-label="Payment method">
+                <div
+                  className={`grid grid-cols-1 gap-2.5 ${codAllowedForOrder ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}
+                  role="radiogroup"
+                  aria-label="Payment method"
+                >
                   <button
                     type="button"
                     role="radio"
@@ -1779,6 +1935,53 @@ export function CheckoutPage() {
                     </div>
                   </button>
 
+                  {codAllowedForOrder ? (
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={resolvedMethod === 'cod'}
+                      onClick={() => {
+                        setSelectedMethod('cod');
+                        setCheckoutError(null);
+                      }}
+                      className="flex items-start gap-3 rounded-2xl border p-3.5 text-left transition-all cursor-pointer"
+                      style={{
+                        backgroundColor:
+                          resolvedMethod === 'cod' ? 'var(--accent-tint)' : 'var(--bg-surface)',
+                        borderColor:
+                          resolvedMethod === 'cod' ? 'var(--accent-primary)' : 'var(--border-subtle)'
+                      }}
+                    >
+                      <Banknote
+                        className="mt-0.5 h-5 w-5 shrink-0"
+                        style={{
+                          color:
+                            resolvedMethod === 'cod'
+                              ? 'var(--accent-primary)'
+                              : 'var(--text-secondary)'
+                        }}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[0.9375rem] font-bold">Cash on Delivery</span>
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              color: 'var(--accent-primary)'
+                            }}
+                          >
+                            COD
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                          Pay exact cash to your driver upon delivery handoff.
+                        </p>
+                      </div>
+                    </button>
+                  ) : null}
+
                   <button
                     type="button"
                     role="radio"
@@ -1812,21 +2015,64 @@ export function CheckoutPage() {
                           className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
                           style={{
                             backgroundColor: 'var(--bg-surface)',
-                            color: 'var(--signal-preparing)'
+                            color: 'var(--accent-primary)'
                           }}
                         >
-                          Test Mode
+                          Card
                         </span>
                       </div>
                       <p className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                        Simulated test cards only — no real charge.
+                        Card payment via Stripe Sandbox (counted in ledger).
                       </p>
                     </div>
                   </button>
                 </div>
               </div>
 
-              {resolvedMethod === 'cutluy' ? (
+              {resolvedMethod === 'cod' && codAllowedForOrder ? (
+                <div className="surface-card space-y-4 rounded-3xl p-5 sm:p-6">
+                  <div className="flex items-start gap-3">
+                    <div
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl"
+                      style={{
+                        backgroundColor: 'var(--accent-tint)',
+                        color: 'var(--accent-primary)'
+                      }}
+                    >
+                      <Banknote className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <div className="space-y-1">
+                      <h2 className="text-[1.0625rem] font-bold">Pay Cash on Delivery</h2>
+                      <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
+                        Your order <strong style={{ color: 'var(--text-primary)' }}>{activeOrder.orderNumber}</strong> will enter barista prep &amp; dispatch immediately. Prepare{' '}
+                        <strong className="tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                          {formatUsdCents(activeOrder.totalCents)}
+                        </strong>{' '}
+                        to hand to your driver along with your 4-digit PIN.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-2.5 sm:flex-row">
+                    <Button
+                      type="button"
+                      className="flex-1 rounded-full"
+                      loading={confirmCodMutation.isPending}
+                      loadingLabel="Confirming COD Order…"
+                      onClick={() => confirmCodMutation.mutate(activeOrder.id)}
+                    >
+                      Confirm Cash on Delivery · {formatUsdCents(activeOrder.totalCents)}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="rounded-full"
+                      onClick={() => setConfirmCancelOpen(true)}
+                    >
+                      Cancel Unpaid Order
+                    </Button>
+                  </div>
+                </div>
+              ) : resolvedMethod === 'cutluy' ? (
                 cutluyError ? (
                   <div
                     className="surface-card space-y-3 rounded-2xl border p-5"

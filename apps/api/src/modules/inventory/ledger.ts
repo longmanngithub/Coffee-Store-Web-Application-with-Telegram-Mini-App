@@ -33,6 +33,7 @@ import {
   orderInventoryAllocations,
   orderInventoryRequirements
 } from '../../db/inventoryProcurementSchema.js';
+import { toCacheableImageUrl } from '../../lib/storage.js';
 import {
   categories,
   optionGroups,
@@ -1025,13 +1026,15 @@ export async function snapshotOrderInventoryRequirements(
     const reqs = computeRecipeIngredientRequirements(
       prodRecipes.map((r) => ({
         id: r.id,
-        merchantId: r.merchantId,
         productId: r.productId,
         optionValueId: r.optionValueId,
         ingredientCode: r.ingredientCode,
         ingredientName: r.ingredientName,
         unit: r.unit as RecipeUnit,
         quantityPerUnit: r.quantityPerUnit,
+        ruleType: r.ruleType,
+        ingredientSlot: r.ingredientSlot,
+        scaleFactor: r.scaleFactor,
         sortOrder: r.sortOrder
       })),
       optionQuantities,
@@ -2333,6 +2336,7 @@ export async function loadBranchInventoryLedgerDto(
     ]);
 
   const itemById = new Map(itemRows.map((i) => [i.id, i]));
+  const itemByCode = new Map(itemRows.map((i) => [i.itemCode, i]));
   const lotNumberById = new Map(lotRows.map((l) => [l.id, l.lotNumber]));
 
   const liveEligibleAgg = new Map<string, { onHand: number; reserved: number; count: number }>();
@@ -2351,6 +2355,7 @@ export async function loadBranchInventoryLedgerDto(
 
   const effectiveStocksDto = stocks.map((s) => {
     const agg = liveEligibleAgg.get(s.ingredientCode);
+    const itemMeta = itemByCode.get(s.ingredientCode);
     const onHand = agg && agg.count > 0 ? agg.onHand : s.onHandQuantity;
     const reserved = agg && agg.count > 0 ? agg.reserved : s.reservedQuantity;
     return {
@@ -2364,6 +2369,15 @@ export async function loadBranchInventoryLedgerDto(
       reservedQuantity: reserved,
       availableQuantity: roundQty(Math.max(0, onHand - reserved)),
       isTrackingEnabled: s.isTrackingEnabled,
+      imagePath: itemMeta
+        ? toCacheableImageUrl(itemMeta.imagePath ?? null, 'ingredient', itemMeta.id, itemMeta.updatedAt)
+        : null,
+      itemType: itemMeta?.itemType,
+      reorderPoint: itemMeta?.reorderPoint,
+      parLevel: itemMeta?.parLevel,
+      defaultUnitCostMicroCents: itemMeta?.defaultUnitCostMicroCents,
+      notes: itemMeta?.notes ?? '',
+      allergenTags: itemMeta?.allergenTagsJson ?? [],
       updatedAt: s.updatedAt.toISOString()
     };
   });
@@ -2413,7 +2427,7 @@ export async function loadBranchInventoryLedgerDto(
     merchantId: i.merchantId,
     itemCode: i.itemCode,
     name: i.name,
-    nameKm: i.nameKm,
+    nameKh: i.nameKh,
     itemType: i.itemType,
     baseUnit: i.baseUnit,
     reorderPoint: i.reorderPoint,
@@ -2421,6 +2435,9 @@ export async function loadBranchInventoryLedgerDto(
     defaultUnitCostMicroCents: i.defaultUnitCostMicroCents,
     weightedAvgCostMicroCents: i.weightedAvgCostMicroCents,
     costStatus: i.costStatus as InventoryCostStatus,
+    imagePath: toCacheableImageUrl(i.imagePath ?? null, 'ingredient', i.id, i.updatedAt),
+    notes: i.notes ?? '',
+    allergenTags: i.allergenTagsJson ?? [],
     isLotTracked: i.isLotTracked,
     isActive: i.isActive,
     updatedAt: i.updatedAt.toISOString()

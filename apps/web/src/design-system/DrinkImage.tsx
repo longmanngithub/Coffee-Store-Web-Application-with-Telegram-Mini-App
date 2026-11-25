@@ -1,13 +1,18 @@
 import { useEffect, useState } from 'react';
+import { EntityPlaceholderIcon, type PlaceholderEntityKind } from './MediaPlaceholders.js';
 
 export function DrinkImage({
   src,
   alt,
-  className = ''
+  className = '',
+  compact = false,
+  kind
 }: {
   src: string | null | undefined;
   alt: string;
   className?: string;
+  compact?: boolean;
+  kind?: PlaceholderEntityKind;
 }) {
   const [failed, setFailed] = useState(false);
 
@@ -19,15 +24,19 @@ export function DrinkImage({
     return (
       <div
         className={`relative overflow-hidden rounded-2xl ${className}`}
-        style={{ backgroundColor: 'var(--bg-product-tile)' }}
+        style={{ backgroundColor: 'var(--bg-subtle)' }}
       >
         <img
           src={src}
           alt={alt}
           loading="lazy"
           decoding="async"
-          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
           onError={() => setFailed(true)}
+          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+        />
+        <span
+          className="pointer-events-none absolute inset-0 rounded-2xl ring-1 ring-inset ring-black/5 dark:ring-white/5"
+          aria-hidden="true"
         />
       </div>
     );
@@ -44,23 +53,17 @@ export function DrinkImage({
       role="img"
       aria-label={alt}
     >
-      <svg
-        viewBox="0 0 48 48"
-        className="h-10 w-10 fill-none stroke-current opacity-70"
-        strokeWidth="1.5"
-        aria-hidden="true"
-      >
-        <path d="M13 20h18v8a9 9 0 0 1-18 0v-8Z" />
-        <path d="M31 21h3.5a3.5 3.5 0 0 1 0 7H31" />
-        <path d="M11 37h22" strokeLinecap="round" />
-        <path
-          d="M19 12c0 2 1.8 2.5 1.8 4.2M25 11.5c0 2 1.8 2.5 1.8 4.2"
-          strokeLinecap="round"
-        />
-      </svg>
-      <span className="mt-2 px-3 text-center text-[0.75rem] font-medium opacity-75">
-        {alt}
-      </span>
+      <EntityPlaceholderIcon
+        kind={kind}
+        hint={alt}
+        iconSizeClass={compact ? 'h-5 w-5' : 'h-9 w-9'}
+        label={alt}
+      />
+      {!compact ? (
+        <span className="pointer-events-none absolute bottom-2 left-2 right-2 truncate text-center text-[0.6875rem] font-medium opacity-75">
+          {alt}
+        </span>
+      ) : null}
     </div>
   );
 }

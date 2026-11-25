@@ -10,6 +10,7 @@ import {
   Snowflake
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import {
   ALLERGEN_TAG_LABELS,
@@ -349,7 +350,7 @@ export function DrinkDetailPage() {
   }
 
   return (
-    <div className="space-y-5 pb-28 md:pb-6">
+    <div className="space-y-5 pb-28">
       {!isTelegram ? (
         <div>
           <Link
@@ -422,7 +423,17 @@ export function DrinkDetailPage() {
                   <span>{product.availabilityWindowLabel}</span>
                 </span>
               ) : null}
-              {product.activePriceLabel ? (
+              {product.activeDiscount ? (
+                <span
+                  className="rounded-full px-2.5 py-0.5 text-[0.75rem] font-bold"
+                  style={{
+                    backgroundColor: 'var(--signal-ready-bg)',
+                    color: 'var(--signal-ready)'
+                  }}
+                >
+                  {product.activeDiscount.badgeLabel}
+                </span>
+              ) : product.activePriceLabel ? (
                 <span
                   className="rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold"
                   style={{
@@ -533,13 +544,29 @@ export function DrinkDetailPage() {
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="space-y-1">
-                <span
-                  key={unitTotalCents}
-                  className="animate-pop tabular-nums inline-block text-[1.375rem] font-extrabold"
-                  style={{ color: 'var(--price-accent)' }}
-                >
-                  {formatUsdCents(unitTotalCents)}
-                </span>
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span
+                    key={unitTotalCents}
+                    className="animate-pop tabular-nums inline-block text-[1.375rem] font-extrabold"
+                    style={{ color: 'var(--price-accent)' }}
+                  >
+                    {formatUsdCents(
+                      product.activeDiscount && product.discountedPriceCents != null
+                        ? Math.max(0, unitTotalCents - (product.basePriceCents - product.discountedPriceCents))
+                        : unitTotalCents
+                    )}
+                  </span>
+                  {product.activeDiscount &&
+                  product.discountedPriceCents != null &&
+                  product.discountedPriceCents < product.basePriceCents ? (
+                    <span
+                      className="tabular-nums text-[0.9375rem] line-through"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {formatUsdCents(unitTotalCents)}
+                    </span>
+                  ) : null}
+                </div>
                 {branchId &&
                 effectiveAvailable &&
                 effectiveProduct?.servingsRemaining !== null &&
@@ -587,26 +614,33 @@ export function DrinkDetailPage() {
             onNoteChange={setNote}
           />
 
-          {/* Floating Right-Aligned Add to Cart Pill */}
-          <div className="pointer-events-none fixed bottom-[calc(5.75rem+var(--safe-bottom))] right-4 z-30 md:sticky md:bottom-6 md:right-auto md:flex md:justify-end">
-            <Button
-              className="pointer-events-auto rounded-full px-6 py-3 text-[0.9375rem] shadow-md"
-              disabled={!effectiveAvailable || effectiveMaxOrderable === 0}
-              loading={startingGuest || addMutation.isPending}
-              loadingLabel={editItemId ? 'Updating…' : 'Adding…'}
-              onClick={() => void handleAddToCart()}
-            >
-              {effectiveAvailable && effectiveMaxOrderable > 0
-                ? editItemId
-                  ? `Update Bag · ${formatUsdCents(lineTotalCents)}`
-                  : `Add to Cart · ${formatUsdCents(lineTotalCents)}`
-                : product.hiddenAtBranch
-                  ? 'Not Offered at Branch'
-                  : product.outsideAvailabilityWindow && product.availabilityWindowLabel
-                    ? `Available ${product.availabilityWindowLabel}`
-                    : 'Currently Sold Out'}
-            </Button>
-          </div>
+          {/* Viewport-Fixed Floating Add to Cart Pill (portaled to body so transforms never trap it) */}
+          {(() => {
+            const floatingPill = (
+              <div className="pointer-events-none fixed bottom-[calc(5.25rem+var(--safe-bottom))] right-4 z-40 md:bottom-6 md:right-8">
+                <Button
+                  className="pointer-events-auto rounded-full px-6 py-3 text-[0.9375rem] shadow-lg transition-transform hover:scale-[1.02] active:scale-[0.98]"
+                  disabled={!effectiveAvailable || effectiveMaxOrderable === 0}
+                  loading={startingGuest || addMutation.isPending}
+                  loadingLabel={editItemId ? 'Updating…' : 'Adding…'}
+                  onClick={() => void handleAddToCart()}
+                >
+                  {effectiveAvailable && effectiveMaxOrderable > 0
+                    ? editItemId
+                      ? `Update Bag · ${formatUsdCents(lineTotalCents)}`
+                      : `Add to Cart · ${formatUsdCents(lineTotalCents)}`
+                    : product.hiddenAtBranch
+                      ? 'Not Offered at Branch'
+                      : product.outsideAvailabilityWindow && product.availabilityWindowLabel
+                        ? `Available ${product.availabilityWindowLabel}`
+                        : 'Currently Sold Out'}
+                </Button>
+              </div>
+            );
+            return typeof document !== 'undefined'
+              ? createPortal(floatingPill, document.body)
+              : floatingPill;
+          })()}
         </div>
       </div>
     </div>

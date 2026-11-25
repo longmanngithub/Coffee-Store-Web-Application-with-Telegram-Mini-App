@@ -17,18 +17,24 @@ import {
 } from './seedInventory.js';
 import { seedDomain5LoyaltyDefaults } from '../modules/loyalty/service.js';
 import { seedDomain6Defaults } from '../modules/staffOps/helpers.js';
-import { merchantDeliveryDefaults } from './deliveryLogisticsSchema.js';
+import { seedDemoData } from './seedDemoData.js';
+import {
+  branchDeliveryConfigs,
+  branchDeliveryZones,
+  merchantDeliveryDefaults
+} from './deliveryLogisticsSchema.js';
 import {
   productBundles,
   productBundleSlotItems,
-  productBundleSlots,
-  storefrontCollections
+  productBundleSlots
 } from './catalogRecipesSchema.js';
 import {
   DEFAULT_BANNERS_SEED_ASSETS_DIR,
   DEFAULT_DRINKS_SEED_ASSETS_DIR,
   DEFAULT_FOODS_SEED_ASSETS_DIR,
-  findAndReadSeedAssetDataUrl
+  DEFAULT_INGREDIENTS_SEED_ASSETS_DIR,
+  findAndReadSeedAssetDataUrl,
+  seedImagesFromDirectory
 } from './seedImages.js';
 import {
   authAccounts,
@@ -1254,15 +1260,14 @@ export async function seedDatabase(
   await runDomain1Backfill(db);
   await seedDomain5LoyaltyDefaults(db, KAMPOT_MERCHANT_ID);
   await seedDomain6Defaults(db, KAMPOT_MERCHANT_ID);
-  await db
-    .insert(merchantDeliveryDefaults)
-    .values({
-      merchantId: KAMPOT_MERCHANT_ID,
-      deliveryEnabledDefault: false
-    })
-    .onConflictDoNothing({ target: merchantDeliveryDefaults.merchantId });
+  await seedDeliveryDefaultsAndBranches(db);
   await seedCatalogRecipesAndInventoryItems(db, valueIdByKey, productIdBySlug);
-  await seedStorefrontCollectionsAndBundles(db, productIdBySlug);
+  await seedProductBundles(db, productIdBySlug);
+  if (env.NODE_ENV !== 'test') {
+    await seedImagesFromDirectory(db, env, {
+      ingredientsDir: DEFAULT_INGREDIENTS_SEED_ASSETS_DIR
+    });
+  }
   const shouldSeedLedger =
     options.seedRealisticInventory !== undefined
       ? options.seedRealisticInventory
@@ -1272,92 +1277,81 @@ export async function seedDatabase(
       maxBranches: options.maxInventoryBranches
     });
   }
+  if (env.NODE_ENV !== 'test') {
+    await seedDemoData(db, env);
+  }
 }
 
-async function seedStorefrontCollectionsAndBundles(
+async function seedDeliveryDefaultsAndBranches(db: AppDb): Promise<void> {
+  const defaultHours = { open: '06:00', close: '23:00', enabled: true };
+  await db
+    .insert(merchantDeliveryDefaults)
+    .values({
+      merchantId: KAMPOT_MERCHANT_ID,
+      deliveryEnabledDefault: true,
+      defaultHoursJson: defaultHours
+    })
+    .onConflictDoUpdate({
+      target: merchantDeliveryDefaults.merchantId,
+      set: {
+        deliveryEnabledDefault: true,
+        defaultHoursJson: defaultHours,
+        updatedAt: new Date()
+      }
+    });
+
+  const branches = await db
+    .select({ id: pickupLocations.id })
+    .from(pickupLocations)
+    .where(eq(pickupLocations.merchantId, KAMPOT_MERCHANT_ID));
+
+  if (branches.length === 0) return;
+
+  const existingZones = await db
+    .select({ branchId: branchDeliveryZones.branchId })
+    .from(branchDeliveryZones)
+    .where(eq(branchDeliveryZones.merchantId, KAMPOT_MERCHANT_ID));
+  const branchesWithZones = new Set(existingZones.map((z) => z.branchId));
+
+  const now = new Date();
+  for (const branch of branches) {
+    await db
+      .insert(branchDeliveryConfigs)
+      .values({
+        merchantId: KAMPOT_MERCHANT_ID,
+        branchId: branch.id,
+        deliveryEnabled: true,
+        hoursOverrideJson: null,
+        readinessHandoffCheckedAt: now,
+        readinessHandoffCheckedByUserId: 'seed-admin'
+      })
+      .onConflictDoUpdate({
+        target: branchDeliveryConfigs.branchId,
+        set: {
+          deliveryEnabled: true,
+          readinessHandoffCheckedAt: now,
+          updatedAt: now
+        }
+      });
+
+    if (!branchesWithZones.has(branch.id)) {
+      await db.insert(branchDeliveryZones).values({
+        merchantId: KAMPOT_MERCHANT_ID,
+        branchId: branch.id,
+        name: 'Central 5km',
+        zoneType: 'radius_km',
+        radiusKm: 5,
+        priority: 1,
+        isActive: true
+      });
+    }
+  }
+}
+
+async function seedProductBundles(
   db: AppDb,
   productIdBySlug: Map<string, string>
 ): Promise<void> {
-  const resolveIds = (slugs: string[]) =>
-    slugs.map((s) => productIdBySlug.get(s)).filter((id): id is string => Boolean(id));
-
-  const collectionSeeds: Array<{
-    slug: string;
-    title: string;
-    subtitle: string;
-    description: string;
-    productSlugs: string[];
-    sortOrder: number;
-  }> = [
-    {
-      slug: 'kampot-signature-iced',
-      title: 'Kampot Signature Iced Craft',
-      subtitle: 'Shaken espresso, palm sugar crema & tropical botanical coolers.',
-      description: 'Hand-shaken iced espresso and signature Phnom Penh favorites.',
-      productSlugs: [
-        'iced-brown-sugar-espresso',
-        'kampot-palm-sugar-latte',
-        'iced-kampot-pepper-tonic-espresso',
-        'shaken-hazelnut-oat-espresso'
-      ],
-      sortOrder: 1
-    },
-    {
-      slug: 'morning-espresso-ritual',
-      title: 'Morning Espresso Classics',
-      subtitle: 'Small-batch Cambodian roast pulled fresh for early commuters.',
-      description: 'Classic flat whites, velvet cortados, and rich single-origin shots.',
-      productSlugs: ['flat-white', 'cappuccino', 'caffe-latte', 'cortado-gold'],
-      sortOrder: 2
-    },
-    {
-      slug: 'matcha-tea-bar',
-      title: 'Kyoto Matcha & Tea Bar',
-      subtitle: 'Stone-milled ceremonial matcha whisked over oat, crema & pandan.',
-      description: 'Vibrant hot & iced matcha blends crafted for smooth afternoon energy.',
-      productSlugs: [
-        'uji-ceremonial-matcha-latte',
-        'iced-strawberry-foam-matcha',
-        'pandan-creme-matcha-latte',
-        'coconut-cloud-matcha'
-      ],
-      sortOrder: 3
-    },
-    {
-      slug: 'artisan-bakery-pairings',
-      title: 'Artisan Bakery & Bistro',
-      subtitle: 'Flaky French-butter croissants & warm savory melts baked daily.',
-      description: 'Pair your daily brew with warm laminated pastries or hot breakfast.',
-      productSlugs: [
-        'french-cultured-butter-croissant',
-        'dark-cacao-baton-pain-au-chocolat',
-        'smoked-bacon-gouda-ciabatta',
-        'toasted-almond-frangipane-croissant'
-      ],
-      sortOrder: 4
-    }
-  ];
-
-  for (const col of collectionSeeds) {
-    const productIds = resolveIds(col.productSlugs);
-    if (productIds.length === 0) continue;
-    await db
-      .insert(storefrontCollections)
-      .values({
-        merchantId: KAMPOT_MERCHANT_ID,
-        slug: col.slug,
-        title: col.title,
-        subtitle: col.subtitle,
-        description: col.description,
-        heroImagePath: null,
-        productIdsJson: productIds,
-        status: 'published',
-        sortOrder: col.sortOrder
-      })
-      .onConflictDoNothing({
-        target: [storefrontCollections.merchantId, storefrontCollections.slug]
-      });
-  }
 
   const bundleSeeds: Array<{
     slug: string;

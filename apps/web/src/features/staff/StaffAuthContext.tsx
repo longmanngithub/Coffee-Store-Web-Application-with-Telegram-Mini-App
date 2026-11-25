@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { StaffUserDto } from '@coffee/shared';
-import { api } from '../../lib/apiClient.js';
+import { api, ApiClientError } from '../../lib/apiClient.js';
 import { authClient, toApiClientError } from '../../lib/authClient.js';
 
 interface StaffAuthContextValue {
@@ -58,6 +58,9 @@ export function StaffAuthProvider({ children }: { children: ReactNode }) {
       setStaff(res.staff);
       return res.staff;
     } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'MFA_REQUIRED') {
+        throw err;
+      }
       await authClient.signOut().catch(() => {});
       setStaff(null);
       throw err;

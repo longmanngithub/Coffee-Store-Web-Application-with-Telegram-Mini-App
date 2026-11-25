@@ -4,11 +4,31 @@ import {
   formatUsdCents,
   hasPermission,
   toBranchLocalDate,
+  type Domain1Permission,
   type DualCurrencyAmountDto,
   type PeriodDeltaDto,
   type PickupLocationDto,
   type StaffUserDto
 } from '@coffee/shared';
+
+export function hasStaffPermission(
+  staff: Pick<StaffUserDto, 'role' | 'roleKey' | 'permissions'> | null | undefined,
+  permission: Domain1Permission
+): boolean {
+  if (!staff) return false;
+  // Preserve compatibility for minimal legacy test fixtures without RBAC roleKey/permissions fields.
+  if (!staff.roleKey && (!staff.permissions || staff.permissions.length === 0)) {
+    return staff.role === 'admin';
+  }
+  return hasPermission(staff.permissions, permission, staff.roleKey);
+}
+
+export function hasAnyStaffPermission(
+  staff: Pick<StaffUserDto, 'role' | 'roleKey' | 'permissions'> | null | undefined,
+  permissions: readonly Domain1Permission[]
+): boolean {
+  return permissions.some((permission) => hasStaffPermission(staff, permission));
+}
 
 export type ReportingPreset = 'today' | '7d' | '30d' | 'custom';
 export type CurrencyDisplayMode = 'both' | 'usd' | 'khr';

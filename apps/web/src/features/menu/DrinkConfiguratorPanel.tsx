@@ -745,7 +745,7 @@ export function DrinkConfiguratorPanel({
                       <div
                         role="group"
                         aria-label={`${val.label} quantity`}
-                        className="flex min-h-[52px] shrink-0 items-center gap-1 rounded-2xl border px-1.5"
+                        className="flex min-h-[48px] shrink-0 items-center gap-1 rounded-full border px-1.5"
                         style={{
                           backgroundColor: 'var(--accent-tint)',
                           borderColor: 'var(--accent-primary)'
@@ -756,7 +756,7 @@ export function DrinkConfiguratorPanel({
                           aria-label={`Less ${val.code}`}
                           disabled={optionQty <= 1}
                           onClick={() => onOptionQuantityChange(val.id, -1, maxQty)}
-                          className="flex h-9 w-9 items-center justify-center rounded-xl transition-colors hover:bg-black/5 disabled:opacity-40 cursor-pointer"
+                          className="flex h-9 w-9 items-center justify-center rounded-full transition-colors hover:bg-black/5 disabled:opacity-40 cursor-pointer"
                           style={{ color: 'var(--accent-primary)' }}
                         >
                           <Minus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -772,7 +772,7 @@ export function DrinkConfiguratorPanel({
                           aria-label={`More ${val.code}`}
                           disabled={optionQty >= maxQty}
                           onClick={() => onOptionQuantityChange(val.id, 1, maxQty)}
-                          className="flex h-9 w-9 items-center justify-center rounded-xl transition-colors hover:bg-black/5 disabled:opacity-40 cursor-pointer"
+                          className="flex h-9 w-9 items-center justify-center rounded-full transition-colors hover:bg-black/5 disabled:opacity-40 cursor-pointer"
                           style={{ color: 'var(--accent-primary)' }}
                         >
                           <Plus className="h-3.5 w-3.5" aria-hidden="true" />

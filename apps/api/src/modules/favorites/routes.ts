@@ -33,7 +33,7 @@ export function registerFavoritesRoutes(
   async function buildFavoritesList(
     merchantId: string,
     customerId: string,
-    locale: 'en' | 'km',
+    locale: 'en' | 'kh',
     branchId?: string
   ): Promise<CustomerFavoriteDto[]> {
     const rows = await db

@@ -1,8 +1,9 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   Award,
   CalendarClock,
+  CheckCircle2,
   CheckSquare,
   Clock,
   DollarSign,
@@ -12,8 +13,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { hasPermission } from '@coffee/shared';
 import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
+import { Button } from '../../design-system/Button.js';
 import { EmptyState } from '../../design-system/Feedback.js';
-import { StaffInventorySkeleton } from '../../design-system/PageSkeletons.js';
+import { PageTransition } from '../../design-system/MotionPrimitives.js';
+import { StaffOperationsSkeleton } from '../../design-system/PageSkeletons.js';
+import { StaffPageHeader, StaffSubTabs } from '../../design-system/StaffLayoutPrimitives.js';
+import { useToast } from '../../design-system/ToastContext.js';
 import { api } from '../../lib/apiClient.js';
 import { useI18n } from '../../lib/i18n.js';
 import { useStaffAuth } from './StaffAuthContext.js';
@@ -109,8 +114,33 @@ export function StaffOperationsPage() {
       ? requestedTab
       : tabs[0]?.id ?? 'my_shift';
 
+  const qc = useQueryClient();
+  const { showToast } = useToast();
+  const signoffQuery = useQuery({
+    queryKey: ['staff-ops-signoff'],
+    queryFn: () =>
+      api.staffOps.getSignoff().catch(() => ({
+        signoff: { status: 'staging' as const, signedOffAt: null, signedOffBy: null }
+      })),
+    retry: false
+  });
+  const approveSignoffMutation = useMutation({
+    mutationFn: () => api.staffOps.updateSignoff({ status: 'approved' }),
+    onSuccess: (res) => {
+      qc.setQueryData(['staff-ops-signoff'], res);
+      void qc.invalidateQueries({ queryKey: ['staff-ops-signoff'] });
+      void qc.invalidateQueries({ queryKey: ['staff-ops-policy'] });
+      showToast('HR & Finance sign-off recorded. Live operations enabled.');
+    },
+    onError: (err) => {
+      showToast(err instanceof Error ? err.message : 'Unable to record sign-off', 'error');
+    }
+  });
+  const isOpsApproved = signoffQuery.data?.signoff.status === 'approved';
+  const canSignOffOps = canManagePayroll || canManageSchedules;
+
   if (branchesQuery.isLoading) {
-    return <StaffInventorySkeleton />;
+    return <StaffOperationsSkeleton />;
   }
 
   if (!canSelfAccess || tabs.length === 0) {
@@ -123,85 +153,89 @@ export function StaffOperationsPage() {
   }
 
   return (
-    <div className="min-w-0 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="font-display text-[1.625rem] font-semibold tracking-tight">
-            {t('ops.title')}
-          </h1>
-          <p className="mt-1 text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-            Scheduling, branch attendance, payroll exports, checklists & equipment maintenance.
-          </p>
-        </div>
-
-        <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
-          <label
-            htmlFor="ops-branch-selector"
-            className="shrink-0 text-[0.8125rem] font-semibold"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            Branch
-          </label>
-          <div className="min-w-[220px] flex-1 sm:flex-initial">
-            <AnimatedSelect
-              id="ops-branch-selector"
-              searchable
-              disabled={isBranchLocked}
-              aria-label="Branch"
-              value={activeBranchId}
-              onChange={(val) => {
-                setSelectedBranchId(val);
-                staffBranch?.setActiveBranchId(val);
-              }}
-              options={accessibleBranches.map((b) => ({ value: b.id, label: b.name }))}
-            />
+    <PageTransition className="min-w-0 space-y-6">
+      <StaffPageHeader
+        title={t('ops.title')}
+        subtitle="Scheduling, branch attendance, payroll exports, checklists & equipment maintenance."
+        actions={
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2.5 sm:w-auto">
+            {isOpsApproved ? (
+              <span
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-[0.75rem] font-semibold"
+                style={{
+                  backgroundColor: 'var(--signal-ready-bg)',
+                  color: 'var(--signal-ready)'
+                }}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>HR &amp; Finance Live</span>
+              </span>
+            ) : null}
+            <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+              <label
+                htmlFor="ops-branch-selector"
+                className="shrink-0 text-[0.8125rem] font-semibold"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Branch
+              </label>
+              <div className="min-w-[220px] flex-1 sm:flex-initial">
+                <AnimatedSelect
+                  id="ops-branch-selector"
+                  searchable
+                  disabled={isBranchLocked}
+                  aria-label="Branch"
+                  value={activeBranchId}
+                  onChange={(val) => {
+                    setSelectedBranchId(val);
+                    staffBranch?.setActiveBranchId(val);
+                  }}
+                  options={accessibleBranches.map((b) => ({ value: b.id, label: b.name }))}
+                />
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
+        }
+      />
 
-      {/* Explicit Staging Fixture Disclaimer */}
-      <div
-        role="note"
-        className="flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-[0.8125rem]"
-        style={{
-          borderColor: 'var(--signal-preparing)',
-          backgroundColor: 'var(--signal-preparing-bg)',
-          color: 'var(--text-primary)'
-        }}
-      >
-        <AlertTriangle
-          className="mt-0.5 h-4 w-4 shrink-0"
-          style={{ color: 'var(--signal-preparing)' }}
-          aria-hidden="true"
-        />
-        <span>{t('ops.staging_banner')}</span>
-      </div>
-
-      {/* Sub-navigation Tabs */}
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('ops.title')}>
-        {tabs.map((tab) => {
-          const Icon = tab.icon;
-          const active = tab.id === activeTab;
-          return (
-            <button
-              key={tab.id}
+      {!isOpsApproved ? (
+        <div
+          role="note"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-[0.8125rem]"
+          style={{
+            borderColor: 'var(--signal-preparing)',
+            backgroundColor: 'var(--signal-preparing-bg)',
+            color: 'var(--text-primary)'
+          }}
+        >
+          <div className="flex min-w-0 items-start gap-2.5">
+            <AlertTriangle
+              className="mt-0.5 h-4 w-4 shrink-0"
+              style={{ color: 'var(--signal-preparing)' }}
+              aria-hidden="true"
+            />
+            <span>{t('ops.staging_banner')}</span>
+          </div>
+          {canSignOffOps ? (
+            <Button
               type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setSearchParams({ tab: tab.id })}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl border px-4 text-[0.875rem] font-semibold transition-colors cursor-pointer"
-              style={{
-                borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
-                backgroundColor: active ? 'var(--accent-primary)' : 'var(--bg-surface)',
-                color: active ? 'var(--on-accent, #ffffff)' : 'var(--text-primary)'
-              }}
+              size="sm"
+              loading={approveSignoffMutation.isPending}
+              onClick={() => approveSignoffMutation.mutate()}
             >
-              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Approve HR &amp; Finance Go-Live</span>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <StaffSubTabs
+        tabs={tabs}
+        activeTab={activeTab}
+        onChange={(id) => setSearchParams({ tab: id })}
+        ariaLabel={t('ops.title')}
+      />
 
       {activeTab === 'my_shift' ? <MyShiftAndKioskTab activeBranchId={activeBranchId} /> : null}
       {activeTab === 'schedules' && canManageSchedules ? (
@@ -219,6 +253,6 @@ export function StaffOperationsPage() {
       {activeTab === 'maintenance' && canManageMaintenance ? (
         <MaintenanceTab activeBranchId={activeBranchId} />
       ) : null}
-    </div>
+    </PageTransition>
   );
 }

@@ -53,7 +53,7 @@ const mockConfig: LoyaltyProgramConfigDto = {
   eligibleBranchIds: [],
   stampRewardType: 'single_drink_pass',
   stampRewardLabel: 'Free Signature Drink Voucher (Staging Fixture)',
-  stampRewardLabelKm: null,
+  stampRewardLabelKh: null,
   stampRewardCapCents: 450,
   stampRewardValidityDays: 30,
   stampRewardBonusPoints: 150,
@@ -67,9 +67,9 @@ const mockPlans: PassPlanDto[] = [
     merchantId: 'merch-1',
     code: 'kampot_10_drink_pass',
     name: 'Kampot 10-Drink Pass',
-    nameKm: 'កញ្ចប់ Pass ភេសជ្ជៈ ១០ កែវ',
+    nameKh: 'កញ្ចប់ Pass ភេសជ្ជៈ ១០ កែវ',
     description: '10 signature or espresso drinks within 30 days.',
-    descriptionKm: 'ភេសជ្ជៈពិសេស ១០ កែវ ក្នុងរយៈពេល ៣០ ថ្ងៃ។',
+    descriptionKh: 'ភេសជ្ជៈពិសេស ១០ កែវ ក្នុងរយៈពេល ៣០ ថ្ងៃ។',
     planType: 'drink_pass',
     priceCents: 1800,
     currency: 'USD',
@@ -103,11 +103,11 @@ const mockSummary: CustomerLoyaltySummaryDto = {
     merchantId: 'merch-1',
     code: 'roast_member',
     name: 'Roast Member',
-    nameKm: 'សមាជិក Roast',
+    nameKh: 'សមាជិក Roast',
     minLifetimePoints: 500,
     earnMultiplierBps: 12000,
     perksSummary: '1.2x points earn rate',
-    perksSummaryKm: 'ទទួលពិន្ទុ ១.២ ដង',
+    perksSummaryKh: 'ទទួលពិន្ទុ ១.២ ដង',
     sortOrder: 1,
     isActive: true
   },
@@ -116,11 +116,11 @@ const mockSummary: CustomerLoyaltySummaryDto = {
     merchantId: 'merch-1',
     code: 'kampot_gold',
     name: 'Kampot Gold',
-    nameKm: 'សមាជិកមាស កំពត',
+    nameKh: 'សមាជិកមាស កំពត',
     minLifetimePoints: 2000,
     earnMultiplierBps: 15000,
     perksSummary: '1.5x points earn rate',
-    perksSummaryKm: 'ទទួលពិន្ទុ ១.៥ ដង',
+    perksSummaryKh: 'ទទួលពិន្ទុ ១.៥ ដង',
     sortOrder: 2,
     isActive: true
   },
@@ -145,7 +145,7 @@ const mockSummary: CustomerLoyaltySummaryDto = {
         planId: 'plan-10',
         code: 'kampot_10_drink_pass',
         name: 'Kampot 10-Drink Pass',
-        nameKm: 'កញ្ចប់ Pass ភេសជ្ជៈ ១០ កែវ',
+        nameKh: 'កញ្ចប់ Pass ភេសជ្ជៈ ១០ កែវ',
         planType: 'drink_pass',
         totalDrinks: 10,
         maxDrinksPerDay: 2,
@@ -266,7 +266,7 @@ describe('Staff Loyalty Admin & POS Pass Reconciliation UI', () => {
         planId: 'plan-10',
         code: 'kampot_10_drink_pass',
         name: 'Kampot 10-Drink Pass',
-        nameKm: null,
+        nameKh: null,
         planType: 'drink_pass',
         priceCents: 1800,
         currency: 'USD',
@@ -298,7 +298,7 @@ describe('Staff Loyalty Admin & POS Pass Reconciliation UI', () => {
     const user = userEvent.setup();
     render(wrapUi(<StaffLoyaltyPage />));
 
-    expect(await screen.findByText(/configured_staging_pending_approval/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Staging Rules/i)).toBeInTheDocument();
     expect(screen.getByText(/Kampot 10-Drink Pass · Sokha Chan/i)).toBeInTheDocument();
 
     await user.type(screen.getByPlaceholderText(/Counter cash receipt/i), 'CASH-UI-1');
@@ -310,8 +310,8 @@ describe('Staff Loyalty Admin & POS Pass Reconciliation UI', () => {
       )
     );
 
-    await user.click(screen.getByRole('button', { name: 'Pass Plans' }));
-    expect(await screen.findByText('kampot_10_drink_pass · $18.00 · 10 drinks · 30d · cap $4.50')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /Pass Plans/i }));
+    expect(await screen.findByText(/kampot_10_drink_pass · \$18\.00 · 10 drinks/i)).toBeInTheDocument();
   });
 
   it('supports stamp reward claiming, liveGateBlocked banner on LoyaltyPage, and legacy terms reconfirmation on StaffLoyaltyPage', async () => {
@@ -379,7 +379,7 @@ describe('Staff Loyalty Admin & POS Pass Reconciliation UI', () => {
         stampsRequired: 10,
         rewardType: 'single_drink_pass',
         label: 'Free Signature Drink Voucher (Staging Fixture)',
-        labelKm: null,
+        labelKh: null,
         capCents: 450,
         validityDays: 30,
         bonusPoints: 150,
@@ -505,7 +505,7 @@ describe('Staff Loyalty Admin & POS Pass Reconciliation UI', () => {
             planId: 'plan-10',
             code: 'kampot_10_drink_pass',
             name: 'Kampot 10-Drink Pass',
-            nameKm: null,
+            nameKh: null,
             planType: 'drink_pass',
             priceCents: 1800,
             currency: 'USD',

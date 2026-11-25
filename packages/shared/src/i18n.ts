@@ -12,7 +12,7 @@ export const UI_DICTIONARIES: Record<SupportedLocale, Record<string, string>> = 
     'nav.account': 'Account',
     'nav.staff': 'Staff Portal',
     'nav.platform': 'Platform Admin',
-    'locale.switch_to_km': 'ខ្មែរ',
+    'locale.switch_to_kh': 'ខ្មែរ',
     'locale.switch_to_en': 'EN',
     'store.pickup_branch': 'Pickup branch',
     'store.select_branch': 'Select pickup branch',
@@ -204,9 +204,41 @@ export const UI_DICTIONARIES: Record<SupportedLocale, Record<string, string>> = 
     'driver.verify_pin_title': 'Enter Customer 6-Digit Delivery PIN to Complete Handoff',
     'driver.verify_pin_btn': 'Verify PIN',
     'driver.safety_title': 'Pre-Shift Vehicle Safety Check',
-    'driver.expense_title': 'Submit Delivery Expense Claim'
+    'driver.expense_title': 'Submit Delivery Expense Claim',
+    'staff.nav.overview': 'Overview',
+    'staff.nav.dashboard': 'Dashboard',
+    'staff.nav.live_operations': 'Live Operations',
+    'staff.nav.live_orders': 'Live Orders',
+    'staff.nav.kds': 'Barista KDS',
+    'staff.nav.pos': 'Counter POS',
+    'staff.nav.catalog_stock': 'Catalog & Stock',
+    'staff.nav.menu_pricing': 'Menu & Pricing',
+    'staff.nav.availability': 'Availability',
+    'staff.nav.inventory': 'Inventory & Stock',
+    'staff.nav.loyalty_passes': 'Loyalty & Passes',
+    'staff.nav.team_store': 'Team & Store',
+    'staff.nav.customers': 'Customers',
+    'staff.nav.staff': 'Staff',
+    'staff.nav.roles_team': 'Roles & Team',
+    'staff.nav.settings': 'Store Settings',
+    'staff.sign_out': 'Sign Out',
+    'menu.heading': 'Menu',
+    'menu.all': 'All',
+    'menu.drinks': 'Drinks',
+    'menu.food': 'Food',
+    'menu.food_and_bakery': 'Food & Bakery',
+    'menu.see_all': 'See All',
+    'menu.search_placeholder': 'Search drinks, pastries, or coffee…',
+    'cart.title': 'Your Bag',
+    'cart.add_more': 'Add More',
+    'orders.title': 'My Orders',
+    'orders.subtitle': 'Track live preparation or open any receipt.',
+    'orders.filter.all': 'All',
+    'orders.filter.active': 'Active',
+    'orders.filter.past': 'Past',
+    'orders.browse_menu': 'Browse Menu'
   },
-  km: {
+  kh: {
     'nav.menu': 'ម៉ឺនុយ',
     'nav.map': 'សាខា',
     'nav.rewards': 'រង្វាន់ & Pass',
@@ -215,7 +247,7 @@ export const UI_DICTIONARIES: Record<SupportedLocale, Record<string, string>> = 
     'nav.account': 'គណនី',
     'nav.staff': 'ផ្ទាំងបុគ្គលិក',
     'nav.platform': 'គ្រប់គ្រងប្រព័ន្ធ',
-    'locale.switch_to_km': 'ខ្មែរ',
+    'locale.switch_to_kh': 'ខ្មែរ',
     'locale.switch_to_en': 'EN',
     'store.pickup_branch': 'សាខាទទួល',
     'store.select_branch': 'ជ្រើសរើសសាខា',
@@ -407,19 +439,57 @@ export const UI_DICTIONARIES: Record<SupportedLocale, Record<string, string>> = 
     'driver.verify_pin_title': 'បញ្ចូលលេខកូដ PIN ៦ ខ្ទង់របស់អតិថិជនដើម្បីបញ្ចប់ការដឹកជញ្ជូន',
     'driver.verify_pin_btn': 'ផ្ទៀងផ្ទាត់ PIN',
     'driver.safety_title': 'ពិនិត្យសុវត្ថិភាពយានយន្តមុនចូលវេន',
-    'driver.expense_title': 'ដាក់ស្នើការទូទាត់ថ្លៃចំណាយដឹកជញ្ជូន'
+    'driver.expense_title': 'ដាក់ស្នើការទូទាត់ថ្លៃចំណាយដឹកជញ្ជូន',
+    'staff.nav.overview': 'ទិដ្ឋភាពទូទៅ',
+    'staff.nav.dashboard': 'ផ្ទាំងគ្រប់គ្រង',
+    'staff.nav.live_operations': 'ប្រតិបត្តិការផ្ទាល់',
+    'staff.nav.live_orders': 'ការកម្ម៉ង់ផ្ទាល់',
+    'staff.nav.kds': 'KDS បារីស្តា',
+    'staff.nav.pos': 'POS បញ្ជរ',
+    'staff.nav.catalog_stock': 'ម៉ឺនុយ & ស្តុក',
+    'staff.nav.menu_pricing': 'ម៉ឺនុយ & តម្លៃ',
+    'staff.nav.availability': 'ភាពមាននៅសាខា',
+    'staff.nav.inventory': 'ស្តុក & វត្ថុធាតុដើម',
+    'staff.nav.loyalty_passes': 'រង្វាន់ & Pass',
+    'staff.nav.team_store': 'ក្រុមការងារ & ហាង',
+    'staff.nav.customers': 'អតិថិជន',
+    'staff.nav.staff': 'បុគ្គលិក',
+    'staff.nav.roles_team': 'តួនាទី & សិទ្ធិ',
+    'staff.nav.settings': 'ការកំណត់ហាង',
+    'staff.sign_out': 'ចាកចេញ',
+    'menu.heading': 'ម៉ឺនុយ',
+    'menu.all': 'ទាំងអស់',
+    'menu.drinks': 'ភេសជ្ជៈ',
+    'menu.food': 'អាហារ & នំ',
+    'menu.food_and_bakery': 'អាហារ & នំដុត',
+    'menu.see_all': 'មើលទាំងអស់',
+    'menu.search_placeholder': 'ស្វែងរកភេសជ្ជៈ នំ ឬកាហ្វេ…',
+    'cart.title': 'កន្ត្រករបស់អ្នក',
+    'cart.add_more': 'បន្ថែមទៀត',
+    'orders.title': 'ការកម្ម៉ង់របស់ខ្ញុំ',
+    'orders.subtitle': 'តាមដានការរៀបចំផ្ទាល់ ឬបើកវិក្កយបត្រណាមួយ។',
+    'orders.filter.all': 'ទាំងអស់',
+    'orders.filter.active': 'កំពុងដំណើរការ',
+    'orders.filter.past': 'ប្រវត្តិ',
+    'orders.browse_menu': 'រកមើលម៉ឺនុយ'
   }
 };
 
+export function normalizeLocale(locale: SupportedLocale | string | null | undefined): SupportedLocale {
+  const raw = typeof locale === 'string' ? locale.trim().toLowerCase() : '';
+  if (raw === 'kh' || raw === 'km') return 'kh';
+  return 'en';
+}
+
 /** Translate a UI key for the given locale with fallback to English and then key. */
 export function translateUi(locale: SupportedLocale | string, key: string): string {
-  const normalized: SupportedLocale = locale === 'km' ? 'km' : 'en';
+  const normalized = normalizeLocale(locale);
   return UI_DICTIONARIES[normalized]?.[key] ?? UI_DICTIONARIES.en[key] ?? key;
 }
 
 /**
  * Resolve a merchant-localized content field with explicit fallback:
- * requested locale -> 'en' -> 'km' -> baseValue.
+ * requested locale -> 'en' -> 'kh' -> baseValue.
  */
 export function resolveLocalizedField(
   baseValue: string,
@@ -427,12 +497,12 @@ export function resolveLocalizedField(
   locale: SupportedLocale | string,
   fieldKey: string
 ): string {
-  const normalized: SupportedLocale = locale === 'km' ? 'km' : 'en';
+  const normalized = normalizeLocale(locale);
   if (!translationsJson || typeof translationsJson !== 'object') {
     return baseValue;
   }
 
-  const pick = (loc: SupportedLocale): string | undefined => {
+  const pick = (loc: string): string | undefined => {
     const locObj = translationsJson[loc];
     if (locObj && typeof locObj === 'object' && !Array.isArray(locObj)) {
       const val = (locObj as Record<string, unknown>)[fieldKey];
@@ -450,5 +520,8 @@ export function resolveLocalizedField(
     return undefined;
   };
 
-  return pick(normalized) ?? pick('en') ?? pick('km') ?? baseValue;
+  if (normalized === 'kh') {
+    return pick('kh') ?? pick('km') ?? pick('en') ?? baseValue;
+  }
+  return pick('en') ?? baseValue;
 }

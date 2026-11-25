@@ -517,7 +517,7 @@ export function registerOrderExceptionRoutes(
         if (existing.paymentClassification === 'simulated_sandbox') {
           throw conflict(
             'SANDBOX_REFUND_ISOLATED',
-            'Stripe Sandbox test orders cannot create real monetary refunds.'
+            'Internal POS sandbox test orders cannot create real monetary refunds.'
           );
         }
 
@@ -1021,7 +1021,9 @@ async function applyVerifiedRefundEffects(
         ? 'cash'
         : refund.refundMethod === 'cutluy_khqr'
           ? 'cutluy_khqr'
-          : 'external_khqr',
+          : refund.refundMethod === 'stripe'
+            ? 'stripe'
+            : 'external_khqr',
     classification: 'real_external',
     verificationStatus: isFullyRefunded ? 'reversed' : 'staff_verified',
     amountCents: refund.amountCents,

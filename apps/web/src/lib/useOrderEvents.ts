@@ -1,10 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { getTelegramSessionToken, resolveClientMerchantSlug } from './apiClient.js';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
 
-interface OrderRealtimePayload {
+export interface OrderRealtimePayload {
   type: 'order.created' | 'order.updated';
   orderId: string;
   orderNumber: string;
@@ -13,20 +13,73 @@ interface OrderRealtimePayload {
   updatedAt: string;
 }
 
+export type SseConnectionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'offline';
+
+export interface StaffOrderStreamSnapshot {
+  status: SseConnectionStatus;
+  lastEventAt: string | null;
+  lastEvent: OrderRealtimePayload | null;
+}
+
+const staffStreamListeners = new Set<() => void>();
+let staffStreamSnapshot: StaffOrderStreamSnapshot = {
+  status: 'idle',
+  lastEventAt: null,
+  lastEvent: null
+};
+
+function updateStaffStreamSnapshot(patch: Partial<StaffOrderStreamSnapshot>): void {
+  staffStreamSnapshot = {
+    ...staffStreamSnapshot,
+    ...patch
+  };
+  for (const listener of staffStreamListeners) {
+    listener();
+  }
+}
+
+function subscribeStaffStreamSnapshot(listener: () => void): () => void {
+  staffStreamListeners.add(listener);
+  return () => {
+    staffStreamListeners.delete(listener);
+  };
+}
+
+function getStaffStreamSnapshot(): StaffOrderStreamSnapshot {
+  return staffStreamSnapshot;
+}
+
+export function useStaffOrderStreamState(): StaffOrderStreamSnapshot {
+  return useSyncExternalStore(
+    subscribeStaffStreamSnapshot,
+    getStaffStreamSnapshot,
+    getStaffStreamSnapshot
+  );
+}
+
 function useSseStream(
   path: string,
   enabled: boolean,
   includeBearer: boolean,
   onOrderEvent: (payload: OrderRealtimePayload) => void,
-  onConnected?: () => void
+  onConnected?: () => void,
+  onStatusChange?: (status: SseConnectionStatus) => void
 ): void {
   const onEventRef = useRef(onOrderEvent);
   onEventRef.current = onOrderEvent;
   const onConnectedRef = useRef(onConnected);
   onConnectedRef.current = onConnected;
+  const onStatusRef = useRef(onStatusChange);
+  onStatusRef.current = onStatusChange;
 
   useEffect(() => {
     if (!enabled || typeof fetch !== 'function') {
+      onStatusRef.current?.('idle');
       return;
     }
 
@@ -37,6 +90,7 @@ function useSseStream(
 
     const scheduleReconnect = () => {
       if (cancelled) return;
+      onStatusRef.current?.('reconnecting');
       reconnectTimer = window.setTimeout(() => {
         void connect();
       }, backoffMs);
@@ -45,6 +99,7 @@ function useSseStream(
 
     const connect = async () => {
       if (cancelled) return;
+      onStatusRef.current?.('connecting');
       activeController = new AbortController();
 
       const headers: Record<string, string> = {
@@ -67,7 +122,7 @@ function useSseStream(
         });
 
         if (response.status === 401 || response.status === 403) {
-          // Stop retrying when unauthenticated; auth context will re-trigger when logged in.
+          onStatusRef.current?.('offline');
           return;
         }
 
@@ -76,8 +131,8 @@ function useSseStream(
           return;
         }
 
-        // Connected cleanly — reset backoff and resync from server.
         backoffMs = 1500;
+        onStatusRef.current?.('connected');
         onConnectedRef.current?.();
 
         const reader = response.body.getReader();
@@ -138,6 +193,7 @@ function useSseStream(
         window.clearTimeout(reconnectTimer);
       }
       activeController?.abort();
+      onStatusRef.current?.('idle');
     };
   }, [enabled, includeBearer, path]);
 }
@@ -160,19 +216,49 @@ export function useCustomerOrderStream(enabled: boolean): void {
 export function useStaffOrderStream(enabled: boolean): void {
   const queryClient = useQueryClient();
   const slug = resolveClientMerchantSlug();
+  const debounceTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, []);
 
   const invalidateStaffQueries = () => {
-    void queryClient.invalidateQueries({ queryKey: ['staff-orders'] });
-    void queryClient.invalidateQueries({ queryKey: ['staff-kds'] });
-    void queryClient.invalidateQueries({ queryKey: ['staff-capacity'] });
-    void queryClient.invalidateQueries({ queryKey: ['staff-registers'] });
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      void queryClient.invalidateQueries({ queryKey: ['staff-orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['staff-kds'] });
+      void queryClient.invalidateQueries({ queryKey: ['staff-capacity'] });
+      void queryClient.invalidateQueries({ queryKey: ['staff-registers'] });
+      void queryClient.invalidateQueries({ queryKey: ['staff-reports', 'overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['cutluy-usage'] });
+    }, 400);
   };
 
   useSseStream(
     `/api/staff/orders/stream?merchantSlug=${encodeURIComponent(slug)}`,
     enabled,
     false,
-    invalidateStaffQueries,
-    invalidateStaffQueries
+    (payload) => {
+      updateStaffStreamSnapshot({
+        status: 'connected',
+        lastEventAt: new Date().toISOString(),
+        lastEvent: payload
+      });
+      invalidateStaffQueries();
+    },
+    () => {
+      updateStaffStreamSnapshot({ status: 'connected' });
+      invalidateStaffQueries();
+    },
+    (status) => {
+      updateStaffStreamSnapshot({ status });
+    }
   );
 }

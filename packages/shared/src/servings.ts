@@ -1,3 +1,4 @@
+import { resolveRecipeIngredients } from './bom.js';
 import type {
   ProductIngredientServingBreakdownDto,
   ServingIngredientStockInput,
@@ -74,37 +75,12 @@ export function calculateProductServingAvailability(params: {
     };
   }
 
-  const byKey = new Map<
-    string,
-    { ingredientCode: string; ingredientName: string; unit: string; requiredPerServing: number }
-  >();
-  for (const item of params.recipeItems) {
-    let multiplier = 1;
-    if (item.optionValueId) {
-      const optQty = effectiveOpts[item.optionValueId] ?? 0;
-      if (optQty <= 0) {
-        continue;
-      }
-      multiplier = optQty;
-    }
-    if (item.quantityPerUnit <= 0) continue;
-    const key = `${item.ingredientCode}::${item.unit}`;
-    const existing = byKey.get(key);
-    if (existing) {
-      existing.requiredPerServing = round4(
-        existing.requiredPerServing + item.quantityPerUnit * multiplier
-      );
-    } else {
-      byKey.set(key, {
-        ingredientCode: item.ingredientCode,
-        ingredientName: item.ingredientName,
-        unit: item.unit,
-        requiredPerServing: round4(item.quantityPerUnit * multiplier)
-      });
-    }
-  }
-
-  const reqs = Array.from(byKey.values());
+  const reqs = resolveRecipeIngredients(params.recipeItems, effectiveOpts, 1).map((r) => ({
+    ingredientCode: r.ingredientCode,
+    ingredientName: r.ingredientName,
+    unit: r.unit,
+    requiredPerServing: r.requiredQuantity
+  }));
   if (reqs.length === 0) {
     return {
       productId: params.productId,

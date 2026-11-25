@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Clock,
   FileText,
+  Flame,
   KeyRound,
   LayoutGrid,
   List,
@@ -15,6 +16,7 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { useState } from 'react';
+import { Link, useInRouterContext } from 'react-router';
 import {
   computeOrderReceiptSummary,
   evaluateOrderCancellationPolicy,
@@ -38,6 +40,7 @@ import {
   broadcastInventoryAndAvailabilityChange,
   invalidateInventoryAndAvailabilityQueries
 } from '../../lib/inventorySync.js';
+import { useOptionalStaffBranch } from './StaffBranchContext.js';
 
 function formatElapsed(iso: string): string {
   const diffMin = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60_000));
@@ -212,6 +215,12 @@ function PaymentClassificationBadge({ order }: { order: OrderDto }) {
 export function StaffOrdersPage() {
   const qc = useQueryClient();
   const { showToast } = useToast();
+  const inRouter = useInRouterContext();
+  const staffBranch = useOptionalStaffBranch();
+  const activeBranchId = staffBranch?.activeBranchId ?? '';
+  const isBranchLocked = staffBranch?.isLocked ?? false;
+  const activeBranch = staffBranch?.activeBranch ?? null;
+  const [showAllBranches, setShowAllBranches] = useState(false);
 
   const [viewMode, setViewMode] = useState<'active' | 'pending' | 'exceptions' | 'history'>('active');
   const [historyLayout, setHistoryLayout] = useState<'list' | 'cards'>('list');
@@ -251,6 +260,7 @@ export function StaffOrdersPage() {
     onSuccess: (res) => {
       showToast(`Order ${res.order.orderNumber} payment verified as real revenue.`);
       void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+      void qc.invalidateQueries({ queryKey: ['staff-kds'] });
     },
     onError: (err) => {
       showToast(err instanceof ApiClientError ? err.message : 'Unable to verify payment.', 'error');
@@ -266,6 +276,7 @@ export function StaffOrdersPage() {
     onSuccess: (res) => {
       showToast(`Order ${res.order.orderNumber} paid (${res.verification.method}).`);
       void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+      void qc.invalidateQueries({ queryKey: ['staff-kds'] });
     },
     onError: (err) => {
       showToast(err instanceof ApiClientError ? err.message : 'Unable to record payment.', 'error');
@@ -299,6 +310,7 @@ export function StaffOrdersPage() {
       setCancelTarget(null);
       setCancelReason('');
       void qc.invalidateQueries({ queryKey: ['staff-orders'] });
+      void qc.invalidateQueries({ queryKey: ['staff-kds'] });
       invalidateInventoryAndAvailabilityQueries(qc);
       broadcastInventoryAndAvailabilityChange('staff_order_transition');
     },
@@ -441,11 +453,15 @@ export function StaffOrdersPage() {
     }
   });
 
-  const orders = ordersQuery.data ?? [];
+  const rawOrders = ordersQuery.data ?? [];
+  const orders =
+    (isBranchLocked || !showAllBranches) && activeBranchId
+      ? rawOrders.filter((o) => !o.pickupLocationId || o.pickupLocationId === activeBranchId)
+      : rawOrders;
   const historyScroll = useInfiniteScroll(orders, {
     initialCount: 20,
     step: 20,
-    resetKey: `${viewMode}:${historyLayout}`
+    resetKey: `${viewMode}:${historyLayout}:${showAllBranches ? 'all' : activeBranchId}`
   });
 
   if (ordersQuery.isLoading) {
@@ -456,15 +472,70 @@ export function StaffOrdersPage() {
     <div className="w-full space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-[1.625rem] font-semibold tracking-tight">
-            Live Pickup Queue
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="font-display text-[1.625rem] font-semibold tracking-tight">
+              Live Pickup Queue
+            </h1>
+            {activeBranch && (!showAllBranches || isBranchLocked) ? (
+              <span
+                className="rounded-full px-3 py-0.5 text-[0.75rem] font-semibold"
+                style={{ backgroundColor: 'var(--accent-tint)', color: 'var(--accent-primary)' }}
+              >
+                {activeBranch.name}
+              </span>
+            ) : null}
+          </div>
           <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
             Orders refresh every 5 seconds.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="inline-flex rounded-full border p-0.5"
+            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+            aria-label="Workspace view switcher"
+          >
+            <span
+              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full px-3 text-[0.75rem] font-semibold"
+              style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+            >
+              <span>Live Orders</span>
+            </span>
+            {inRouter ? (
+              <Link
+                to="../kds"
+                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full px-3 text-[0.75rem] font-semibold transition-colors hover:opacity-90"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Barista KDS</span>
+              </Link>
+            ) : (
+              <a
+                href="/staff/kds"
+                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full px-3 text-[0.75rem] font-semibold transition-colors hover:opacity-90"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Barista KDS</span>
+              </a>
+            )}
+          </div>
+          {!isBranchLocked && (staffBranch?.branches.length ?? 0) > 1 ? (
+            <button
+              type="button"
+              onClick={() => setShowAllBranches((v) => !v)}
+              className="min-h-[34px] rounded-full border px-3 text-[0.75rem] font-semibold transition-colors cursor-pointer"
+              style={{
+                borderColor: showAllBranches ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                backgroundColor: showAllBranches ? 'var(--accent-tint)' : 'var(--bg-canvas)',
+                color: showAllBranches ? 'var(--accent-primary)' : 'var(--text-secondary)'
+              }}
+            >
+              {showAllBranches ? 'Showing All Branches' : 'Active Branch Only'}
+            </button>
+          ) : null}
           <div
             className="inline-flex rounded-full p-1"
             style={{ backgroundColor: 'var(--bg-subtle)' }}
@@ -589,7 +660,7 @@ export function StaffOrdersPage() {
                   key={col.status}
                   type="button"
                   onClick={() => setMobileColumn(col.status)}
-                  className="min-h-[44px] rounded-xl px-2 py-1.5 text-[0.8125rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
+                  className="min-h-[44px] rounded-full px-3 py-1.5 text-[0.8125rem] font-semibold transition-all duration-200 active:scale-95 cursor-pointer"
                   style={{
                     backgroundColor: selected ? 'var(--accent-primary)' : 'var(--bg-subtle)',
                     color: selected ? 'var(--on-accent)' : 'var(--text-primary)'
@@ -744,15 +815,44 @@ export function StaffOrdersPage() {
                           />
 
                           <div className="flex flex-col gap-2">
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              className="w-full"
-                              onClick={() => setReceiptTarget(order)}
-                            >
-                              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>View Receipt</span>
-                            </Button>
+                            <div className="grid grid-cols-2 gap-2">
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                className="w-full"
+                                onClick={() => setReceiptTarget(order)}
+                              >
+                                <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>View Receipt</span>
+                              </Button>
+                              {inRouter ? (
+                                <Link
+                                  to={`../kds?q=${encodeURIComponent(order.orderNumber)}`}
+                                  className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-full border px-3 text-[0.8125rem] font-semibold transition-colors hover:opacity-90"
+                                  style={{
+                                    borderColor: 'var(--border-subtle)',
+                                    backgroundColor: 'var(--bg-subtle)',
+                                    color: 'var(--text-primary)'
+                                  }}
+                                >
+                                  <Flame className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+                                  <span>Barista KDS</span>
+                                </Link>
+                              ) : (
+                                <a
+                                  href={`/staff/kds?q=${encodeURIComponent(order.orderNumber)}`}
+                                  className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-full border px-3 text-[0.8125rem] font-semibold transition-colors hover:opacity-90"
+                                  style={{
+                                    borderColor: 'var(--border-subtle)',
+                                    backgroundColor: 'var(--bg-subtle)',
+                                    color: 'var(--text-primary)'
+                                  }}
+                                >
+                                  <Flame className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+                                  <span>Barista KDS</span>
+                                </a>
+                              )}
+                            </div>
                             {order.acceptanceStatus === 'pending_acceptance' ? (
                               <Button
                                 size="sm"

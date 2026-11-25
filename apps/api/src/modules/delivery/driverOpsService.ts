@@ -10,9 +10,11 @@ import {
   type DriverAvailabilitySummaryDto,
   type DriverDocumentDto,
   type DriverExpenseDto,
+  type DriverOnboardingQrDto,
   type DriverSafetyCheckDto,
   type DriverTrackingDeviceDto
 } from '@coffee/shared';
+import type { BetterAuthInstance } from '../../lib/auth.js';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
 import {
@@ -29,12 +31,13 @@ import {
   deliveryVehicles,
   driverDocuments,
   driverExpenses,
+  driverOnboardingTokens,
   driverProfiles,
   driverSafetyChecks,
   driverTrackingDevices
 } from '../../db/deliveryLogisticsSchema.js';
-import { pickupLocations } from '../../db/schema.js';
-import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
+import { authUsers, pickupLocations } from '../../db/schema.js';
+import { badRequest, conflict, forbidden, notFound, unauthorized } from '../../lib/errors.js';
 import { storePrivateEvidenceImage } from '../../lib/storage.js';
 import { canAccessBranch, type ResolvedMerchantAccess } from '../access/guard.js';
 import { resolveEffectivePermissionsWithOpa } from '../access/opaEngine.js';
@@ -943,5 +946,144 @@ export async function reviewDriverExpense(
     reviewNote: updated.reviewNote,
     externalPayoutReference: updated.externalPayoutReference,
     createdAt: updated.createdAt.toISOString()
+  };
+}
+
+export async function generateDriverOnboardingQr(
+  db: AppDb,
+  params: {
+    merchantId: string;
+    membershipId: string;
+    access: ResolvedMerchantAccess;
+    actorUserId: string;
+    originBaseUrl: string;
+  }
+): Promise<DriverOnboardingQrDto> {
+  const { member } = await assertCanManageMemberInScope(db, params.access, params.membershipId, {
+    requireActive: true
+  });
+
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 10 * 60_000);
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+  if (!member.authUserId) {
+    throw conflict('DRIVER_ACCOUNT_DISABLED', 'Driver membership does not have a linked login account.');
+  }
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(driverOnboardingTokens)
+      .set({ consumedAt: now })
+      .where(
+        and(
+          eq(driverOnboardingTokens.membershipId, member.id),
+          isNull(driverOnboardingTokens.consumedAt)
+        )
+      );
+
+    await tx.insert(driverOnboardingTokens).values({
+      merchantId: params.merchantId,
+      membershipId: member.id,
+      userId: member.authUserId!,
+      issuedByUserId: params.actorUserId,
+      tokenHash,
+      expiresAt
+    });
+
+    await recordAuditLog(tx as unknown as AppDb, {
+      merchantId: params.merchantId,
+      actorUserId: params.actorUserId,
+      actorType: 'merchant_staff',
+      action: 'driver.onboarding_qr.issued',
+      targetType: 'merchant_membership',
+      targetId: member.id,
+      metadata: { expiresAt: expiresAt.toISOString() }
+    });
+  });
+
+  const baseUrl = params.originBaseUrl.replace(/\/$/, '');
+  return {
+    membershipId: member.id,
+    driverName: member.displayName,
+    onboardingUrl: `${baseUrl}/staff/driver-onboard#${rawToken}`,
+    expiresAt: expiresAt.toISOString()
+  };
+}
+
+export async function redeemDriverOnboardingToken(
+  db: AppDb,
+  betterAuth: BetterAuthInstance,
+  params: {
+    rawToken: string;
+  }
+) {
+  const trimmed = params.rawToken.trim();
+  if (trimmed.length < 16) {
+    throw unauthorized('ONBOARDING_TOKEN_INVALID', 'Onboarding QR token is invalid or expired.');
+  }
+  const tokenHash = crypto.createHash('sha256').update(trimmed).digest('hex');
+  const now = new Date();
+
+  const redeemed = await db.transaction(async (tx) => {
+    const [tokenRow] = await tx
+      .select()
+      .from(driverOnboardingTokens)
+      .where(eq(driverOnboardingTokens.tokenHash, tokenHash))
+      .for('update')
+      .limit(1);
+
+    if (!tokenRow || tokenRow.consumedAt || tokenRow.expiresAt <= now) {
+      throw unauthorized(
+        'ONBOARDING_TOKEN_INVALID',
+        'Onboarding QR link has expired or already been used. Ask your branch manager for a new QR code.'
+      );
+    }
+
+    const [[member], [user]] = await Promise.all([
+      tx
+        .select()
+        .from(merchantMemberships)
+        .where(eq(merchantMemberships.id, tokenRow.membershipId))
+        .limit(1),
+      tx.select().from(authUsers).where(eq(authUsers.id, tokenRow.userId)).limit(1)
+    ]);
+
+    if (!member || !member.isActive || !user || user.banned) {
+      throw unauthorized(
+        'DRIVER_ACCOUNT_DISABLED',
+        'Driver membership or account is inactive.'
+      );
+    }
+
+    await tx
+      .update(driverOnboardingTokens)
+      .set({ consumedAt: now })
+      .where(eq(driverOnboardingTokens.id, tokenRow.id));
+
+    await recordAuditLog(tx as unknown as AppDb, {
+      merchantId: tokenRow.merchantId,
+      actorUserId: user.id,
+      actorType: 'merchant_staff',
+      action: 'driver.onboarding_qr.redeemed',
+      targetType: 'merchant_membership',
+      targetId: member.id
+    });
+
+    return { member, user };
+  });
+
+  const ctx = await betterAuth.$context;
+  const session = await ctx.internalAdapter.createSession(redeemed.user.id);
+  const signature = crypto.createHmac('sha256', ctx.secret).update(session.token).digest('base64');
+
+  return {
+    cookieName: ctx.authCookies.sessionToken.name,
+    signedCookieValue: `${session.token}.${signature}`,
+    cookieAttributes: ctx.authCookies.sessionToken.attributes,
+    displayName: redeemed.member.displayName,
+    membershipId: redeemed.member.id,
+    redirectPath: '/staff/driver'
   };
 }

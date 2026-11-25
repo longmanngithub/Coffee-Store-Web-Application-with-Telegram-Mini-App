@@ -52,7 +52,7 @@ export function StaffSubTabs<T extends string>({
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className="no-scrollbar flex items-center gap-1.5 overflow-x-auto rounded-2xl border p-1.5"
+      className="no-scrollbar flex items-center gap-1.5 overflow-x-auto rounded-full border p-1.5"
       style={{
         backgroundColor: 'var(--bg-subtle)',
         borderColor: 'var(--border-subtle)'
@@ -68,7 +68,7 @@ export function StaffSubTabs<T extends string>({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(tab.id)}
-            className="inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl px-3.5 py-1.5 text-[0.8125rem] font-semibold transition-all duration-150 active:scale-[0.98] cursor-pointer"
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-2 rounded-full px-4 py-1.5 text-[0.8125rem] font-semibold transition-all duration-150 active:scale-[0.98] cursor-pointer"
             style={{
               backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
               color: active ? 'var(--text-primary)' : 'var(--text-secondary)',

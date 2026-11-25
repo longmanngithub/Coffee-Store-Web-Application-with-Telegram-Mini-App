@@ -1,5 +1,7 @@
 import {
   convertUsdCentsToKhrRiel,
+  resolveRecipeIngredients,
+  type AppliedMenuDiscountDto,
   type CheckoutPricingBreakdownDto,
   type CheckoutTaxLineDto,
   type OptionSelectionType,
@@ -241,36 +243,12 @@ export function computeRecipeIngredientRequirements(
   optionQuantities: Record<string, number> = {},
   cupQuantity = 1
 ): ComputedRecipeRequirement[] {
-  if (recipeItems.length === 0 || cupQuantity <= 0) {
-    return [];
-  }
-
-  const byKey = new Map<string, ComputedRecipeRequirement>();
-  for (const item of recipeItems) {
-    let multiplier = cupQuantity;
-    if (item.optionValueId) {
-      const optQty = optionQuantities[item.optionValueId] ?? 0;
-      if (optQty <= 0) {
-        continue;
-      }
-      multiplier = optQty * cupQuantity;
-    }
-
-    const key = `${item.ingredientCode}::${item.unit}`;
-    const existing = byKey.get(key);
-    if (existing) {
-      existing.requiredQuantity += item.quantityPerUnit * multiplier;
-    } else {
-      byKey.set(key, {
-        ingredientCode: item.ingredientCode,
-        ingredientName: item.ingredientName,
-        unit: item.unit,
-        requiredQuantity: item.quantityPerUnit * multiplier
-      });
-    }
-  }
-
-  return Array.from(byKey.values());
+  return resolveRecipeIngredients(recipeItems, optionQuantities, cupQuantity).map((r) => ({
+    ingredientCode: r.ingredientCode,
+    ingredientName: r.ingredientName,
+    unit: r.unit as RecipeUnit,
+    requiredQuantity: r.requiredQuantity
+  }));
 }
 
 export interface ScheduledPriceCandidate {
@@ -409,6 +387,8 @@ export function calculateCheckoutBreakdown(params: {
   allowTips?: boolean;
   tipCents?: number;
   manualDiscountCents?: number;
+  menuDiscountCents?: number;
+  appliedMenuDiscounts?: AppliedMenuDiscountDto[];
   deliveryFeeCents?: number;
   adjustmentCode?: string | null;
   exchangeRateKhrPerUsd?: number;
@@ -424,9 +404,14 @@ export function calculateCheckoutBreakdown(params: {
     (sum, item) => sum + Math.max(0, item.bundleSavingsCents ?? 0),
     0
   );
-  const requestedDiscount = Math.max(0, Math.round(params.manualDiscountCents ?? 0));
-  const manualDiscountCents = Math.min(itemsSubtotalCents, requestedDiscount);
-  const netItemsCents = Math.max(0, itemsSubtotalCents - manualDiscountCents);
+  const requestedManualDiscount = Math.max(0, Math.round(params.manualDiscountCents ?? 0));
+  const requestedMenuDiscount = Math.max(0, Math.round(params.menuDiscountCents ?? 0));
+  const menuDiscountCents = Math.min(itemsSubtotalCents, requestedMenuDiscount);
+  const manualDiscountCents = Math.min(
+    Math.max(0, itemsSubtotalCents - menuDiscountCents),
+    requestedManualDiscount
+  );
+  const netItemsCents = Math.max(0, itemsSubtotalCents - menuDiscountCents - manualDiscountCents);
 
   const serviceChargeBps = Math.max(0, Math.round(params.serviceChargeBps ?? 0));
   const serviceChargeLabel = params.serviceChargeLabel?.trim() || 'Service Charge';
@@ -522,6 +507,9 @@ export function calculateCheckoutBreakdown(params: {
     checkoutCurrency,
     itemsSubtotalCents,
     bundleSavingsCents,
+    menuDiscountCents,
+    appliedMenuDiscounts:
+      menuDiscountCents > 0 ? (params.appliedMenuDiscounts ?? []) : [],
     manualDiscountCents,
     adjustmentCode: manualDiscountCents > 0 ? (params.adjustmentCode ?? null) : null,
     netItemsCents,

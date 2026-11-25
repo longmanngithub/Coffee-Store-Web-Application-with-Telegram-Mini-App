@@ -13,7 +13,11 @@ import type { AppDb } from '../../db/client.js';
 import { categories, products, promoBanners } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { conflict, notFound } from '../../lib/errors.js';
-import { resolveBannerImagePath } from '../../lib/storage.js';
+import {
+  isInlineImageProxyUrl,
+  resolveBannerImagePath,
+  toCacheableImageUrl
+} from '../../lib/storage.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
@@ -23,7 +27,7 @@ function mapStaffBannerDto(row: typeof promoBanners.$inferSelect): PromoBannerDt
     id: row.id,
     merchantId: row.merchantId,
     slug: row.slug,
-    imagePath: row.imagePath,
+    imagePath: toCacheableImageUrl(row.imagePath, 'banner', row.id, row.updatedAt),
     alt: row.alt,
     subtitle: row.subtitle ?? null,
     ctaLabel: row.ctaLabel,
@@ -112,12 +116,16 @@ export function registerDomain2CatalogRoutes(
 
     return {
       rows: rows.map(({ product, categorySlug, categoryName }) => {
-        const km =
+        const kh =
           product.translationsJson &&
-          typeof product.translationsJson.km === 'object' &&
-          product.translationsJson.km !== null
-            ? (product.translationsJson.km as Record<string, unknown>)
-            : {};
+          typeof product.translationsJson.kh === 'object' &&
+          product.translationsJson.kh !== null
+            ? (product.translationsJson.kh as Record<string, unknown>)
+            : product.translationsJson &&
+                typeof product.translationsJson.km === 'object' &&
+                product.translationsJson.km !== null
+              ? (product.translationsJson.km as Record<string, unknown>)
+              : {};
         return {
           slug: product.slug,
           name: product.name,
@@ -127,8 +135,8 @@ export function registerDomain2CatalogRoutes(
           basePriceCents: product.basePriceCents,
           temperatureMode: product.temperatureMode as TemperatureMode,
           isAvailable: product.isAvailable,
-          nameKm: typeof km.name === 'string' ? km.name : '',
-          descriptionKm: typeof km.description === 'string' ? km.description : ''
+          nameKh: typeof kh.name === 'string' ? kh.name : '',
+          descriptionKh: typeof kh.description === 'string' ? kh.description : ''
         };
       })
     };
@@ -173,11 +181,11 @@ export function registerDomain2CatalogRoutes(
         }
 
         const translationsJson =
-          row.nameKm || row.descriptionKm
+          row.nameKh || row.descriptionKh
             ? {
-                km: {
-                  ...(row.nameKm ? { name: row.nameKm } : {}),
-                  ...(row.descriptionKm ? { description: row.descriptionKm } : {})
+                kh: {
+                  ...(row.nameKh ? { name: row.nameKh } : {}),
+                  ...(row.descriptionKh ? { description: row.descriptionKh } : {})
                 }
               }
             : null;
@@ -249,6 +257,7 @@ export function registerDomain2CatalogRoutes(
       .from(promoBanners)
       .where(eq(promoBanners.merchantId, scoped.merchant.merchantId))
       .orderBy(asc(promoBanners.sortOrder), asc(promoBanners.slug));
+    reply.header('Cache-Control', 'no-store, no-cache, must-revalidate');
     return { banners: rows.map(mapStaffBannerDto) };
   });
 
@@ -320,7 +329,7 @@ export function registerDomain2CatalogRoutes(
       }
 
       const imagePath =
-        body.imagePath !== undefined
+        body.imagePath !== undefined && !isInlineImageProxyUrl(body.imagePath)
           ? await resolveBannerImagePath(env, {
               merchantId,
               slug: body.slug ?? existing.slug,

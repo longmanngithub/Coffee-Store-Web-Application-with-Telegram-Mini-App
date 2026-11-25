@@ -93,18 +93,21 @@
 7. **`/auth` (`AuthPage.tsx`, `ForgotPasswordPage.tsx`, `ResetPasswordPage.tsx`):**
    - Signed-out: Sign In / Create Account tabs, `PasswordStrengthMeter`, **Continue with Telegram** deep-link modal, **Continue with Google**, **Continue with Facebook**, and agreement links to **Terms of Service**, **Privacy Policy**, and **Compliance & Allergens**.
    - Signed-in: Apple Account-style grouped list (avatar/initials, email verification banner, inline editable contact phone + `Use Telegram Phone`, auth methods, Cross-Platform Account Linking section, and `Legal & Compliance` disclosure rows).
-8. **`/legal/*` (`LegalPage.tsx`):** Editorial legal hub with mobile tab switcher / desktop sticky sidebar for **Terms of Service** (`/legal/terms`), **Privacy Policy** (`/legal/privacy`), and **Compliance, Cookies & Allergens** (`/legal/compliance`).
+8. **`/legal/*` (`LegalPage.tsx`):** Bilingual (`EN` / `KH`) legal & compliance hub with mobile tab switcher / desktop sticky sidebar for **Terms of Service** (`/legal/terms`), **Privacy Policy** (`/legal/privacy`), and **Compliance, Cookies & Allergens** (`/legal/compliance`).
 
 ### Staff & Admin Portal (`/staff/*` — `StaffShell.tsx`)
 1. **`/staff/login` (`StaffLoginPage.tsx`):** Staff/Admin email/password sign-in.
-2. **`/staff/dashboard` (`StaffDashboardPage.tsx`):** Executive KPI cards, interactive 7-day Revenue/Order bar chart, Web vs. Telegram split, queue breakdown, and CutLuy KHQR quota meter.
+2. **`/staff/dashboard` (`StaffDashboardPage.tsx`):** Executive/staff KPI overview, interactive charts, Web vs. Telegram split, queue breakdown, and CutLuy KHQR quota meter.
 3. **`/staff/orders` (`StaffOrdersPage.tsx`):** Live SSE pickup queue (`Paid` | `Preparing` | `Ready for Pickup`), customer contact chips (`tel:` + `@username`), **Alert Customer…** modal with rush presets, atomic progression buttons, and cancel reason modal.
-4. **`/staff/availability` (`StaffAvailabilityPage.tsx`):** Instant Sold-Out / Restock switches across all 160 items and option values.
-5. **`/staff/menu` (`StaffMenuPage.tsx`):** Full catalog CRUD, recipe presets, inline modular `OptionCatalogEditor`, and `ImageUploadField` (uploads directly to Supabase Storage or Data URLs).
-6. **`/staff/users` (`StaffUsersPage.tsx` — Admin):** Customer KPI cards, platform filters (`All`, `Web`, `Telegram`, `Linked`), search, and order history detail modal.
-7. **`/staff/settings` (`StaffSettingsPage.tsx` — Admin):** Store open/closed switch (with pause confirmation), brand settings, searchable 55-branch editor modal, Telegram bot command sync, CutLuy status, and Staff/Admin account management.
+4. **`/staff/availability` (`StaffAvailabilityPage.tsx`):** Instant Sold-Out / Restock switches across all 160 items, option values, and live makeable servings.
+5. **`/staff/menu` (`StaffMenuPage.tsx`):** Full catalog CRUD, combo bundles, recipe presets, inline modular `OptionCatalogEditor`, and `ImageUploadField` (uploads directly to Supabase Storage or Data URLs).
+6. **`/staff/users` (`StaffUsersPage.tsx`) & `/staff/team` (`StaffTeamPage.tsx`):** Customer directory, KPI cards, platform filters, and team/membership management with first-letter `UserAvatar` fallbacks.
+7. **`/staff/roles` (`StaffRolesPage.tsx`):** Role permissions editor structured as parent modules → indented sub-actions with clean `All` / `Modules` / `Actions` filters and scope tags.
+8. **`/staff/settings` (`StaffSettingsPage.tsx` — Admin):** Store open/closed switch (with pause confirmation), brand settings, searchable 55-branch editor, Telegram bot command sync, CutLuy status, and exchange-rate configuration.
 
 ---
 
 ## 5. Core Design System Primitives (`apps/web/src/design-system/`)
-- `Button`, `StatusBadge` (`StoreOpenBadge`, `OrderStatusBadge`, `SoldOutBadge`), `CupTicket`, `DrinkImage`, `BrandMark`, `AnimatedSelect`, `SelectField`, `QuantityStepper`, `ModalDialog`, `SandboxNotice`, `ReceiptPrinter`, `PageSkeletons` (layout-matched shimmers for every route), `Feedback` (`EmptyState`, `ErrorBanner`), `ErrorBoundary`, and `ToastContext`.
+- **Navigation, Feedback & Placeholders:** `Button` (pill-shaped action hierarchy), `StatusBadge` (`StoreOpenBadge`, `OrderStatusBadge`, `SoldOutBadge`), `BrandMark`, `DrinkImage` (lazy loading with icon fallback), `MediaPlaceholders` (`UserAvatar` first-letter avatars & `EntityPlaceholderIcon`), `SandboxNotice`, `ReceiptPrinter`, `CupTicket`, `Feedback` (flush centered `EmptyState` with `min-h-[clamp(280px,56vh,640px)]`, `ErrorBanner`), `ErrorBoundary`, `InfiniteScrollList` (`useInfiniteScroll`, `InfiniteScrollSentinel`), and `ToastContext`.
+- **Custom Cross-Browser Controls & Modals:** `AnimatedSelect`, `SelectField` (zero native `<select>` elements), `DateTimeField` (`CustomDatePicker`, `CustomTimePicker`, `CustomDateTimePicker` — zero native `date`/`time`/`datetime-local` inputs; portaled with inline `pointerEvents: 'auto'` and `data-floating-portal="true"` isolation inside `ModalDialog`), `FormControls` (`Checkbox`, `RadioGroup`, `ToggleSwitch`), and `QuantityStepper`.
+- **Motion & Skeletons:** `MotionPrimitives`, `ReactiveSkeleton` (`SkeletonScope`, `SkeletonText`, `SkeletonBlock`, `SkeletonMedia`, `ReactiveCollection`), and `PageSkeletons` (layout-matched shimmers for every customer and staff route).

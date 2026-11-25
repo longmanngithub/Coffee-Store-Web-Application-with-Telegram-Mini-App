@@ -4,14 +4,12 @@ import type { FastifyInstance } from 'fastify';
 import {
   createCustomDomainSchema,
   resolveLocalizedField,
-  upsertStorefrontCollectionSchema,
   upsertStorefrontPageSchema,
   upsertStorefrontRedirectSchema,
   verifyCustomDomainSchema,
   type CmsPublishStatus,
   type CustomDomainVerificationStatus,
   type MerchantCustomDomainDto,
-  type StorefrontCollectionDto,
   type StorefrontPageDto,
   type StorefrontRedirectDto,
   type StorefrontSectionDto,
@@ -23,7 +21,6 @@ import type { AppDb } from '../../db/client.js';
 import {
   mediaAssets,
   merchantCustomDomains,
-  storefrontCollections,
   storefrontPages,
   storefrontRedirects
 } from '../../db/catalogRecipesSchema.js';
@@ -34,7 +31,6 @@ import { parseBody, parseUuid } from '../../lib/validation.js';
 import { requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
 import {
-  loadProductSummaries,
   loadStoreSettings
 } from '../catalog/queries.js';
 import { requireActiveMerchant, resolveRequestLocale } from '../tenancy/resolver.js';
@@ -55,36 +51,6 @@ function isCmsVisibleAt(
     return started && !ended;
   }
   return false;
-}
-
-function mapCollectionDto(
-  row: typeof storefrontCollections.$inferSelect,
-  locale: SupportedLocale = 'en',
-  now = new Date()
-): StorefrontCollectionDto {
-  return {
-    id: row.id,
-    merchantId: row.merchantId,
-    slug: row.slug,
-    title: resolveLocalizedField(row.title, row.translationsJson, locale, 'title'),
-    subtitle: row.subtitle
-      ? resolveLocalizedField(row.subtitle, row.translationsJson, locale, 'subtitle')
-      : null,
-    description: row.description
-      ? resolveLocalizedField(row.description, row.translationsJson, locale, 'description')
-      : null,
-    heroMediaAssetId: row.heroMediaAssetId ?? null,
-    heroImagePath: row.heroImagePath ?? null,
-    productIds: Array.isArray(row.productIdsJson) ? row.productIdsJson : [],
-    status: row.status as CmsPublishStatus,
-    isVisibleNow: isCmsVisibleAt(row.status, row.startsAt, row.endsAt, now),
-    startsAt: row.startsAt ? row.startsAt.toISOString() : null,
-    endsAt: row.endsAt ? row.endsAt.toISOString() : null,
-    seoMeta: (row.seoMetaJson as StorefrontSeoMetaDto | null) ?? null,
-    sortOrder: row.sortOrder,
-    translationsJson: row.translationsJson ?? null,
-    updatedAt: row.updatedAt.toISOString()
-  };
 }
 
 function mapPageDto(
@@ -164,38 +130,14 @@ export function registerStorefrontCmsRoutes(
         : undefined;
       const now = new Date();
 
-      const [store, colRows, pageRows, allProducts] = await Promise.all([
+      const [store, pageRows] = await Promise.all([
         loadStoreSettings(db, merchant.merchantId, locale),
-        db
-          .select()
-          .from(storefrontCollections)
-          .where(eq(storefrontCollections.merchantId, merchant.merchantId))
-          .orderBy(asc(storefrontCollections.sortOrder), asc(storefrontCollections.title)),
         db
           .select()
           .from(storefrontPages)
           .where(eq(storefrontPages.merchantId, merchant.merchantId))
-          .orderBy(asc(storefrontPages.title)),
-        loadProductSummaries(db, {
-          merchantId: merchant.merchantId,
-          includeArchived: false,
-          locale,
-          branchId,
-          hideBranchUnavailable: true,
-          now
-        })
+          .orderBy(asc(storefrontPages.title))
       ]);
-
-      const prodMap = new Map(allProducts.map((p) => [p.id, p]));
-      const visibleCollections = colRows
-        .filter((c) => isCmsVisibleAt(c.status, c.startsAt, c.endsAt, now))
-        .map((c) => {
-          const dto = mapCollectionDto(c, locale, now);
-          dto.products = dto.productIds
-            .map((id) => prodMap.get(id))
-            .filter((p): p is NonNullable<typeof p> => Boolean(p));
-          return dto;
-        });
 
       const visiblePages = pageRows
         .filter((p) => isCmsVisibleAt(p.status, p.startsAt, p.endsAt, now))
@@ -210,7 +152,6 @@ export function registerStorefrontCmsRoutes(
       reply.header('Cache-Control', 'no-store, no-cache, must-revalidate');
       return {
         store,
-        collections: visibleCollections,
         pages: visiblePages,
         seo
       };
@@ -350,148 +291,8 @@ export function registerStorefrontCmsRoutes(
   });
 
   // ---------------------------------------------------------------------------
-  // Staff CMS, Collections, Pages, Redirects & Custom Domain Verification
+  // Staff CMS, Pages, Redirects & Custom Domain Verification
   // ---------------------------------------------------------------------------
-  fastify.get('/api/staff/storefront/collections', async (request, reply) => {
-    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
-      permission: 'catalog.read'
-    });
-    if (!scoped) return;
-    const rows = await db
-      .select()
-      .from(storefrontCollections)
-      .where(eq(storefrontCollections.merchantId, scoped.merchant.merchantId))
-      .orderBy(asc(storefrontCollections.sortOrder));
-    return { collections: rows.map((r) => mapCollectionDto(r)) };
-  });
-
-  fastify.post('/api/staff/storefront/collections', async (request, reply) => {
-    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
-      permission: ['catalog.promotions.manage', 'catalog.write', 'merchant.settings.write']
-    });
-    if (!scoped) return;
-    const merchantId = scoped.merchant.merchantId;
-    const body = parseBody(upsertStorefrontCollectionSchema, request.body);
-
-    let resolvedHeroImage = body.heroImagePath ?? null;
-    if (body.heroMediaAssetId) {
-      const [asset] = await db
-        .select()
-        .from(mediaAssets)
-        .where(
-          and(eq(mediaAssets.id, body.heroMediaAssetId), eq(mediaAssets.merchantId, merchantId))
-        )
-        .limit(1);
-      if (!asset) {
-        throw notFound('MEDIA_ASSET_NOT_FOUND', 'Selected media asset was not found.');
-      }
-      resolvedHeroImage = asset.variantsJson?.medium ?? asset.originalUrl;
-    }
-
-    const [existing] = await db
-      .select({ id: storefrontCollections.id })
-      .from(storefrontCollections)
-      .where(
-        and(
-          eq(storefrontCollections.merchantId, merchantId),
-          eq(storefrontCollections.slug, body.slug)
-        )
-      )
-      .limit(1);
-    if (existing) {
-      throw conflict('COLLECTION_SLUG_EXISTS', 'A collection with this slug already exists.');
-    }
-
-    const [created] = await db
-      .insert(storefrontCollections)
-      .values({
-        merchantId,
-        slug: body.slug,
-        title: body.title,
-        subtitle: body.subtitle ?? null,
-        description: body.description ?? null,
-        heroMediaAssetId: body.heroMediaAssetId ?? null,
-        heroImagePath: resolvedHeroImage,
-        productIdsJson: body.productIds,
-        status: body.status,
-        startsAt: body.startsAt ? new Date(body.startsAt) : null,
-        endsAt: body.endsAt ? new Date(body.endsAt) : null,
-        seoMetaJson: body.seoMeta ?? null,
-        sortOrder: body.sortOrder,
-        translationsJson: body.translationsJson ?? null
-      })
-      .returning();
-
-    return reply.status(201).send({ collection: mapCollectionDto(created!) });
-  });
-
-  fastify.patch<{ Params: { collectionId: string } }>(
-    '/api/staff/storefront/collections/:collectionId',
-    async (request, reply) => {
-      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
-        permission: ['catalog.promotions.manage', 'catalog.write', 'merchant.settings.write']
-      });
-      if (!scoped) return;
-      const merchantId = scoped.merchant.merchantId;
-      const collectionId = parseUuid(request.params.collectionId, 'collectionId');
-      const body = parseBody(upsertStorefrontCollectionSchema.partial(), request.body);
-
-      let resolvedHeroImage = body.heroImagePath;
-      if (body.heroMediaAssetId) {
-        const [asset] = await db
-          .select()
-          .from(mediaAssets)
-          .where(
-            and(eq(mediaAssets.id, body.heroMediaAssetId), eq(mediaAssets.merchantId, merchantId))
-          )
-          .limit(1);
-        if (!asset) {
-          throw notFound('MEDIA_ASSET_NOT_FOUND', 'Selected media asset was not found.');
-        }
-        resolvedHeroImage = asset.variantsJson?.medium ?? asset.originalUrl;
-      }
-
-      const [updated] = await db
-        .update(storefrontCollections)
-        .set({
-          ...(body.title !== undefined ? { title: body.title } : {}),
-          ...(body.subtitle !== undefined ? { subtitle: body.subtitle } : {}),
-          ...(body.description !== undefined ? { description: body.description } : {}),
-          ...(body.heroMediaAssetId !== undefined
-            ? { heroMediaAssetId: body.heroMediaAssetId }
-            : {}),
-          ...(resolvedHeroImage !== undefined ? { heroImagePath: resolvedHeroImage } : {}),
-          ...(body.productIds !== undefined ? { productIdsJson: body.productIds } : {}),
-          ...(body.status !== undefined ? { status: body.status } : {}),
-          ...(body.startsAt !== undefined
-            ? { startsAt: body.startsAt ? new Date(body.startsAt) : null }
-            : {}),
-          ...(body.endsAt !== undefined
-            ? { endsAt: body.endsAt ? new Date(body.endsAt) : null }
-            : {}),
-          ...(body.seoMeta !== undefined ? { seoMetaJson: body.seoMeta } : {}),
-          ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}),
-          ...(body.translationsJson !== undefined
-            ? { translationsJson: body.translationsJson }
-            : {}),
-          updatedAt: new Date()
-        })
-        .where(
-          and(
-            eq(storefrontCollections.id, collectionId),
-            eq(storefrontCollections.merchantId, merchantId)
-          )
-        )
-        .returning();
-
-      if (!updated) {
-        throw notFound('COLLECTION_NOT_FOUND', 'Storefront collection not found.');
-      }
-
-      return { collection: mapCollectionDto(updated) };
-    }
-  );
-
   fastify.get('/api/staff/storefront/pages', async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
       permission: ['catalog.read', 'merchant.settings.read']

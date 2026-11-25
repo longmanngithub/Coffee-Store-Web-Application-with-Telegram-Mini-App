@@ -546,6 +546,8 @@ export function registerPosAndRegisterRoutes(
               rawBaseUnitPriceCents: loaded.priceable.basePriceCents,
               modifierTotalCents,
               optionCount: resolvedSelOptionIds.length,
+              selectedOptionValueIds: resolvedSelOptionIds,
+              optionQuantities: sel.optionQuantities,
               quantity: bundleReq.quantity,
               bundleId: bundleReq.bundleId,
               bundleInstanceKey: instanceKey,
@@ -1687,6 +1689,7 @@ export function registerPosAndRegisterRoutes(
           verifiedCashCents: 0,
           verifiedExternalKhqrCents: 0,
           verifiedCutluyKhqrCents: 0,
+          verifiedStripeCents: 0,
           totalVerifiedRealRevenueCents: 0,
           refundedRealCents: 0,
           netVerifiedRealRevenueCents: 0,
@@ -1699,6 +1702,7 @@ export function registerPosAndRegisterRoutes(
           drinkSalesCashCents: 0,
           drinkSalesExternalKhqrCents: 0,
           drinkSalesCutluyKhqrCents: 0,
+          drinkSalesStripeCents: 0,
           drinkSalesVerifiedCents: 0,
           drinkSalesRefundedCents: 0,
           netDrinkSalesCents: 0,
@@ -1715,6 +1719,7 @@ export function registerPosAndRegisterRoutes(
           refundedCashCents: 0,
           refundedExternalKhqrCents: 0,
           refundedCutluyKhqrCents: 0,
+          refundedStripeCents: 0,
           netVerifiedCashCents: 0,
           netVerifiedQrCents: 0,
           ambiguousLegacyPassSettlementsCount: 0
@@ -1780,6 +1785,7 @@ export function registerPosAndRegisterRoutes(
       let drinkSalesCashCents = 0;
       let drinkSalesExternalKhqrCents = 0;
       let drinkSalesCutluyKhqrCents = 0;
+      let drinkSalesStripeCents = 0;
       let orderAwaitingCents = 0;
       let excludedSandboxCount = 0;
       let excludedSandboxCents = 0;
@@ -1806,6 +1812,8 @@ export function registerPosAndRegisterRoutes(
             drinkSalesCashCents += o.totalCents;
           } else if (latestP?.provider === 'cutluy') {
             drinkSalesCutluyKhqrCents += o.totalCents;
+          } else if (latestP?.provider === 'stripe') {
+            drinkSalesStripeCents += o.totalCents;
           } else {
             drinkSalesExternalKhqrCents += o.totalCents;
           }
@@ -1821,17 +1829,23 @@ export function registerPosAndRegisterRoutes(
       let refundedOrderCashCents = 0;
       let refundedOrderExternalKhqrCents = 0;
       let refundedOrderCutluyKhqrCents = 0;
+      let refundedOrderStripeCents = 0;
       for (const r of completedRealRefunds) {
         if (r.refundMethod === 'cash') {
           refundedOrderCashCents += r.amountCents;
         } else if (r.refundMethod === 'cutluy_khqr') {
           refundedOrderCutluyKhqrCents += r.amountCents;
+        } else if (r.refundMethod === 'stripe') {
+          refundedOrderStripeCents += r.amountCents;
         } else {
           refundedOrderExternalKhqrCents += r.amountCents;
         }
       }
       const drinkSalesRefundedCents =
-        refundedOrderCashCents + refundedOrderExternalKhqrCents + refundedOrderCutluyKhqrCents;
+        refundedOrderCashCents +
+        refundedOrderExternalKhqrCents +
+        refundedOrderCutluyKhqrCents +
+        refundedOrderStripeCents;
 
       let prepaidPassCashCents = 0;
       let prepaidPassExternalKhqrCents = 0;
@@ -1880,7 +1894,10 @@ export function registerPosAndRegisterRoutes(
       }
 
       const drinkSalesVerifiedCents =
-        drinkSalesCashCents + drinkSalesExternalKhqrCents + drinkSalesCutluyKhqrCents;
+        drinkSalesCashCents +
+        drinkSalesExternalKhqrCents +
+        drinkSalesCutluyKhqrCents +
+        drinkSalesStripeCents;
       const prepaidPassVerifiedCents =
         prepaidPassCashCents + prepaidPassExternalKhqrCents + prepaidPassCutluyKhqrCents;
       const prepaidPassRefundedCents =
@@ -1893,12 +1910,14 @@ export function registerPosAndRegisterRoutes(
         drinkSalesExternalKhqrCents + prepaidPassExternalKhqrCents;
       const verifiedCutluyKhqrCents =
         drinkSalesCutluyKhqrCents + prepaidPassCutluyKhqrCents;
+      const verifiedStripeCents = drinkSalesStripeCents;
 
       const refundedCashCents = refundedOrderCashCents + prepaidPassRefundedCashCents;
       const refundedExternalKhqrCents =
         refundedOrderExternalKhqrCents + prepaidPassRefundedExternalKhqrCents;
       const refundedCutluyKhqrCents =
         refundedOrderCutluyKhqrCents + prepaidPassRefundedCutluyKhqrCents;
+      const refundedStripeCents = refundedOrderStripeCents;
       const refundedRealCents = drinkSalesRefundedCents + prepaidPassRefundedCents;
 
       // Deduplication check: verify no order has multiple active verify_real/record_manual entries
@@ -1914,13 +1933,14 @@ export function registerPosAndRegisterRoutes(
       }
 
       const totalVerifiedRealRevenueCents =
-        verifiedCashCents + verifiedExternalKhqrCents + verifiedCutluyKhqrCents;
+        verifiedCashCents + verifiedExternalKhqrCents + verifiedCutluyKhqrCents + verifiedStripeCents;
 
       const summary: PaymentReconciliationSummaryDto = {
         branchId,
         verifiedCashCents,
         verifiedExternalKhqrCents,
         verifiedCutluyKhqrCents,
+        verifiedStripeCents,
         totalVerifiedRealRevenueCents,
         refundedRealCents,
         netVerifiedRealRevenueCents: Math.max(0, totalVerifiedRealRevenueCents - refundedRealCents),
@@ -1933,6 +1953,7 @@ export function registerPosAndRegisterRoutes(
         drinkSalesCashCents,
         drinkSalesExternalKhqrCents,
         drinkSalesCutluyKhqrCents,
+        drinkSalesStripeCents,
         drinkSalesVerifiedCents,
         drinkSalesRefundedCents,
         netDrinkSalesCents: Math.max(0, drinkSalesVerifiedCents - drinkSalesRefundedCents),
@@ -1949,6 +1970,7 @@ export function registerPosAndRegisterRoutes(
         refundedCashCents,
         refundedExternalKhqrCents,
         refundedCutluyKhqrCents,
+        refundedStripeCents,
         netVerifiedCashCents: verifiedCashCents - refundedCashCents,
         netVerifiedQrCents:
           verifiedExternalKhqrCents +

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { ChevronDown, LayoutGrid, ListChecks, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   ALLERGEN_TAGS,
@@ -265,6 +265,9 @@ export function StaffMenuPage() {
   const [menuTab, setMenuTab] = useState<
     'items' | 'options' | 'banners_combos' | 'pricing_promos' | 'import_media'
   >('items');
+  const [itemsLayout, setItemsLayout] = useState<'grid' | 'list'>('grid');
+  const [bannersCombosSubTab, setBannersCombosSubTab] = useState<'banners' | 'combos'>('combos');
+  const [importMediaSubTab, setImportMediaSubTab] = useState<'csv' | 'media'>('csv');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -762,7 +765,78 @@ export function StaffMenuPage() {
 
       {/* Filter & Search Bar */}
       {data ? (
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-3">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="relative w-full lg:max-w-lg lg:flex-1">
+              <Search
+                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2"
+                style={{ color: 'var(--text-secondary)' }}
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search drinks, pastries, descriptions, or categories…"
+                aria-label="Search menu items"
+                className="min-h-[42px] w-full rounded-full border pl-10 pr-9 text-[0.875rem] transition-colors focus:border-[var(--accent-primary)] focus:outline-none"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-surface)',
+                  color: 'var(--text-primary)'
+                }}
+              />
+              {searchTerm ? (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full cursor-pointer"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 sm:justify-end">
+              <span className="text-[0.75rem] font-medium tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                {filteredProducts.length} item{filteredProducts.length === 1 ? '' : 's'}
+              </span>
+              <div
+                className="inline-flex shrink-0 rounded-full border p-1"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setItemsLayout('grid')}
+                  aria-label="Card grid view"
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[0.75rem] font-semibold transition-colors cursor-pointer"
+                  style={{
+                    backgroundColor: itemsLayout === 'grid' ? 'var(--accent-primary)' : 'transparent',
+                    color: itemsLayout === 'grid' ? 'var(--on-accent)' : 'var(--text-secondary)'
+                  }}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Cards</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setItemsLayout('list')}
+                  aria-label="Compact list view"
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[0.75rem] font-semibold transition-colors cursor-pointer"
+                  style={{
+                    backgroundColor: itemsLayout === 'list' ? 'var(--accent-primary)' : 'transparent',
+                    color: itemsLayout === 'list' ? 'var(--on-accent)' : 'var(--text-secondary)'
+                  }}
+                >
+                  <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>List</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
           <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
             <FilterChip
               active={selectedCategory === 'all'}
@@ -780,146 +854,260 @@ export function StaffMenuPage() {
               </FilterChip>
             ))}
           </div>
-
-          <div className="relative w-full sm:w-64">
-            <Search
-              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2"
-              style={{ color: 'var(--text-secondary)' }}
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search menu…"
-              aria-label="Search menu items"
-              className="min-h-[40px] w-full rounded-full pl-10 pr-8 text-[0.875rem]"
-              style={{
-                backgroundColor: 'var(--bg-subtle)',
-                color: 'var(--text-primary)'
-              }}
-            />
-            {searchTerm ? (
-              <button
-                type="button"
-                onClick={() => setSearchTerm('')}
-                aria-label="Clear search"
-                className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
         </div>
       ) : null}
 
       {staffMenuQuery.isLoading ? <StaffMenuSkeleton showHeader={false} /> : null}
 
-      {/* Menu Table/List */}
+      {/* Menu Cards / List */}
       {data ? (
         filteredProducts.length === 0 ? (
           <EmptyState
             title="No drinks match your filter"
             message="Try another category or clear your search."
           />
-        ) : (
-          <div
-            className="animate-section-reveal surface-card divide-y overflow-hidden rounded-3xl"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            <div
-              className="hidden grid-cols-12 items-center gap-4 px-5 py-3 text-[0.75rem] font-semibold uppercase tracking-wider md:grid"
-              style={{
-                backgroundColor: 'var(--bg-subtle)',
-                color: 'var(--text-secondary)'
-              }}
-            >
-              <div className="col-span-5">Drink</div>
-              <div className="col-span-2">Category</div>
-              <div className="col-span-2">Serving & Recipe</div>
-              <div className="col-span-1 text-right">Price</div>
-              <div className="col-span-2 text-right">Action</div>
-            </div>
+        ) : itemsLayout === 'grid' ? (
+          <div className="animate-section-reveal space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {productsScroll.visibleItems.map((product) => {
+                const boundGroups = product.optionGroups ?? [];
+                const milkGrp = boundGroups.find((g) => g.code === 'milk');
+                const defaultMilk = milkGrp?.values.find((v) => v.id === milkGrp.defaultOptionValueId);
+                const hiddenCount = hiddenBranchIdsByProductId.get(product.id)?.size ?? 0;
 
-            {productsScroll.visibleItems.map((product) => {
-              const boundGroups = product.optionGroups ?? [];
-              const milkGrp = boundGroups.find((g) => g.code === 'milk');
-              const defaultMilk = milkGrp?.values.find((v) => v.id === milkGrp.defaultOptionValueId);
-              const hiddenCount = hiddenBranchIdsByProductId.get(product.id)?.size ?? 0;
+                return (
+                  <article
+                    key={product.id}
+                    className="surface-card flex flex-col justify-between gap-3.5 rounded-3xl border p-4 transition-all hover:border-[var(--accent-primary)] hover:shadow-sm"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start gap-3.5">
+                        <DrinkImage
+                          src={product.imagePath}
+                          alt={product.name}
+                          className="h-20 w-20 shrink-0 rounded-2xl"
+                          compact
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="line-clamp-2 text-[0.9375rem] font-bold leading-snug">
+                              {product.name}
+                            </h3>
+                            <span
+                              className="shrink-0 tabular-nums text-[0.9375rem] font-extrabold"
+                              style={{ color: 'var(--price-accent)' }}
+                            >
+                              {formatUsdCents(product.basePriceCents)}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] font-semibold">
+                            <span
+                              className="rounded-full px-2 py-0.5"
+                              style={{
+                                backgroundColor: 'var(--bg-subtle)',
+                                color: 'var(--text-primary)'
+                              }}
+                            >
+                              {product.categoryName}
+                            </span>
+                            <span
+                              className="rounded-full px-2 py-0.5"
+                              style={{
+                                backgroundColor: 'var(--bg-subtle)',
+                                color: 'var(--text-secondary)'
+                              }}
+                            >
+                              {formatTemperatureLabel(product.temperatureMode)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
 
-              return (
-                <div
-                  key={product.id}
-                  className="grid grid-cols-1 items-center gap-3 p-4 transition-colors hover:bg-black/[0.015] dark:hover:bg-white/[0.015] md:grid-cols-12 md:gap-4 md:px-5"
-                  style={{ borderColor: 'var(--border-subtle)' }}
-                >
-                  <div className="flex min-w-0 items-center gap-3.5 md:col-span-5">
-                    <DrinkImage
-                      src={product.imagePath}
-                      alt={product.name}
-                      className="h-14 w-14 shrink-0 rounded-xl"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-[0.9375rem] font-bold">{product.name}</span>
+                      <p
+                        className="line-clamp-2 text-[0.8125rem] leading-relaxed"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {product.description}
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
                         {!product.isAvailable ? <SoldOutBadge /> : null}
+                        {boundGroups.length > 0 ? (
+                          <span
+                            className="rounded-full px-2 py-0.5 font-medium"
+                            style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                          >
+                            {boundGroups.length} option{boundGroups.length === 1 ? '' : 's'}
+                          </span>
+                        ) : null}
+                        {defaultMilk ? (
+                          <span
+                            className="rounded-full px-2 py-0.5 font-medium"
+                            style={{
+                              backgroundColor: 'var(--accent-tint)',
+                              color: 'var(--accent-primary)'
+                            }}
+                          >
+                            {defaultMilk.label}
+                          </span>
+                        ) : null}
                         {hiddenCount > 0 ? (
                           <span
-                            className="rounded-full px-2 py-0.5 text-[0.75rem] font-semibold"
+                            className="rounded-full px-2 py-0.5 font-semibold"
                             style={{
                               backgroundColor: 'var(--bg-subtle)',
                               color: 'var(--text-secondary)'
                             }}
                           >
-                            Hidden at {hiddenCount} {hiddenCount === 1 ? 'branch' : 'branches'}
+                            Hidden at {hiddenCount} branch{hiddenCount === 1 ? '' : 'es'}
                           </span>
                         ) : null}
                         {product.isArchived ? (
                           <span
-                            className="rounded-full px-2 py-0.5 text-[0.75rem] font-semibold"
+                            className="rounded-full px-2 py-0.5 font-semibold"
                             style={{ backgroundColor: 'var(--bg-subtle)' }}
                           >
                             Archived
                           </span>
                         ) : null}
                       </div>
-                      <p
-                        className="mt-0.5 line-clamp-1 text-[0.8125rem]"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        {product.description}
-                      </p>
                     </div>
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2 md:col-span-2">
-                    <span
-                      className="rounded-full px-2.5 py-1 text-[0.75rem] font-semibold"
-                      style={{
-                        backgroundColor: 'var(--bg-subtle)',
-                        color: 'var(--text-primary)'
-                      }}
+                    <div
+                      className="flex items-center justify-between gap-2 border-t pt-3"
+                      style={{ borderColor: 'var(--border-subtle)' }}
                     >
-                      {product.categoryName}
-                    </span>
-                  </div>
-
-                  <div
-                    className="space-y-1 text-[0.8125rem] md:col-span-2"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                      {formatTemperatureLabel(product.temperatureMode)}
+                      <span
+                        className="inline-flex items-center gap-1 text-[0.75rem] font-semibold"
+                        style={{
+                          color: product.isAvailable ? 'var(--signal-ready)' : 'var(--signal-danger)'
+                        }}
+                      >
+                        {product.isAvailable ? 'Available' : 'Sold Out'}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="rounded-full"
+                        onClick={() => openEditModal(product)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Edit</span>
+                      </Button>
                     </div>
-                    {boundGroups.length > 0 ? (
-                      <div className="flex flex-wrap items-center gap-1 text-[0.75rem]">
-                        <span
-                          className="rounded-full px-2 py-0.5 font-medium"
-                          style={{ backgroundColor: 'var(--bg-subtle)' }}
+                  </article>
+                );
+              })}
+            </div>
+            <InfiniteScrollSentinel
+              hasMore={productsScroll.hasMore}
+              remainingCount={productsScroll.remainingCount}
+              sentinelRef={productsScroll.sentinelRef}
+              onLoadMore={productsScroll.loadMore}
+              itemLabel="items"
+            />
+          </div>
+        ) : (
+          <div
+            className="animate-section-reveal surface-card overflow-hidden rounded-3xl border"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <div
+              className="hidden grid-cols-12 items-center gap-4 border-b px-5 py-3 text-[0.6875rem] font-bold uppercase tracking-wider md:grid"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-subtle)',
+                color: 'var(--text-secondary)'
+              }}
+            >
+              <div className="col-span-5">Item</div>
+              <div className="col-span-2">Category</div>
+              <div className="col-span-2">Customization</div>
+              <div className="col-span-1">Status</div>
+              <div className="col-span-2 text-right">Price &amp; Action</div>
+            </div>
+
+            <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+              {productsScroll.visibleItems.map((product) => {
+                const boundGroups = product.optionGroups ?? [];
+                const milkGrp = boundGroups.find((g) => g.code === 'milk');
+                const defaultMilk = milkGrp?.values.find((v) => v.id === milkGrp.defaultOptionValueId);
+                const hiddenCount = hiddenBranchIdsByProductId.get(product.id)?.size ?? 0;
+
+                return (
+                  <div
+                    key={product.id}
+                    className="grid grid-cols-1 items-center gap-3 p-4 transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.02] md:grid-cols-12 md:gap-4 md:px-5 md:py-3.5"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="flex min-w-0 items-center gap-3.5 md:col-span-5">
+                      <DrinkImage
+                        src={product.imagePath}
+                        alt={product.name}
+                        className="h-12 w-12 shrink-0 rounded-xl"
+                        compact
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-[0.9375rem] font-bold">{product.name}</span>
+                          {hiddenCount > 0 ? (
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                              style={{
+                                backgroundColor: 'var(--bg-subtle)',
+                                color: 'var(--text-secondary)'
+                              }}
+                            >
+                              Hidden · {hiddenCount}b
+                            </span>
+                          ) : null}
+                          {product.isArchived ? (
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                              style={{ backgroundColor: 'var(--bg-subtle)' }}
+                            >
+                              Archived
+                            </span>
+                          ) : null}
+                        </div>
+                        <p
+                          className="mt-0.5 line-clamp-1 text-[0.8125rem]"
+                          style={{ color: 'var(--text-secondary)' }}
                         >
-                          {boundGroups.length} options
-                        </span>
+                          {product.description}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 md:col-span-2">
+                      <span
+                        className="rounded-full border px-2.5 py-0.5 text-[0.75rem] font-semibold"
+                        style={{
+                          borderColor: 'var(--border-subtle)',
+                          backgroundColor: 'var(--bg-canvas)',
+                          color: 'var(--text-primary)'
+                        }}
+                      >
+                        {product.categoryName}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1 text-[0.8125rem] md:col-span-2">
+                      <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                        {formatTemperatureLabel(product.temperatureMode)}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 text-[0.6875rem]">
+                        {boundGroups.length > 0 ? (
+                          <span
+                            className="rounded-full px-2 py-0.5 font-medium"
+                            style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                          >
+                            {boundGroups.length} option{boundGroups.length === 1 ? '' : 's'}
+                          </span>
+                        ) : (
+                          <span style={{ color: 'var(--text-secondary)' }}>Standard</span>
+                        )}
                         {defaultMilk ? (
                           <span
                             className="rounded-full px-2 py-0.5 font-medium"
@@ -932,37 +1120,64 @@ export function StaffMenuPage() {
                           </span>
                         ) : null}
                       </div>
-                    ) : null}
-                  </div>
+                    </div>
 
-                  <div className="flex items-center justify-between md:col-span-3 md:justify-end md:gap-4">
-                    <span
-                      className="tabular-nums text-[1rem] font-extrabold"
-                      style={{ color: 'var(--price-accent)' }}
-                    >
-                      {formatUsdCents(product.basePriceCents)}
-                    </span>
+                    <div className="md:col-span-1">
+                      <span
+                        className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[0.6875rem] font-bold"
+                        style={{
+                          backgroundColor: product.isAvailable
+                            ? 'var(--signal-ready-bg)'
+                            : 'var(--signal-danger-bg)',
+                          color: product.isAvailable
+                            ? 'var(--signal-ready)'
+                            : 'var(--signal-danger)'
+                        }}
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{
+                            backgroundColor: product.isAvailable
+                              ? 'var(--signal-ready)'
+                              : 'var(--signal-danger)'
+                          }}
+                          aria-hidden="true"
+                        />
+                        <span>{product.isAvailable ? 'In Stock' : 'Sold Out'}</span>
+                      </span>
+                    </div>
 
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      className="rounded-full"
-                      onClick={() => openEditModal(product)}
-                    >
-                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Edit</span>
-                    </Button>
+                    <div className="flex items-center justify-between md:col-span-2 md:justify-end md:gap-3">
+                      <span
+                        className="tabular-nums text-[0.9375rem] font-extrabold"
+                        style={{ color: 'var(--price-accent)' }}
+                      >
+                        {formatUsdCents(product.basePriceCents)}
+                      </span>
+
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="rounded-full"
+                        onClick={() => openEditModal(product)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Edit</span>
+                      </Button>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-            <InfiniteScrollSentinel
-              hasMore={productsScroll.hasMore}
-              remainingCount={productsScroll.remainingCount}
-              sentinelRef={productsScroll.sentinelRef}
-              onLoadMore={productsScroll.loadMore}
-              itemLabel="items"
-            />
+                );
+              })}
+            </div>
+            <div className="border-t p-3" style={{ borderColor: 'var(--border-subtle)' }}>
+              <InfiniteScrollSentinel
+                hasMore={productsScroll.hasMore}
+                remainingCount={productsScroll.remainingCount}
+                sentinelRef={productsScroll.sentinelRef}
+                onLoadMore={productsScroll.loadMore}
+                itemLabel="items"
+              />
+            </div>
           </div>
         )
       ) : null}
@@ -984,12 +1199,12 @@ export function StaffMenuPage() {
               <div
                 role="tablist"
                 aria-label="Global option manager sections"
-                className="relative grid w-full max-w-sm grid-cols-2 rounded-2xl p-1"
+                className="relative grid w-full max-w-sm grid-cols-2 rounded-full p-1"
                 style={{ backgroundColor: 'var(--bg-subtle)' }}
               >
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xl transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                  className="pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-full transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     boxShadow: 'var(--shadow-card)',
@@ -1002,7 +1217,7 @@ export function StaffMenuPage() {
                   role="tab"
                   aria-selected={optionsModalTab === 'groups'}
                   onClick={() => setOptionsModalTab('groups')}
-                  className="relative z-10 min-h-[40px] rounded-xl px-3 text-[0.8125rem] font-semibold transition-colors duration-150 active:scale-[0.98] cursor-pointer"
+                  className="relative z-10 min-h-[40px] rounded-full px-3 text-[0.8125rem] font-semibold transition-colors duration-150 active:scale-[0.98] cursor-pointer"
                   style={{
                     color:
                       optionsModalTab === 'groups' ? 'var(--text-primary)' : 'var(--text-secondary)'
@@ -1015,7 +1230,7 @@ export function StaffMenuPage() {
                   role="tab"
                   aria-selected={optionsModalTab === 'categories'}
                   onClick={() => setOptionsModalTab('categories')}
-                  className="relative z-10 min-h-[40px] rounded-xl px-3 text-[0.8125rem] font-semibold transition-colors duration-150 active:scale-[0.98] cursor-pointer"
+                  className="relative z-10 min-h-[40px] rounded-full px-3 text-[0.8125rem] font-semibold transition-colors duration-150 active:scale-[0.98] cursor-pointer"
                   style={{
                     color:
                       optionsModalTab === 'categories'
@@ -1152,20 +1367,94 @@ export function StaffMenuPage() {
       ) : null}
 
       {menuTab === 'banners_combos' && data ? (
-        <div className="space-y-6">
-          <CatalogBannersPanel categories={data.categories} />
-          <CommerceCombosAndCollectionsPanel products={data.products} />
+        <div className="space-y-5">
+          <div
+            className="inline-flex rounded-full border p-1"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            role="tablist"
+            aria-label="Banners and Combos views"
+          >
+            {(
+              [
+                { id: 'combos', label: 'Combo Deals' },
+                { id: 'banners', label: 'Hero Promo Banners' }
+              ] as const
+            ).map((st) => {
+              const active = bannersCombosSubTab === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setBannersCombosSubTab(st.id)}
+                  className="min-h-[38px] rounded-full px-4 text-[0.8125rem] font-semibold transition-colors cursor-pointer"
+                  style={{
+                    backgroundColor: active ? 'var(--accent-primary)' : 'transparent',
+                    color: active ? 'var(--on-accent)' : 'var(--text-secondary)'
+                  }}
+                >
+                  {st.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {bannersCombosSubTab === 'combos' ? (
+            <CommerceCombosAndCollectionsPanel products={data.products} />
+          ) : (
+            <CatalogBannersPanel categories={data.categories} />
+          )}
         </div>
       ) : null}
 
       {menuTab === 'pricing_promos' && data ? (
-        <CommercePricingAndPromosPanel products={data.products} locations={activeLocations} />
+        <CommercePricingAndPromosPanel
+          products={data.products}
+          categories={data.categories}
+          locations={activeLocations}
+        />
       ) : null}
 
       {menuTab === 'import_media' && data ? (
-        <div className="space-y-6">
-          <CatalogCsvPanel />
-          <CommerceMediaLibraryPanel />
+        <div className="space-y-5">
+          <div
+            className="inline-flex rounded-full border p-1"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            role="tablist"
+            aria-label="CSV and Media Library views"
+          >
+            {(
+              [
+                { id: 'csv', label: 'CSV Bulk Import & Export' },
+                { id: 'media', label: 'Media Library' }
+              ] as const
+            ).map((st) => {
+              const active = importMediaSubTab === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setImportMediaSubTab(st.id)}
+                  className="min-h-[38px] rounded-full px-4 text-[0.8125rem] font-semibold transition-colors cursor-pointer"
+                  style={{
+                    backgroundColor: active ? 'var(--accent-primary)' : 'transparent',
+                    color: active ? 'var(--on-accent)' : 'var(--text-secondary)'
+                  }}
+                >
+                  {st.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {importMediaSubTab === 'csv' ? (
+            <CatalogCsvPanel />
+          ) : (
+            <CommerceMediaLibraryPanel />
+          )}
         </div>
       ) : null}
 

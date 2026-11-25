@@ -234,7 +234,7 @@ describe('Domain 3 Staff & Customer Operations UI', () => {
         throttleExtraMinutes: 5,
         estimatedLeadTimeMinutes: 6,
         customerFeedbackEn: 'Ready in ~6 mins',
-        customerFeedbackKm: 'រួចរាល់ក្នុង ~6 នាទី'
+        customerFeedbackKh: 'រួចរាល់ក្នុង ~6 នាទី'
       }
     });
     vi.spyOn(api.staffKds, 'tickets').mockResolvedValue({

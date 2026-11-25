@@ -253,7 +253,7 @@ export async function loadOrdersDtos(
         lastErrorMessage: p.lastErrorMessage,
         paymentClassification:
           (p.paymentClassification as PaymentSummaryDto['paymentClassification']) ??
-          (p.provider === 'stripe' ? 'simulated_sandbox' : 'real_external'),
+          (p.provider === 'stripe' ? 'real_external' : 'real_external'),
         verificationStatus:
           (p.verificationStatus as PaymentSummaryDto['verificationStatus']) ?? 'unverified',
         providerEvidenceStatus:
@@ -638,6 +638,13 @@ export async function loadOrdersDtos(
         : null,
       deliveryStatus: o.deliveryStatus ?? null,
       deliveryAssignment: deliveryAssignmentsMap.get(o.id) ?? null,
+      isCod: Boolean(o.isCod),
+      codAmountCents: o.codAmountCents ?? 0,
+      codStatus: (o.codStatus as OrderDto['codStatus']) ?? undefined,
+      codCollectedAt: o.codCollectedAt ? o.codCollectedAt.toISOString() : null,
+      codCollectedAmountCents: o.codCollectedAmountCents ?? null,
+      codSettledAt: o.codSettledAt ? o.codSettledAt.toISOString() : null,
+      codNotes: o.codNotes ?? null,
       deliveryPinCode:
         filter.includePickupSecret &&
         o.fulfillmentMode === 'delivery' &&

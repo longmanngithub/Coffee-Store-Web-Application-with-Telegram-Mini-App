@@ -15,6 +15,7 @@ import { OrdersPageSkeleton } from '../../design-system/PageSkeletons.js';
 import { OrderStatusBadge } from '../../design-system/StatusBadge.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api } from '../../lib/apiClient.js';
+import { useI18n } from '../../lib/i18n.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatform } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
@@ -38,6 +39,7 @@ const STEP_INDEX: Record<OrderStatus, number> = {
 export function OrdersPage() {
   const navigate = useNavigate();
   const { isTelegram } = usePlatform();
+  const { t } = useI18n();
   const { customer, isLoading: authLoading } = useCustomerAuth();
   const [tab, setTab] = useState<'all' | 'active' | 'past'>('all');
 
@@ -121,9 +123,9 @@ export function OrdersPage() {
       {/* Header + Segmented Pill Filter */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-[1.625rem] font-extrabold tracking-tight">My Orders</h1>
+          <h1 className="font-display text-[1.625rem] font-extrabold tracking-tight">{t('orders.title')}</h1>
           <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-            Track live preparation or open any receipt.
+            {t('orders.subtitle')}
           </p>
         </div>
 
@@ -135,9 +137,9 @@ export function OrdersPage() {
         >
           {(
             [
-              { key: 'all', label: `All (${orders.length})` },
-              { key: 'active', label: `Active (${active.length})` },
-              { key: 'past', label: `Past (${past.length})` }
+              { key: 'all', label: `${t('orders.filter.all')} (${orders.length})` },
+              { key: 'active', label: `${t('orders.filter.active')} (${active.length})` },
+              { key: 'past', label: `${t('orders.filter.past')} (${past.length})` }
             ] as const
           ).map((item) => {
             const selected = tab === item.key;

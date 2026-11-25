@@ -338,11 +338,11 @@ export async function seedDomain6Defaults(
     {
       code: 'espresso_craft_basics',
       title: 'Kampot Espresso Dial-In & Milk Texturing',
-      titleKm: 'បច្ចេកទេសឆុងអេសស្ព្រេសូ និងកូរទឹកដោះគោ កំពតកាហ្វេ',
+      titleKh: 'បច្ចេកទេសឆុងអេសស្ព្រេសូ និងកូរទឹកដោះគោ កំពតកាហ្វេ',
       category: 'espresso_craft' as const,
       description:
         'Grind calibration, 28-second double-shot extraction check, steam wand purging, and milk temperature targets (60–65°C).',
-      descriptionKm:
+      descriptionKh:
         'ការកំណត់កម្រិតកិនគ្រាប់កាហ្វេ ការត្រួតពិនិត្យការចម្រាញ់ និងសីតុណ្ហភាពទឹកដោះគោ (៦០–៦៥°C)។',
       isMandatory: true,
       validityDays: 365
@@ -350,11 +350,11 @@ export async function seedDomain6Defaults(
     {
       code: 'cambodia_food_safety_hygiene',
       title: 'Food Safety, Allergen Control & Cold Chain',
-      titleKm: 'សុវត្ថិភាពម្ហូបអាហារ អាឡែហ្ស៊ី និងការរក្សាទុកត្រជាក់',
+      titleKh: 'សុវត្ថិភាពម្ហូបអាហារ អាឡែហ្ស៊ី និងការរក្សាទុកត្រជាក់',
       category: 'food_safety' as const,
       description:
         'Cross-contamination prevention for dairy/nut/soy pitchers, FEFO milk rotation, and sanitizer concentration checks.',
-      descriptionKm:
+      descriptionKh:
         'ការបង្ការការឆ្លងអាឡែហ្ស៊ី ការប្រើប្រាស់ទឹកដោះគោតាមលំដាប់ FEFO និងអនាម័យសម្ភារៈ។',
       isMandatory: true,
       validityDays: 180
@@ -362,11 +362,11 @@ export async function seedDomain6Defaults(
     {
       code: 'khqr_pos_cash_control',
       title: 'Counter POS Cash Drawer & CutLuy KHQR Verification',
-      titleKm: 'ការគ្រប់គ្រងថតសាច់ប្រាក់ POS និងការផ្ទៀងផ្ទាត់ KHQR',
+      titleKh: 'ការគ្រប់គ្រងថតសាច់ប្រាក់ POS និងការផ្ទៀងផ្ទាត់ KHQR',
       category: 'pos_cash' as const,
       description:
         'Opening float verification, manual KHQR receipt reference matching, Stripe Sandbox isolation, and blind end-of-shift cash counts.',
-      descriptionKm:
+      descriptionKh:
         'ការផ្ទៀងផ្ទាត់ប្រាក់បើកថត POS ការកត់ត្រាលេខយោង KHQR និងការរាប់ប្រាក់បិទវេន។',
       isMandatory: true,
       validityDays: 365
@@ -387,44 +387,44 @@ export async function seedDomain6Defaults(
   const defaultChecklists: Array<{
     code: string;
     title: string;
-    titleKm: string;
+    titleKh: string;
     checklistType: 'opening' | 'closing' | 'cleaning';
     recurrenceRule: 'daily_open' | 'daily_close' | 'per_shift';
     dueTimeLocal: string;
     sopBodyEn: string;
-    sopBodyKm: string;
+    sopBodyKh: string;
     items: ChecklistTemplateItemDef[];
   }> = [
     {
       code: 'daily_opening_bar_v1',
       title: 'Morning Bar Opening & Espresso Calibration',
-      titleKm: 'ការបើកហាងពេលព្រឹក និងត្រួតពិនិត្យម៉ាស៊ីនឆុងកាហ្វេ',
+      titleKh: 'ការបើកហាងពេលព្រឹក និងត្រួតពិនិត្យម៉ាស៊ីនឆុងកាហ្វេ',
       checklistType: 'opening',
       recurrenceRule: 'daily_open',
       dueTimeLocal: '06:45',
       sopBodyEn:
         'Verify espresso boiler pressure, run 2 calibration shots, check FEFO chilled milk dates, confirm POS float and sanitized pitchers before opening pickup counter.',
-      sopBodyKm:
+      sopBodyKh:
         'ពិនិត្យសម្ពាធម៉ាស៊ីនឆុងកាហ្វេ ឆុងសាកល្បង ២ កែវ ពិនិត្យកាលបរិច្ឆេទទឹកដោះគោ FEFO និងបើកថត POS មុនទទួលការកម្ម៉ង់។',
       items: [
         {
           itemKey: 'espresso_boiler_check',
           label: 'Verify espresso boiler pressure (9 bar) & dial in first shot',
-          labelKm: 'ពិនិត្យសម្ពាធម៉ាស៊ីនកាហ្វេ (9 bar) និងឆុងសាកល្បង',
+          labelKh: 'ពិនិត្យសម្ពាធម៉ាស៊ីនកាហ្វេ (9 bar) និងឆុងសាកល្បង',
           requiresEvidence: false,
           sortOrder: 1
         },
         {
           itemKey: 'milk_fefo_temp',
           label: 'Inspect milk fridge temperature (≤4°C) and FEFO rotation',
-          labelKm: 'ពិនិត្យសីតុណ្ហភាពទូទឹកដោះគោ (≤4°C) និងលំដាប់ FEFO',
+          labelKh: 'ពិនិត្យសីតុណ្ហភាពទូទឹកដោះគោ (≤4°C) និងលំដាប់ FEFO',
           requiresEvidence: true,
           sortOrder: 2
         },
         {
           itemKey: 'kds_pos_ready',
           label: 'Confirm KDS screen online and counter POS register float verified',
-          labelKm: 'ពិនិត្យអេក្រង់ KDS និងសាច់ប្រាក់បើកថត POS',
+          labelKh: 'ពិនិត្យអេក្រង់ KDS និងសាច់ប្រាក់បើកថត POS',
           requiresEvidence: false,
           sortOrder: 3
         }
@@ -433,26 +433,26 @@ export async function seedDomain6Defaults(
     {
       code: 'daily_closing_sanitation',
       title: 'Evening Bar Closing & Equipment Backflush',
-      titleKm: 'ការបិទហាងពេលល្ងាច និងសម្អាតម៉ាស៊ីនកាហ្វេ',
+      titleKh: 'ការបិទហាងពេលល្ងាច និងសម្អាតម៉ាស៊ីនកាហ្វេ',
       checklistType: 'closing',
       recurrenceRule: 'daily_close',
       dueTimeLocal: '20:30',
       sopBodyEn:
         'Chemical backflush all espresso group heads, purge steam wands, seal bean hoppers, verify fridge temperatures, and complete register close count.',
-      sopBodyKm:
+      sopBodyKh:
         'លាងសម្អាតក្បាលម៉ាស៊ីនកាហ្វេ បិទធុងគ្រាប់កាហ្វេ ពិនិត្យទូទឹកកក និងរាប់សាច់ប្រាក់បិទវេន POS។',
       items: [
         {
           itemKey: 'grouphead_backflush',
           label: 'Backflush espresso group heads & soak portafilters',
-          labelKm: 'លាងសម្អាតក្បាលឆុងម៉ាស៊ីនកាហ្វេ',
+          labelKh: 'លាងសម្អាតក្បាលឆុងម៉ាស៊ីនកាហ្វេ',
           requiresEvidence: true,
           sortOrder: 1
         },
         {
           itemKey: 'register_close_verified',
           label: 'Complete POS cash count and secure safe drop',
-          labelKm: 'រាប់ប្រាក់បិទថត POS និងរក្សាទុកសុវត្ថិភាព',
+          labelKh: 'រាប់ប្រាក់បិទថត POS និងរក្សាទុកសុវត្ថិភាព',
           requiresEvidence: false,
           sortOrder: 2
         }
@@ -467,7 +467,7 @@ export async function seedDomain6Defaults(
         merchantId,
         code: tpl.code,
         title: tpl.title,
-        titleKm: tpl.titleKm,
+        titleKh: tpl.titleKh,
         checklistType: tpl.checklistType,
         recurrenceRule: tpl.recurrenceRule,
         dueTimeLocal: tpl.dueTimeLocal,
@@ -493,7 +493,7 @@ export async function seedDomain6Defaults(
           templateId: tplRow.id,
           versionNumber: 1,
           sopBodyEn: tpl.sopBodyEn,
-          sopBodyKm: tpl.sopBodyKm,
+          sopBodyKh: tpl.sopBodyKh,
           itemsJson: tpl.items
         })
         .onConflictDoNothing({

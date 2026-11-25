@@ -20,6 +20,11 @@ import { KAMPOT_MERCHANT_ID } from '../../db/merchantsSchema.js';
 import { pickupLocations } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { conflict, notFound, unauthorized } from '../../lib/errors.js';
+import {
+  isInlineImageProxyUrl,
+  resolveIngredientImagePath,
+  toCacheableImageUrl
+} from '../../lib/storage.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
@@ -145,6 +150,98 @@ export function registerDomain4InventoryRoutes(
     };
   });
 
+  fastify.get<{ Params: { locationId: string } }>(
+    '/api/staff/inventory/locations/:locationId/lots',
+    async (request, reply) => {
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['catalog.availability.toggle', 'catalog.read', 'orders.read']
+      });
+      if (!scoped) return;
+      const merchantId = scoped.merchant.merchantId;
+      const locationId = parseUuid(request.params.locationId, 'locationId');
+
+      const [loc] = await db
+        .select()
+        .from(inventoryLocations)
+        .where(and(eq(inventoryLocations.id, locationId), eq(inventoryLocations.merchantId, merchantId)))
+        .limit(1);
+      if (!loc) {
+        throw notFound('INVENTORY_LOCATION_NOT_FOUND', 'Inventory location not found.');
+      }
+      if (loc.branchId !== null && !canAccessBranch(scoped.access, loc.branchId)) {
+        throw unauthorized('BRANCH_SCOPE_FORBIDDEN', 'Staff member cannot view lots for this branch.');
+      }
+
+      const [items, lots] = await Promise.all([
+        db
+          .select()
+          .from(inventoryItems)
+          .where(eq(inventoryItems.merchantId, merchantId)),
+        db
+          .select()
+          .from(inventoryLots)
+          .where(
+            and(
+              eq(inventoryLots.merchantId, merchantId),
+              eq(inventoryLots.locationId, locationId)
+            )
+          )
+          .orderBy(asc(inventoryLots.expiresAt), asc(inventoryLots.receivedAt))
+      ]);
+
+      const itemById = new Map(items.map((i) => [i.id, i]));
+      const now = new Date();
+      return {
+        location: {
+          id: loc.id,
+          merchantId: loc.merchantId,
+          branchId: loc.branchId,
+          locationCode: loc.locationCode,
+          name: loc.name,
+          locationType: loc.locationType,
+          isActive: loc.isActive,
+          createdAt: loc.createdAt.toISOString(),
+          updatedAt: loc.updatedAt.toISOString()
+        },
+        lots: lots.map((l) => {
+          const item = itemById.get(l.itemId);
+          const effectiveStatus = computeEffectiveLotStatus(l, now);
+          const availableQuantity =
+            effectiveStatus === 'available'
+              ? roundQty(Math.max(0, l.quantityOnHand - l.quantityReserved))
+              : 0;
+          return {
+            id: l.id,
+            merchantId: l.merchantId,
+            locationId: l.locationId,
+            branchId: l.branchId,
+            itemId: l.itemId,
+            itemCode: l.itemCode,
+            itemName: item?.name ?? l.itemCode,
+            unit: item?.baseUnit ?? 'g',
+            lotNumber: l.lotNumber,
+            sourceType: l.sourceType,
+            sourceReferenceId: l.sourceReferenceId,
+            receivedAt: l.receivedAt.toISOString(),
+            manufacturedAt: l.manufacturedAt?.toISOString() ?? null,
+            expiresAt: l.expiresAt?.toISOString() ?? null,
+            status: l.status,
+            effectiveStatus,
+            initialQuantity: l.initialQuantity,
+            quantityOnHand: l.quantityOnHand,
+            quantityReserved: l.quantityReserved,
+            availableQuantity,
+            unitCostMicroCents: l.unitCostMicroCents,
+            costStatus: l.costStatus,
+            notes: l.notes,
+            createdAt: l.createdAt.toISOString(),
+            updatedAt: l.updatedAt.toISOString()
+          };
+        })
+      };
+    }
+  );
+
   fastify.get('/api/staff/inventory/items', async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
       permission: ['catalog.availability.toggle', 'catalog.read', 'orders.read']
@@ -163,7 +260,7 @@ export function registerDomain4InventoryRoutes(
         merchantId: i.merchantId,
         itemCode: i.itemCode,
         name: i.name,
-        nameKm: i.nameKm,
+        nameKh: i.nameKh,
         itemType: i.itemType,
         baseUnit: i.baseUnit,
         reorderPoint: i.reorderPoint,
@@ -171,6 +268,9 @@ export function registerDomain4InventoryRoutes(
         defaultUnitCostMicroCents: i.defaultUnitCostMicroCents,
         weightedAvgCostMicroCents: i.weightedAvgCostMicroCents,
         costStatus: i.costStatus,
+        imagePath: toCacheableImageUrl(i.imagePath ?? null, 'ingredient', i.id, i.updatedAt),
+        notes: i.notes ?? '',
+        allergenTags: i.allergenTagsJson ?? [],
         isLotTracked: i.isLotTracked,
         isActive: i.isActive,
         updatedAt: i.updatedAt.toISOString()
@@ -186,6 +286,15 @@ export function registerDomain4InventoryRoutes(
     const body = parseBody(upsertInventoryItemSchema, request.body);
     const now = new Date();
     const merchantId = scoped.merchant.merchantId;
+    const resolvedImagePath =
+      body.imagePath !== undefined && !isInlineImageProxyUrl(body.imagePath)
+        ? await resolveIngredientImagePath(env, {
+            merchantId,
+            itemCode: body.itemCode,
+            imagePath: body.imagePath,
+            skipUpload: env.NODE_ENV === 'test'
+          })
+        : undefined;
 
     const [saved] = await db
       .insert(inventoryItems)
@@ -193,7 +302,7 @@ export function registerDomain4InventoryRoutes(
         merchantId,
         itemCode: body.itemCode,
         name: body.name,
-        nameKm: body.nameKm ?? null,
+        nameKh: body.nameKh ?? null,
         itemType: body.itemType,
         baseUnit: body.baseUnit,
         reorderPoint: body.reorderPoint,
@@ -204,6 +313,9 @@ export function registerDomain4InventoryRoutes(
           body.defaultUnitCostMicroCents && body.defaultUnitCostMicroCents > 0
             ? 'resolved'
             : 'unresolved_opening_cost',
+        ...(resolvedImagePath !== undefined ? { imagePath: resolvedImagePath } : {}),
+        ...(body.notes !== undefined ? { notes: body.notes } : {}),
+        ...(body.allergenTags !== undefined ? { allergenTagsJson: body.allergenTags } : {}),
         isLotTracked: body.isLotTracked,
         isActive: body.isActive,
         updatedAt: now
@@ -212,7 +324,7 @@ export function registerDomain4InventoryRoutes(
         target: [inventoryItems.merchantId, inventoryItems.itemCode],
         set: {
           name: body.name,
-          nameKm: body.nameKm ?? null,
+          nameKh: body.nameKh ?? null,
           itemType: body.itemType,
           baseUnit: body.baseUnit,
           reorderPoint: body.reorderPoint,
@@ -223,6 +335,9 @@ export function registerDomain4InventoryRoutes(
                 ...(body.defaultUnitCostMicroCents > 0 ? { costStatus: 'resolved' } : {})
               }
             : {}),
+          ...(resolvedImagePath !== undefined ? { imagePath: resolvedImagePath } : {}),
+          ...(body.notes !== undefined ? { notes: body.notes } : {}),
+          ...(body.allergenTags !== undefined ? { allergenTagsJson: body.allergenTags } : {}),
           isLotTracked: body.isLotTracked,
           isActive: body.isActive,
           updatedAt: now
@@ -236,7 +351,7 @@ export function registerDomain4InventoryRoutes(
         merchantId: saved!.merchantId,
         itemCode: saved!.itemCode,
         name: saved!.name,
-        nameKm: saved!.nameKm,
+        nameKh: saved!.nameKh,
         itemType: saved!.itemType,
         baseUnit: saved!.baseUnit,
         reorderPoint: saved!.reorderPoint,
@@ -244,6 +359,9 @@ export function registerDomain4InventoryRoutes(
         defaultUnitCostMicroCents: saved!.defaultUnitCostMicroCents,
         weightedAvgCostMicroCents: saved!.weightedAvgCostMicroCents,
         costStatus: saved!.costStatus,
+        imagePath: toCacheableImageUrl(saved!.imagePath ?? null, 'ingredient', saved!.id, saved!.updatedAt),
+        notes: saved!.notes ?? '',
+        allergenTags: saved!.allergenTagsJson ?? [],
         isLotTracked: saved!.isLotTracked,
         isActive: saved!.isActive,
         updatedAt: saved!.updatedAt.toISOString()

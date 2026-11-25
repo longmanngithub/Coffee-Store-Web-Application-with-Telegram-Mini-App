@@ -3,18 +3,22 @@ import {
   Copy,
   CornerDownRight,
   Info,
+  KeyRound,
+  Palette,
   Plus,
   Search,
+  Shield,
   Trash2,
-  UserPlus
+  UserPlus,
+  Users
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router';
+import { useParams } from 'react-router';
 import {
   MERCHANT_PERMISSION_CATALOG,
   ROLE_COLORS,
   buildMerchantPermissionTree,
-  hasPermission,
+  getPermissionMetadata,
   resolveEffectivePermissions,
   type Domain1Permission,
   type MerchantRoleDto
@@ -24,20 +28,19 @@ import { Button } from '../../design-system/Button.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { Checkbox } from '../../design-system/FormControls.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
-import { StaffUsersSkeleton } from '../../design-system/PageSkeletons.js';
+import { UserAvatar } from '../../design-system/MediaPlaceholders.js';
+import { StaffRolesSkeleton } from '../../design-system/PageSkeletons.js';
+import {
+  StaffMetricCard,
+  StaffPageHeader,
+  StaffSubTabs
+} from '../../design-system/StaffLayoutPrimitives.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
-import { buildMerchantPath } from '../../lib/tenantPath.js';
 import { useStaffAuth } from './StaffAuthContext.js';
+import { hasAnyStaffPermission, hasStaffPermission } from './reportingUiHelpers.js';
 
 type RoleEditorTab = 'display' | 'permissions' | 'members';
-
-function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return 'R';
-  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
-  return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
-}
 
 function BranchScopePicker({
   locations,
@@ -120,7 +123,7 @@ function BranchScopePicker({
             <div className="flex items-center gap-2">
               <span className="text-[0.8125rem] font-semibold">Assigned Branches</span>
               <span
-                className="rounded-full px-2 py-0.5 text-[0.6875rem] font-bold"
+                className="rounded-full px-2.5 py-0.5 text-[0.6875rem] font-bold"
                 style={{
                   backgroundColor: 'var(--bg-subtle)',
                   color: 'var(--text-secondary)'
@@ -133,7 +136,7 @@ function BranchScopePicker({
               <button
                 type="button"
                 onClick={() => onBranchIdsChange(locations.map((l) => l.id))}
-                className="rounded-lg px-2.5 py-1 hover:opacity-80 cursor-pointer"
+                className="rounded-full px-3 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
                 style={{ color: 'var(--accent-primary)' }}
               >
                 Select All
@@ -141,7 +144,7 @@ function BranchScopePicker({
               <button
                 type="button"
                 onClick={() => onBranchIdsChange([])}
-                className="rounded-lg px-2.5 py-1 hover:opacity-80 cursor-pointer"
+                className="rounded-full px-3 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 Clear
@@ -155,7 +158,7 @@ function BranchScopePicker({
             onChange={(e) => setFilterText(e.target.value)}
             placeholder="Search branch name or district…"
             aria-label="Filter branches"
-            className="min-h-[40px] w-full rounded-xl border px-3.5 text-[0.875rem]"
+            className="min-h-[40px] w-full rounded-full border px-4 text-[0.875rem]"
             style={{
               backgroundColor: 'var(--bg-canvas)',
               borderColor: 'var(--border-subtle)',
@@ -171,9 +174,10 @@ function BranchScopePicker({
             }}
           >
             {filteredLocations.length === 0 ? (
-              <div className="px-4 py-6 text-center text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                No matching branches.
-              </div>
+              <EmptyState
+                title="No matching branches"
+                message="Try clearing your branch filter to see all merchant locations."
+              />
             ) : (
               filteredLocations.map((loc) => {
                 const checked = selectedBranchIds.includes(loc.id);
@@ -218,11 +222,10 @@ export function StaffRolesPage() {
   const qc = useQueryClient();
   const { showToast } = useToast();
 
-  const canManageRoles = hasPermission(staff?.permissions, 'merchant.roles.manage', staff?.roleKey);
+  const canManageRoles = hasStaffPermission(staff, 'merchant.roles.manage');
   const canReadRoles =
     canManageRoles ||
-    hasPermission(staff?.permissions, 'merchant.roles.read', staff?.roleKey) ||
-    staff?.role === 'admin';
+    hasAnyStaffPermission(staff, ['merchant.roles.read', 'merchant.team.manage']);
 
   const rolesQuery = useQuery({
     queryKey: ['staff-roles', merchantSlug ?? 'kampot-coffee'],
@@ -244,6 +247,9 @@ export function StaffRolesPage() {
   const roles = rolesQuery.data?.roles ?? [];
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<RoleEditorTab>('permissions');
+  const [roleSearch, setRoleSearch] = useState('');
+  const [permSearch, setPermSearch] = useState('');
+  const [permGranularityFilter, setPermGranularityFilter] = useState<'all' | 'coarse' | 'fine'>('all');
   const [memberSearch, setMemberSearch] = useState('');
 
   // Editable draft for the currently selected role
@@ -448,6 +454,25 @@ export function StaffRolesPage() {
     }
   });
 
+  const avatarByUserId = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const u of staffUsersQuery.data?.users ?? []) {
+      map.set(u.id, u.avatarUrl ?? null);
+    }
+    return map;
+  }, [staffUsersQuery.data?.users]);
+
+  const filteredRoles = useMemo(() => {
+    const q = roleSearch.trim().toLowerCase();
+    if (!q) return roles;
+    return roles.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        r.roleKey.toLowerCase().includes(q) ||
+        (r.description ?? '').toLowerCase().includes(q)
+    );
+  }, [roles, roleSearch]);
+
   const merchantPermSet = useMemo(
     () => new Set(MERCHANT_PERMISSION_CATALOG.map((p) => p.key)),
     []
@@ -468,18 +493,37 @@ export function StaffRolesPage() {
   );
 
   const groupedCatalog = useMemo(() => {
-    return buildMerchantPermissionTree().map((cat) => {
-      const grantedCount = cat.items.filter((node) =>
-        effectiveDraftPermissions.has(node.permission.key)
-      ).length;
-      return { ...cat, grantedCount };
-    });
-  }, [effectiveDraftPermissions]);
+    const q = permSearch.trim().toLowerCase();
+    return buildMerchantPermissionTree()
+      .map((cat) => {
+        const items = cat.items.filter((node) => {
+          if (
+            permGranularityFilter !== 'all' &&
+            node.permission.granularity !== permGranularityFilter
+          ) {
+            return false;
+          }
+          if (!q) return true;
+          return (
+            node.permission.title.toLowerCase().includes(q) ||
+            node.permission.description.toLowerCase().includes(q) ||
+            node.permission.key.toLowerCase().includes(q)
+          );
+        });
+        const grantedCount = cat.items.filter((node) =>
+          effectiveDraftPermissions.has(node.permission.key)
+        ).length;
+        return { ...cat, items, totalCount: cat.items.length, grantedCount };
+      })
+      .filter((cat) => cat.items.length > 0);
+  }, [effectiveDraftPermissions, permSearch, permGranularityFilter]);
 
   const totalMerchantPerms = MERCHANT_PERMISSION_CATALOG.length;
   const totalGrantedOnDraft = Array.from(effectiveDraftPermissions).filter((p) =>
     merchantPermSet.has(p)
   ).length;
+  const customRoleCount = roles.filter((r) => !r.isSystem).length;
+  const assignedStaffCount = roles.reduce((sum, r) => sum + (r.memberCount ?? 0), 0);
 
   const filteredMembers = useMemo(() => {
     const members = selectedRole?.members ?? [];
@@ -504,6 +548,23 @@ export function StaffRolesPage() {
         next.delete(key);
       } else {
         next.add(key);
+        const meta = getPermissionMetadata(key);
+        if (meta?.granularity === 'fine' && meta.parentCoarseKey) {
+          // Ensure the parent module permission stays aligned when granting a fine-grained capability
+          next.add(meta.parentCoarseKey);
+        }
+      }
+      return next;
+    });
+  };
+
+  const setGroupPermissions = (keys: Domain1Permission[], grant: boolean) => {
+    if (!canManageRoles || selectedRole?.isSystem) return;
+    setDraftPermissions((prev) => {
+      const next = new Set(prev);
+      for (const k of keys) {
+        if (grant) next.add(k);
+        else next.delete(k);
       }
       return next;
     });
@@ -519,7 +580,7 @@ export function StaffRolesPage() {
   }
 
   if (rolesQuery.isLoading) {
-    return <StaffUsersSkeleton />;
+    return <StaffRolesSkeleton />;
   }
 
   if (rolesQuery.isError) {
@@ -528,53 +589,97 @@ export function StaffRolesPage() {
 
   return (
     <div className="w-full space-y-6">
-      {/* Breadcrumb + Header + Save Changes */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-1.5 text-[0.75rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
-            <Link to={buildMerchantPath('/staff/dashboard', merchantSlug)} className="hover:underline">
-              Dashboard
-            </Link>
-            <span>/</span>
-            <span style={{ color: 'var(--text-primary)' }} className="font-semibold">
-              Roles &amp; Permissions
-            </span>
-          </div>
-          <h1 className="font-display text-[1.75rem] font-extrabold tracking-tight">
-            Roles &amp; Permissions
-          </h1>
-          <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-            Configure who can do what across the merchant workspace and pickup branches.
-          </p>
-        </div>
+      <StaffPageHeader
+        title="Roles & Permissions"
+        subtitle="Configure role access boundaries, OPA-enforced permissions, and branch assignments."
+        actions={
+          <>
+            {canManageRoles ? (
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setCreateName('');
+                  setCreateDesc('');
+                  setCreateColor(ROLE_COLORS[6]);
+                  setCreateSeedPerms(['orders.read', 'catalog.read']);
+                  setCreateOpen(true);
+                }}
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>Create role</span>
+              </Button>
+            ) : null}
+            <Button
+              onClick={() => void saveRoleMutation.mutateAsync()}
+              disabled={!canManageRoles || !selectedRole || !isDirty || saveRoleMutation.isPending}
+              loading={saveRoleMutation.isPending}
+              loadingLabel="Saving..."
+            >
+              Save changes
+            </Button>
+          </>
+        }
+      />
 
-        <Button
-          onClick={() => void saveRoleMutation.mutateAsync()}
-          disabled={!canManageRoles || !selectedRole || !isDirty || saveRoleMutation.isPending}
-          className="rounded-xl px-5"
-        >
-          {saveRoleMutation.isPending ? 'Saving...' : 'Save changes'}
-        </Button>
+      {/* Summary KPIs */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StaffMetricCard label="Total Roles" value={roles.length} hint={`${roles.length - customRoleCount} system templates`} />
+        <StaffMetricCard label="Custom Roles" value={customRoleCount} hint="Tailored permission profiles" accentColor="var(--accent-primary)" />
+        <StaffMetricCard label="Assigned Team" value={assignedStaffCount} hint="Active merchant memberships" />
+        <StaffMetricCard
+          label="Selected Coverage"
+          value={`${totalGrantedOnDraft}/${totalMerchantPerms}`}
+          hint={selectedRole ? selectedRole.name : 'Select a role'}
+        />
       </div>
 
-      {/* Main Split View: Roles Sidebar + Detail Tabs */}
-      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[260px_1fr]">
-        {/* Left Role Selector Card */}
-        <aside className="surface-card rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between px-1 text-[0.6875rem] font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-            <span>ROLES</span>
-            <span className="tabular-nums">{roles.length}</span>
+      {/* Main Split View: Modern Role Directory + Pill Tabbed Inspector */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[290px_1fr]">
+        {/* Left Role Directory */}
+        <aside className="surface-card space-y-3 rounded-3xl p-4">
+          <div className="flex items-center justify-between px-1">
+            <span className="inline-flex items-center gap-1.5 text-[0.6875rem] font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+              <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+              Role Directory
+            </span>
+            <span
+              className="tabular-nums rounded-full px-2 py-0.5 text-[0.6875rem] font-bold"
+              style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+            >
+              {filteredRoles.length}
+            </span>
           </div>
 
-          <div className="space-y-1">
-            {roles.map((role) => {
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
+              style={{ color: 'var(--text-secondary)' }}
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={roleSearch}
+              onChange={(e) => setRoleSearch(e.target.value)}
+              placeholder="Filter roles..."
+              aria-label="Filter roles"
+              className="min-h-[38px] w-full rounded-full border pl-9 pr-3.5 text-[0.8125rem]"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)'
+              }}
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            {filteredRoles.map((role) => {
               const active = role.id === selectedRole?.id;
               return (
                 <button
                   key={role.id}
                   type="button"
                   onClick={() => setSelectedRoleId(role.id)}
-                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-[0.875rem] transition-colors cursor-pointer"
+                  className="flex w-full items-center justify-between gap-2 rounded-full px-3.5 py-2.5 text-left text-[0.875rem] transition-all cursor-pointer"
                   style={{
                     backgroundColor: active ? 'var(--accent-tint)' : 'transparent',
                     color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
@@ -583,60 +688,59 @@ export function StaffRolesPage() {
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
                     <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      className="h-2.5 w-2.5 shrink-0 rounded-full ring-2 ring-white/40 dark:ring-black/20"
                       style={{ backgroundColor: role.color || '#3B82F6' }}
                       aria-hidden="true"
                     />
                     <span className="truncate">{role.name}</span>
                   </span>
-                  <span className="tabular-nums text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                    {role.memberCount ?? 0}
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {!role.isSystem ? (
+                      <span
+                        className="rounded-full px-1.5 py-0.5 text-[0.625rem] font-bold uppercase"
+                        style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                      >
+                        Custom
+                      </span>
+                    ) : null}
+                    <span
+                      className="tabular-nums rounded-full px-2 py-0.5 text-[0.75rem] font-semibold"
+                      style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-secondary)' }}
+                    >
+                      {role.memberCount ?? 0}
+                    </span>
                   </span>
                 </button>
               );
             })}
           </div>
-
-          {canManageRoles ? (
-            <Button
-              variant="secondary"
-              className="w-full rounded-xl"
-              onClick={() => {
-                setCreateName('');
-                setCreateDesc('');
-                setCreateColor(ROLE_COLORS[6]);
-                setCreateSeedPerms(['orders.read', 'catalog.read']);
-                setCreateOpen(true);
-              }}
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>Create role</span>
-            </Button>
-          ) : null}
         </aside>
 
         {/* Right Detail Panel */}
         {selectedRole ? (
-          <section className="surface-card overflow-hidden rounded-2xl">
-            {/* Selected Role Banner + Tabs */}
-            <div className="border-b px-6 pt-6" style={{ borderColor: 'var(--border-subtle)' }}>
-              <div className="flex flex-wrap items-center justify-between gap-3">
+          <section className="surface-card overflow-hidden rounded-3xl">
+            {/* Selected Role Header + Pill SubTabs */}
+            <div className="space-y-5 border-b px-6 py-5" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-3.5">
-                  <div
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[1rem] font-extrabold text-white shadow-sm"
-                    style={{ backgroundColor: draftColor }}
-                    aria-hidden="true"
-                  >
-                    {(draftName || selectedRole.name).slice(0, 1).toUpperCase()}
-                  </div>
+                  <UserAvatar
+                    name={draftName || selectedRole.name}
+                    color={draftColor}
+                    size="lg"
+                  />
                   <div>
-                    <div
-                      className="text-[0.6875rem] font-bold uppercase tracking-wider"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      EDIT ROLE · {selectedRole.isSystem ? 'SYSTEM' : 'CUSTOM'}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className="rounded-full px-2.5 py-0.5 text-[0.6875rem] font-bold uppercase tracking-wider"
+                        style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                      >
+                        {selectedRole.isSystem ? 'System Role' : 'Custom Role'}
+                      </span>
+                      <span className="font-mono text-[0.6875rem]" style={{ color: 'var(--text-secondary)' }}>
+                        {selectedRole.roleKey}
+                      </span>
                     </div>
-                    <h2 className="text-[1.1875rem] font-bold tracking-tight">
+                    <h2 className="mt-1 text-[1.25rem] font-bold tracking-tight">
                       {draftName || selectedRole.name}
                     </h2>
                     <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
@@ -646,91 +750,92 @@ export function StaffRolesPage() {
                     </p>
                   </div>
                 </div>
+
+                {isDirty ? (
+                  <span
+                    className="rounded-full px-3 py-1 text-[0.75rem] font-semibold"
+                    style={{ backgroundColor: 'var(--signal-preparing-bg)', color: 'var(--signal-preparing)' }}
+                  >
+                    Unsaved changes
+                  </span>
+                ) : null}
               </div>
 
-              <div className="mt-5 flex items-center gap-6" role="tablist" aria-label="Role editor tabs">
-                {(['display', 'permissions', 'members'] as const).map((tabKey) => {
-                  const selected = activeTab === tabKey;
-                  const label =
-                    tabKey === 'display'
-                      ? 'Display'
-                      : tabKey === 'permissions'
-                        ? 'Permissions'
-                        : 'Members';
-                  return (
-                    <button
-                      key={tabKey}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      onClick={() => setActiveTab(tabKey)}
-                      className="relative pb-3 text-[0.875rem] font-semibold transition-colors cursor-pointer"
-                      style={{
-                        color: selected ? 'var(--text-primary)' : 'var(--text-secondary)'
-                      }}
-                    >
-                      {label}
-                      {selected ? (
-                        <span
-                          className="absolute inset-x-0 bottom-0 h-0.5 rounded-full"
-                          style={{ backgroundColor: 'var(--text-primary)' }}
-                        />
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
+              <StaffSubTabs
+                ariaLabel="Role editor tabs"
+                activeTab={activeTab}
+                onChange={setActiveTab}
+                tabs={[
+                  {
+                    id: 'permissions',
+                    label: 'Permissions',
+                    icon: KeyRound
+                  },
+                  {
+                    id: 'members',
+                    label: 'Members',
+                    icon: Users
+                  },
+                  {
+                    id: 'display',
+                    label: 'Display',
+                    icon: Palette
+                  }
+                ]}
+              />
             </div>
 
             {/* Tab Contents */}
             <div className="p-6">
               {activeTab === 'display' ? (
-                <div className="space-y-5">
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="role-display-name"
-                      className="block text-[0.6875rem] font-bold uppercase tracking-wider"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      ROLE NAME
-                    </label>
-                    <input
-                      id="role-display-name"
-                      type="text"
-                      value={draftName}
-                      disabled={!canManageRoles}
-                      onChange={(e) => setDraftName(e.target.value)}
-                      className="w-full rounded-xl border px-3.5 py-2.5 text-[0.9375rem]"
-                      style={{
-                        backgroundColor: 'var(--bg-canvas)',
-                        borderColor: 'var(--border-subtle)',
-                        color: 'var(--text-primary)'
-                      }}
-                    />
-                  </div>
+                <div key="role-display-tab" className="animate-tab-panel space-y-5">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="role-display-name"
+                        className="block text-[0.6875rem] font-bold uppercase tracking-wider"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        ROLE NAME
+                      </label>
+                      <input
+                        id="role-display-name"
+                        type="text"
+                        value={draftName}
+                        disabled={!canManageRoles}
+                        onChange={(e) => setDraftName(e.target.value)}
+                        className="w-full rounded-xl border px-3.5 py-2.5 text-[0.9375rem]"
+                        style={{
+                          backgroundColor: 'var(--bg-canvas)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)'
+                        }}
+                      />
+                    </div>
 
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="role-display-desc"
-                      className="block text-[0.6875rem] font-bold uppercase tracking-wider"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      DESCRIPTION
-                    </label>
-                    <input
-                      id="role-display-desc"
-                      type="text"
-                      value={draftDescription}
-                      disabled={!canManageRoles}
-                      onChange={(e) => setDraftDescription(e.target.value)}
-                      placeholder="Short summary of what this role handles..."
-                      className="w-full rounded-xl border px-3.5 py-2.5 text-[0.9375rem]"
-                      style={{
-                        backgroundColor: 'var(--bg-canvas)',
-                        borderColor: 'var(--border-subtle)',
-                        color: 'var(--text-primary)'
-                      }}
-                    />
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="role-display-desc"
+                        className="block text-[0.6875rem] font-bold uppercase tracking-wider"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        DESCRIPTION
+                      </label>
+                      <input
+                        id="role-display-desc"
+                        type="text"
+                        value={draftDescription}
+                        disabled={!canManageRoles}
+                        onChange={(e) => setDraftDescription(e.target.value)}
+                        placeholder="Short summary of what this role handles..."
+                        className="w-full rounded-xl border px-3.5 py-2.5 text-[0.9375rem]"
+                        style={{
+                          backgroundColor: 'var(--bg-canvas)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)'
+                        }}
+                      />
+                    </div>
                   </div>
 
                   <div className="space-y-2">
@@ -771,14 +876,14 @@ export function StaffRolesPage() {
                       PREVIEW
                     </div>
                     <div
-                      className="flex items-center gap-3 rounded-xl border p-3.5"
+                      className="flex items-center gap-3 rounded-2xl border p-4"
                       style={{
                         borderColor: 'var(--border-subtle)',
                         backgroundColor: 'var(--bg-canvas)'
                       }}
                     >
                       <div
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[0.875rem] font-extrabold text-white"
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[0.875rem] font-extrabold text-white"
                         style={{ backgroundColor: draftColor }}
                         aria-hidden="true"
                       >
@@ -798,7 +903,7 @@ export function StaffRolesPage() {
                   {!selectedRole.isSystem && canManageRoles ? (
                     <div className="flex justify-end pt-2">
                       <Button
-                        variant="secondary"
+                        variant="destructive"
                         disabled={deleteRoleMutation.isPending}
                         onClick={() => setConfirmDeleteRoleOpen(true)}
                       >
@@ -811,10 +916,10 @@ export function StaffRolesPage() {
               ) : null}
 
               {activeTab === 'permissions' ? (
-                <div className="space-y-5">
+                <div key="role-permissions-tab" className="animate-tab-panel space-y-5">
                   {selectedRole.isSystem ? (
                     <div
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-[0.8125rem]"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-[0.8125rem]"
                       style={{
                         borderColor: 'var(--border-subtle)',
                         backgroundColor: 'var(--bg-canvas)',
@@ -847,25 +952,115 @@ export function StaffRolesPage() {
                     </div>
                   ) : null}
 
-                  <div
-                    className="rounded-xl border px-4 py-2.5 text-[0.8125rem] font-medium tabular-nums"
-                    style={{
-                      borderColor: 'var(--border-subtle)',
-                      color: 'var(--text-secondary)'
-                    }}
-                  >
-                    <strong style={{ color: 'var(--text-primary)' }}>{totalGrantedOnDraft}</strong> /{' '}
-                    {totalMerchantPerms} permissions granted
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="relative flex-1 min-w-[220px]">
+                      <Search
+                        className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2"
+                        style={{ color: 'var(--text-secondary)' }}
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={permSearch}
+                        onChange={(e) => setPermSearch(e.target.value)}
+                        placeholder="Search permissions by title or key..."
+                        aria-label="Search permissions"
+                        className="min-h-[40px] w-full rounded-full border pl-10 pr-4 text-[0.875rem]"
+                        style={{
+                          backgroundColor: 'var(--bg-canvas)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)'
+                        }}
+                      />
+                    </div>
+                    <div
+                      className="inline-flex flex-wrap items-center gap-1 rounded-full border p-1"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-canvas)'
+                      }}
+                      role="group"
+                      aria-label="Filter permissions by granularity"
+                    >
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          { id: 'coarse', label: 'Modules' },
+                          { id: 'fine', label: 'Actions' }
+                        ] as const
+                      ).map((opt) => {
+                        const active = permGranularityFilter === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setPermGranularityFilter(opt.id)}
+                            className="min-h-[32px] rounded-full px-3 text-[0.75rem] font-semibold transition-all cursor-pointer"
+                            style={{
+                              backgroundColor: active ? 'var(--accent-primary)' : 'transparent',
+                              color: active ? '#ffffff' : 'var(--text-secondary)'
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div
+                      className="tabular-nums rounded-full border px-4 py-2 text-[0.8125rem] font-medium"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-secondary)'
+                      }}
+                    >
+                      <strong style={{ color: 'var(--text-primary)' }}>{totalGrantedOnDraft}</strong> /{' '}
+                      {totalMerchantPerms} permissions granted
+                    </div>
                   </div>
 
                   <div className="space-y-6">
                     {groupedCatalog.map((group) => (
                       <div key={group.key} className="space-y-2.5">
-                        <div className="flex items-center justify-between px-1 text-[0.6875rem] font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-                          <span>{group.label}</span>
-                          <span className="tabular-nums">
-                            {group.grantedCount} / {group.items.length}
-                          </span>
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                          <div className="flex items-center gap-2 text-[0.6875rem] font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                            <span>{group.label}</span>
+                            <span
+                              className="tabular-nums rounded-full px-2 py-0.5"
+                              style={{ backgroundColor: 'var(--bg-subtle)' }}
+                            >
+                              {group.grantedCount} / {group.totalCount}
+                            </span>
+                          </div>
+                          {!selectedRole.isSystem && canManageRoles ? (
+                            <div className="flex items-center gap-1.5 text-[0.75rem] font-semibold">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setGroupPermissions(
+                                    group.items.map((i) => i.permission.key),
+                                    true
+                                  )
+                                }
+                                className="rounded-full px-2.5 py-0.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                                style={{ color: 'var(--accent-primary)' }}
+                              >
+                                Grant all
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setGroupPermissions(
+                                    group.items.map((i) => i.permission.key),
+                                    false
+                                  )
+                                }
+                                className="rounded-full px-2.5 py-0.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                                style={{ color: 'var(--text-secondary)' }}
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          ) : null}
                         </div>
 
                         <div
@@ -928,9 +1123,18 @@ export function StaffRolesPage() {
                                 </button>
 
                                 <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
                                     <span className="text-[0.875rem] font-semibold">
                                       {perm.title}
+                                    </span>
+                                    <span
+                                      className="rounded-full px-2 py-0.5 text-[0.625rem] font-medium"
+                                      style={{
+                                        backgroundColor: 'var(--bg-subtle)',
+                                        color: 'var(--text-secondary)'
+                                      }}
+                                    >
+                                      {perm.resourceScope} scope
                                     </span>
                                     {impliedByParent && parentTitle ? (
                                       <span
@@ -969,7 +1173,7 @@ export function StaffRolesPage() {
               ) : null}
 
               {activeTab === 'members' ? (
-                <div className="space-y-4">
+                <div key="role-members-tab" className="animate-tab-panel space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
                       {selectedRole.members?.length ?? 0}{' '}
@@ -1014,7 +1218,7 @@ export function StaffRolesPage() {
                         value={memberSearch}
                         onChange={(e) => setMemberSearch(e.target.value)}
                         placeholder="Search by name or email..."
-                        className="w-full rounded-xl border py-2.5 pl-10 pr-3.5 text-[0.875rem]"
+                        className="min-h-[42px] w-full rounded-full border py-2 pl-10 pr-4 text-[0.875rem]"
                         style={{
                           backgroundColor: 'var(--bg-canvas)',
                           borderColor: 'var(--border-subtle)',
@@ -1038,20 +1242,20 @@ export function StaffRolesPage() {
                     ) : (
                       filteredMembers.map((member) => {
                         const isSelf = member.userId === staff?.id;
+                        const avatarUrl = member.userId ? avatarByUserId.get(member.userId) : null;
                         return (
                           <div
                             key={member.membershipId}
-                            className="flex items-center justify-between gap-3 px-4 py-3"
+                            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
                             style={{ borderColor: 'var(--border-subtle)' }}
                           >
                             <div className="flex min-w-0 items-center gap-3">
-                              <div
-                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[0.75rem] font-bold text-white"
-                                style={{ backgroundColor: selectedRole.color || '#3B82F6' }}
-                                aria-hidden="true"
-                              >
-                                {getInitials(member.displayName)}
-                              </div>
+                              <UserAvatar
+                                name={member.displayName || member.email}
+                                src={avatarUrl}
+                                color={selectedRole.color || '#3B82F6'}
+                                size="md"
+                              />
                               <div className="min-w-0">
                                 <div className="truncate text-[0.875rem] font-semibold">
                                   {member.displayName}
@@ -1069,10 +1273,11 @@ export function StaffRolesPage() {
                               </div>
                             </div>
 
-                            <div className="flex shrink-0 items-center gap-3">
+                            <div className="flex shrink-0 items-center gap-2">
                               {canManageRoles && member.userId ? (
-                                <button
-                                  type="button"
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
                                   onClick={() => {
                                     if (!member.userId) return;
                                     setEditingBranchUser({
@@ -1083,17 +1288,16 @@ export function StaffRolesPage() {
                                       branchIds: [...member.branchIds]
                                     });
                                   }}
-                                  className="text-[0.8125rem] font-semibold hover:underline cursor-pointer"
-                                  style={{ color: 'var(--accent-primary)' }}
                                 >
                                   {member.branchScopeMode === 'selected_branches'
                                     ? 'Edit Branch Lock'
                                     : 'Assign Branches'}
-                                </button>
+                                </Button>
                               ) : null}
                               {canManageRoles && !isSelf ? (
-                                <button
-                                  type="button"
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
                                   disabled={removeMemberMutation.isPending}
                                   onClick={() =>
                                     setMemberToRemove({
@@ -1103,11 +1307,10 @@ export function StaffRolesPage() {
                                       email: member.email
                                     })
                                   }
-                                  className="text-[0.8125rem] font-semibold hover:underline cursor-pointer"
-                                  style={{ color: 'var(--signal-danger)' }}
+                                  className="text-[var(--signal-danger)]"
                                 >
                                   Remove
-                                </button>
+                                </Button>
                               ) : null}
                             </div>
                           </div>

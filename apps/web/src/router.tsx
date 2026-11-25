@@ -6,6 +6,7 @@ import {
   CheckoutPageSkeleton,
   DrinkDetailSkeleton,
   LegalPageSkeleton,
+  LoyaltyPageSkeleton,
   OrderDetailSkeleton,
   OrdersPageSkeleton,
   StaffShellSkeleton,
@@ -107,12 +108,13 @@ function renderCustomerOutletRoutes() {
       <Route path="discover" element={<Navigate to="/" replace />} />
       <Route path="drink/:slug" element={withLazy(<LazyDrinkDetailPage />, <DrinkDetailSkeleton />)} />
       <Route path="combo/:slug" element={withLazy(<LazyComboDetailPage />, <DrinkDetailSkeleton />)} />
+      <Route path="combos/:slug" element={withLazy(<LazyComboDetailPage />, <DrinkDetailSkeleton />)} />
       <Route path="cart" element={withLazy(<LazyCartPage />, <CartPageSkeleton />)} />
       <Route path="checkout" element={withLazy(<LazyCheckoutPage />, <CheckoutPageSkeleton />)} />
       <Route path="orders" element={withLazy(<LazyOrdersPage />, <OrdersPageSkeleton />)} />
       <Route path="orders/:orderId" element={withLazy(<LazyOrderDetailPage />, <OrderDetailSkeleton />)} />
       <Route path="favorites" element={<Navigate to="../auth?tab=favorites" replace />} />
-      <Route path="rewards" element={withLazy(<LazyLoyaltyPage />, <OrderDetailSkeleton />)} />
+      <Route path="rewards" element={withLazy(<LazyLoyaltyPage />, <LoyaltyPageSkeleton />)} />
       <Route path="map" element={withLazy(<LazyStoreMapPage />, <StoreMapSkeleton />)} />
       <Route path="auth" element={withLazy(<LazyAuthPage />, <AuthPageSkeleton />)} />
       <Route path="auth/forgot-password" element={withLazy(<LazyForgotPasswordPage />, <AuthPageSkeleton />)} />

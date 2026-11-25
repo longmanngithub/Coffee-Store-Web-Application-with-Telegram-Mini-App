@@ -207,7 +207,7 @@ export function DeliveryAddressPickerModal({
       if (savedAddressId === deletedId) {
         setSavedAddressId(null);
       }
-      showToast(locale === 'km' ? 'បានលុបអាសយដ្ឋាន' : 'Saved address removed');
+      showToast(locale === 'kh' ? 'បានលុបអាសយដ្ឋាន' : 'Saved address removed');
     },
     onError: (err) => {
       showToast(err instanceof ApiClientError ? err.message : 'Unable to delete address', 'error');
@@ -287,7 +287,7 @@ export function DeliveryAddressPickerModal({
     if (addressLine.trim().length < 3) {
       setDetailsExpanded(true);
       setFormError(
-        locale === 'km'
+        locale === 'kh'
           ? 'សូមបញ្ចូលអាសយដ្ឋានដឹកជញ្ជូនយ៉ាងតិច ៣ តួអក្សរ។'
           : 'Please enter a delivery street / building address (at least 3 characters).'
       );
@@ -366,7 +366,7 @@ export function DeliveryAddressPickerModal({
           }}
         >
           <Dialog.Description className="sr-only">
-            {locale === 'km'
+            {locale === 'kh'
               ? 'ជ្រើសរើសទីតាំងលើផែនទី ឬបញ្ចូលអាសយដ្ឋានដោយផ្ទាល់សម្រាប់សេវាដឹកជញ្ជូន Kampot Coffee។'
               : 'Drop a map pin or enter a typed address. Map pins verify zone coverage and straight-line delivery fees.'}
           </Dialog.Description>

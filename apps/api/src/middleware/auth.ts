@@ -4,7 +4,8 @@ import type { FastifyRequest } from 'fastify';
 import type { AuthMethodType, Platform, StaffRole, UserRole } from '@coffee/shared';
 import type { AppEnv } from '../config/env.js';
 import type { AppDb } from '../db/client.js';
-import { authIdentities, authUsers, customers, sessions } from '../db/schema.js';
+import { userMfaConfigs } from '../db/platformTenancySchema.js';
+import { authIdentities, authSessions, authUsers, customers, sessions } from '../db/schema.js';
 import {
   ensureCustomerForBetterAuthUser,
   loadCustomerAuthMethods,
@@ -99,6 +100,7 @@ export function createAuthMiddleware(
       customerId: string | null;
       displayName: string;
       phone: string | null;
+      avatarUrl?: string | null;
       betterAuthUserId: string | null;
     },
     platform: Platform
@@ -159,7 +161,7 @@ export function createAuthMiddleware(
       phone: sessionRow.phone ?? linkedUser?.phone ?? null,
       email: linkedUser?.email ?? null,
       emailVerified: linkedUser?.emailVerified ?? false,
-      image: linkedUser?.image ?? null,
+      image: linkedUser?.image ?? sessionRow.avatarUrl ?? null,
       role: normalizeUserRole(linkedUser?.role),
       hasWebAccount: Boolean(linkedUser),
       hasTelegramAccount: hasTelegram,
@@ -190,6 +192,7 @@ export function createAuthMiddleware(
           customerId: sessions.customerId,
           displayName: customers.displayName,
           phone: customers.phone,
+          avatarUrl: customers.avatarUrl,
           betterAuthUserId: customers.betterAuthUserId
         })
         .from(sessions)
@@ -341,6 +344,26 @@ export function createAuthMiddleware(
 
     if (userRecord.role !== 'staff' && userRecord.role !== 'admin') {
       throw forbidden('STAFF_REQUIRED', 'Barista or Administrator permissions are required.');
+    }
+
+    const [[mfaCfg], [baSession]] = await Promise.all([
+      db
+        .select({ enabled: userMfaConfigs.enabled })
+        .from(userMfaConfigs)
+        .where(eq(userMfaConfigs.authUserId, userRecord.id))
+        .limit(1),
+      db
+        .select({ mfaVerifiedAt: authSessions.mfaVerifiedAt })
+        .from(authSessions)
+        .where(eq(authSessions.id, session.session.id))
+        .limit(1)
+    ]);
+
+    if (mfaCfg?.enabled && !baSession?.mfaVerifiedAt) {
+      throw forbidden(
+        'MFA_REQUIRED',
+        'Two-factor authentication verification is required for this session.'
+      );
     }
 
     const ctx: StaffAuthContext = {

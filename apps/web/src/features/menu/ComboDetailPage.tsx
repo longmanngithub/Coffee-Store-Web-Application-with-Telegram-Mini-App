@@ -1,8 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Check, Layers, ShoppingBag, Sparkles } from 'lucide-react';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, Check, Layers, Lock, ShoppingBag, Sparkles, Unlock } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useNavigate, useParams } from 'react-router';
-import { formatUsdCents, type ProductBundleDto } from '@coffee/shared';
+import { formatUsdCents, type ProductBundleDto, type ProductDetailDto } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
@@ -18,6 +19,38 @@ import {
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatformBackButton } from '../../platform/context.js';
 import { useOptionalPickupLocation } from '../map/PickupLocationContext.js';
+import {
+  computeVisibleGroups,
+  getInitialSelections,
+  nextSelectionsOnOptionClick
+} from './DrinkConfiguratorPanel.js';
+
+function buildInitialComboOptionMap(
+  product: ProductDetailDto,
+  defaultOptionValueIds?: string[]
+): Map<string, string[]> {
+  const base = getInitialSelections(product);
+  const tempGroup = product.optionGroups.find((g) => g.code === 'temperature');
+  if (tempGroup && !base.has(tempGroup.id)) {
+    const preferredTempCode = product.temperatureMode === 'hot_only' ? 'hot' : 'iced';
+    const pickedTemp =
+      tempGroup.values.find((v) => v.code === preferredTempCode && v.isAvailable) ??
+      tempGroup.values.find((v) => v.isAvailable) ??
+      tempGroup.values[0];
+    if (pickedTemp && (tempGroup.isRequired || product.temperatureMode === 'hot_and_iced')) {
+      base.set(tempGroup.id, [pickedTemp.id]);
+    }
+  }
+  if (!defaultOptionValueIds?.length) return base;
+  const presetSet = new Set(defaultOptionValueIds);
+  for (const group of product.optionGroups) {
+    const matched = group.values.filter((v) => presetSet.has(v.id)).map((v) => v.id);
+    if (matched.length > 0) {
+      base.set(group.id, group.selectionType === 'single' ? [matched[0]!] : matched);
+    }
+  }
+  return base;
+}
 
 export function ComboDetailPage() {
   const { slug = '', merchantSlug = null } = useParams<{ slug: string; merchantSlug?: string }>();
@@ -52,6 +85,7 @@ export function ComboDetailPage() {
   );
 
   const [selections, setSelections] = useState<Record<string, string>>({});
+  const [slotOptionMaps, setSlotOptionMaps] = useState<Record<string, Map<string, string[]>>>({});
   const [quantity, setQuantity] = useState(1);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -75,6 +109,54 @@ export function ComboDetailPage() {
     });
   }, [bundle]);
 
+  const selectedSlotItems = useMemo(() => {
+    if (!bundle) return [];
+    return bundle.slots.map((slot) => {
+      const chosenId = selections[slot.id];
+      const item =
+        slot.items.find((i) => i.productId === chosenId) ??
+        slot.items.find((i) => i.isDefault && i.isAvailable) ??
+        slot.items[0];
+      return { slot, item };
+    });
+  }, [bundle, selections]);
+
+  const slotDetailQueries = useQueries({
+    queries: selectedSlotItems.map(({ item }) => ({
+      queryKey: ['product', merchantSlug ?? 'kampot-coffee', item?.productSlug ?? '', branchId ?? null],
+      queryFn: async () =>
+        (await api.menu.detail(item!.productSlug, branchId ? { branchId } : undefined)).product,
+      enabled: Boolean(item?.productSlug)
+    }))
+  });
+
+  const detailByProductId = useMemo(() => {
+    const map = new Map<string, ProductDetailDto>();
+    for (const q of slotDetailQueries) {
+      if (q.data) map.set(q.data.id, q.data);
+    }
+    return map;
+  }, [slotDetailQueries]);
+
+  useEffect(() => {
+    if (!bundle) return;
+    setSlotOptionMaps((prev) => {
+      const next: Record<string, Map<string, string[]>> = { ...prev };
+      let changed = false;
+      for (const { slot, item } of selectedSlotItems) {
+        if (!item) continue;
+        const detail = detailByProductId.get(item.productId);
+        if (!detail) continue;
+        const stateKey = `${slot.id}:${item.productId}`;
+        if (!next[stateKey]) {
+          next[stateKey] = buildInitialComboOptionMap(detail, item.defaultOptionValueIds);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [bundle, selectedSlotItems, detailByProductId]);
+
   const addBundleMutation = useMutation({
     mutationFn: () => {
       if (!bundle) throw new Error('Combo not found');
@@ -82,14 +164,35 @@ export function ComboDetailPage() {
         bundleId: bundle.id,
         ...(branchId ? { branchId } : {}),
         quantity,
-        selections: bundle.slots.map((slot) => ({
-          slotId: slot.id,
-          productId:
-            selections[slot.id] ??
-            slot.items.find((i) => i.isDefault && i.isAvailable)?.productId ??
-            slot.items[0]?.productId ??
-            ''
-        }))
+        selections: bundle.slots.map((slot) => {
+          const item =
+            slot.items.find((i) => i.productId === selections[slot.id]) ??
+            slot.items.find((i) => i.isDefault && i.isAvailable) ??
+            slot.items[0];
+          const hasUnlockedModifiers = Boolean(
+            item && item.allowModifiers !== false && (item.unlockedOptionGroupIds?.length ?? 0) > 0
+          );
+          const detail = item ? detailByProductId.get(item.productId) : undefined;
+          const stateKey = item ? `${slot.id}:${item.productId}` : '';
+          const map =
+            stateKey && slotOptionMaps[stateKey]
+              ? slotOptionMaps[stateKey]
+              : detail
+                ? buildInitialComboOptionMap(detail, item?.defaultOptionValueIds)
+                : undefined;
+          const optionValueIds = hasUnlockedModifiers
+            ? detail && map
+              ? computeVisibleGroups(detail, map).visibleGroups.flatMap(
+                  (g) => map.get(g.id) ?? []
+                )
+              : item?.defaultOptionValueIds
+            : undefined;
+          return {
+            slotId: slot.id,
+            productId: item?.productId ?? '',
+            ...(optionValueIds && optionValueIds.length > 0 ? { optionValueIds } : {})
+          };
+        })
       });
     },
     onSuccess: (res) => {
@@ -178,6 +281,8 @@ export function ComboDetailPage() {
               <img
                 src={coverImage}
                 alt={bundle.name}
+                loading="lazy"
+                decoding="async"
                 className="h-64 w-full object-cover sm:h-80"
               />
             ) : (
@@ -320,42 +425,199 @@ export function ComboDetailPage() {
                     );
                   })}
                 </div>
+
+                {/* Barista Predefined Options & Unlocked Customization Controls */}
+                {(() => {
+                  const activeSlotItem =
+                    slot.items.find((i) => i.productId === selections[slot.id]) ??
+                    slot.items.find((i) => i.isDefault && i.isAvailable) ??
+                    slot.items[0];
+                  const detail = activeSlotItem
+                    ? detailByProductId.get(activeSlotItem.productId)
+                    : undefined;
+                  if (!activeSlotItem || !detail || detail.optionGroups.length === 0) return null;
+
+                  const stateKey = `${slot.id}:${activeSlotItem.productId}`;
+                  const currentMap =
+                    slotOptionMaps[stateKey] ??
+                    buildInitialComboOptionMap(detail, activeSlotItem.defaultOptionValueIds);
+                  const { visibleGroups } = computeVisibleGroups(detail, currentMap);
+                  const unlockedSet = new Set(activeSlotItem.unlockedOptionGroupIds ?? []);
+                  const allowMod = activeSlotItem.allowModifiers !== false;
+
+                  return (
+                    <div
+                      className="mt-2 space-y-3 rounded-2xl border p-3.5"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-canvas)'
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span
+                          className="text-[0.75rem] font-bold uppercase tracking-wider"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          Barista Recipe &amp; Options · {activeSlotItem.productName}
+                        </span>
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[0.6875rem] font-semibold"
+                          style={{
+                            backgroundColor:
+                              allowMod && unlockedSet.size > 0
+                                ? 'var(--accent-tint)'
+                                : 'var(--bg-subtle)',
+                            color:
+                              allowMod && unlockedSet.size > 0
+                                ? 'var(--accent-primary)'
+                                : 'var(--text-secondary)'
+                          }}
+                        >
+                          {allowMod && unlockedSet.size > 0 ? (
+                            <>
+                              <Unlock className="h-3 w-3" aria-hidden="true" />
+                              <span>{unlockedSet.size} unlocked to customize</span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="h-3 w-3" aria-hidden="true" />
+                              <span>Fixed Barista Recipe</span>
+                            </>
+                          )}
+                        </span>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        {visibleGroups.map((group) => {
+                          const isUnlocked = allowMod && unlockedSet.has(group.id);
+                          const pickedIds = currentMap.get(group.id) ?? [];
+                          const pickedLabels = group.values
+                            .filter((v) => pickedIds.includes(v.id))
+                            .map((v) => v.label);
+
+                          if (!isUnlocked) {
+                            return (
+                              <div
+                                key={group.id}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-[0.8125rem]"
+                                style={{ backgroundColor: 'var(--bg-subtle)' }}
+                              >
+                                <span
+                                  className="inline-flex items-center gap-1.5 font-medium"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                >
+                                  <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  <span>{group.name}</span>
+                                </span>
+                                <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                  {pickedLabels.length > 0 ? pickedLabels.join(', ') : 'Barista Default'}
+                                </span>
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div key={group.id} className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-[0.8125rem]">
+                                <span className="inline-flex items-center gap-1.5 font-semibold">
+                                  <Unlock
+                                    className="h-3 w-3"
+                                    style={{ color: 'var(--accent-primary)' }}
+                                    aria-hidden="true"
+                                  />
+                                  <span>{group.name}</span>
+                                </span>
+                                <span className="text-[0.6875rem] font-semibold" style={{ color: 'var(--accent-primary)' }}>
+                                  Unlocked
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {group.values
+                                  .filter((val) => val.isAvailable)
+                                  .map((val) => {
+                                    const active = pickedIds.includes(val.id);
+                                    return (
+                                      <button
+                                        key={val.id}
+                                        type="button"
+                                        onClick={() => {
+                                          const nextMap = nextSelectionsOnOptionClick(
+                                            currentMap,
+                                            detail,
+                                            group,
+                                            val.id
+                                          );
+                                          setSlotOptionMaps((prev) => ({
+                                            ...prev,
+                                            [stateKey]: nextMap
+                                          }));
+                                        }}
+                                        className="min-h-[34px] rounded-full border px-3 py-1 text-[0.75rem] font-semibold transition-all cursor-pointer active:scale-95"
+                                        style={{
+                                          borderColor: active
+                                            ? 'var(--accent-primary)'
+                                            : 'var(--border-subtle)',
+                                          backgroundColor: active
+                                            ? 'var(--accent-primary)'
+                                            : 'var(--bg-surface)',
+                                          color: active ? 'var(--on-accent)' : 'var(--text-primary)'
+                                        }}
+                                      >
+                                        {val.label}
+                                      </button>
+                                    );
+                                  })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </section>
             ))}
           </div>
 
-          {/* Quantity & Sticky Add to Bag Bar */}
+          {/* Quantity Summary Card + Viewport-Fixed Floating Add Combo Pill */}
           <div
-            className="surface-card flex flex-col gap-4 rounded-3xl border p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5"
+            className="surface-card flex flex-wrap items-center justify-between gap-4 rounded-3xl border p-4 sm:p-5"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            <div className="flex items-center justify-between gap-4 sm:justify-start">
-              <QuantityStepper value={quantity} onChange={setQuantity} min={1} max={12} />
-              <div>
-                <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                  Combo Total
-                </div>
-                <div
-                  className="font-display text-[1.25rem] font-extrabold tabular-nums"
-                  style={{ color: 'var(--price-accent)' }}
-                >
-                  {formatUsdCents(totalPriceCents)}
-                </div>
+            <QuantityStepper value={quantity} onChange={setQuantity} min={1} max={12} />
+            <div className="text-right">
+              <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                Combo Total
+              </div>
+              <div
+                className="font-display text-[1.25rem] font-extrabold tabular-nums"
+                style={{ color: 'var(--price-accent)' }}
+              >
+                {formatUsdCents(totalPriceCents)}
               </div>
             </div>
-
-            <Button
-              type="button"
-              className="w-full rounded-full sm:w-auto sm:min-w-[220px]"
-              disabled={!bundle.isAvailableNow}
-              loading={addBundleMutation.isPending}
-              loadingLabel="Adding Combo…"
-              onClick={() => addBundleMutation.mutate()}
-            >
-              <ShoppingBag className="h-4 w-4" aria-hidden="true" />
-              <span>Add Combo to Bag · {formatUsdCents(totalPriceCents)}</span>
-            </Button>
           </div>
+
+          {(() => {
+            const floatingPill = (
+              <div className="pointer-events-none fixed bottom-[calc(5.25rem+var(--safe-bottom))] right-4 z-40 md:bottom-6 md:right-8">
+                <Button
+                  type="button"
+                  className="pointer-events-auto rounded-full px-6 py-3 text-[0.9375rem] shadow-lg transition-transform hover:scale-[1.02] active:scale-[0.98]"
+                  disabled={!bundle.isAvailableNow}
+                  loading={addBundleMutation.isPending}
+                  loadingLabel="Adding Combo…"
+                  onClick={() => addBundleMutation.mutate()}
+                >
+                  <ShoppingBag className="h-4 w-4" aria-hidden="true" />
+                  <span>Add Combo to Bag · {formatUsdCents(totalPriceCents)}</span>
+                </Button>
+              </div>
+            );
+            return typeof document !== 'undefined'
+              ? createPortal(floatingPill, document.body)
+              : floatingPill;
+          })()}
         </div>
       </div>
     </div>

@@ -25,8 +25,14 @@ function readInitialLocale(): SupportedLocale {
   if (typeof window === 'undefined') return 'en';
   try {
     const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
-    if (saved === 'km' || saved === 'en') {
-      return saved;
+    if (saved === 'kh' || saved === 'km') {
+      if (saved === 'km') {
+        window.localStorage.setItem(LOCALE_STORAGE_KEY, 'kh');
+      }
+      return 'kh';
+    }
+    if (saved === 'en') {
+      return 'en';
     }
   } catch {
     // Ignore storage access errors in constrained WebViews.
@@ -58,7 +64,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   }, [locale]);
 
   const toggleLocale = useCallback(() => {
-    setLocale(locale === 'en' ? 'km' : 'en');
+    setLocale(locale === 'en' ? 'kh' : 'en');
   }, [locale, setLocale]);
 
   const t = useCallback((key: string) => translateUi(locale, key), [locale]);

@@ -36,6 +36,10 @@ export type PermissionCategoryKey =
   | 'delivery'
   | 'security';
 
+export type PermissionGranularity = 'coarse' | 'fine';
+export type PermissionRiskLevel = 'standard' | 'elevated' | 'critical';
+export type PermissionResourceScope = 'merchant' | 'branch' | 'self' | 'platform';
+
 export interface PermissionDefinition {
   key: Domain1Permission;
   categoryKey: PermissionCategoryKey;
@@ -43,6 +47,10 @@ export interface PermissionDefinition {
   title: string;
   description: string;
   scope: 'merchant' | 'platform';
+  granularity: PermissionGranularity;
+  parentCoarseKey?: Domain1Permission;
+  resourceScope: PermissionResourceScope;
+  riskLevel: PermissionRiskLevel;
 }
 
 export const PERMISSION_CATEGORIES: ReadonlyArray<{
@@ -59,7 +67,230 @@ export const PERMISSION_CATEGORIES: ReadonlyArray<{
   { key: 'security', label: 'Security, Audit & Platform' }
 ];
 
-export const PERMISSION_CATALOG: ReadonlyArray<PermissionDefinition> = [
+interface BasePermissionDefinition {
+  key: Domain1Permission;
+  categoryKey: PermissionCategoryKey;
+  categoryLabel: string;
+  title: string;
+  description: string;
+  scope: 'merchant' | 'platform';
+}
+
+export const PERMISSION_CLASSIFICATION: Readonly<
+  Record<
+    Domain1Permission,
+    {
+      granularity: PermissionGranularity;
+      parentCoarseKey?: Domain1Permission;
+      resourceScope: PermissionResourceScope;
+      riskLevel: PermissionRiskLevel;
+    }
+  >
+> = {
+  // Orders & Queue
+  'orders.read': { granularity: 'coarse', resourceScope: 'branch', riskLevel: 'standard' },
+  'orders.fulfill': { granularity: 'coarse', resourceScope: 'branch', riskLevel: 'standard' },
+  'orders.cancel': {
+    granularity: 'fine',
+    parentCoarseKey: 'orders.fulfill',
+    resourceScope: 'branch',
+    riskLevel: 'elevated'
+  },
+  'orders.issue_alert': {
+    granularity: 'fine',
+    parentCoarseKey: 'orders.fulfill',
+    resourceScope: 'branch',
+    riskLevel: 'standard'
+  },
+  'orders.notes.write': {
+    granularity: 'fine',
+    parentCoarseKey: 'orders.fulfill',
+    resourceScope: 'branch',
+    riskLevel: 'standard'
+  },
+  'orders.export': {
+    granularity: 'fine',
+    parentCoarseKey: 'orders.read',
+    resourceScope: 'branch',
+    riskLevel: 'elevated'
+  },
+
+  // Payments & Financial Ledger
+  'payments.read': { granularity: 'coarse', resourceScope: 'branch', riskLevel: 'standard' },
+  'payments.verify': {
+    granularity: 'fine',
+    parentCoarseKey: 'payments.read',
+    resourceScope: 'branch',
+    riskLevel: 'elevated'
+  },
+  'payments.record_manual': {
+    granularity: 'fine',
+    parentCoarseKey: 'payments.read',
+    resourceScope: 'branch',
+    riskLevel: 'elevated'
+  },
+  'payments.correct': {
+    granularity: 'fine',
+    parentCoarseKey: 'payments.read',
+    resourceScope: 'branch',
+    riskLevel: 'critical'
+  },
+  'reports.revenue.read': { granularity: 'coarse', resourceScope: 'branch', riskLevel: 'standard' },
+  'merchant.exchange_rates.manage': {
+    granularity: 'fine',
+    parentCoarseKey: 'merchant.settings.write',
+    resourceScope: 'merchant',
+    riskLevel: 'elevated'
+  },
+
+  // Catalog & Pricing
+  'catalog.read': { granularity: 'coarse', resourceScope: 'merchant', riskLevel: 'standard' },
+  'catalog.write': { granularity: 'coarse', resourceScope: 'merchant', riskLevel: 'elevated' },
+  'catalog.modifiers.write': {
+    granularity: 'fine',
+    parentCoarseKey: 'catalog.write',
+    resourceScope: 'merchant',
+    riskLevel: 'standard'
+  },
+  'catalog.availability.toggle': {
+    granularity: 'fine',
+    parentCoarseKey: 'catalog.write',
+    resourceScope: 'branch',
+    riskLevel: 'standard'
+  },
+  'catalog.import_export': {
+    granularity: 'fine',
+    parentCoarseKey: 'catalog.write',
+    resourceScope: 'merchant',
+    riskLevel: 'elevated'
+  },
+  'catalog.promotions.manage': {
+    granularity: 'fine',
+    parentCoarseKey: 'catalog.write',
+    resourceScope: 'merchant',
+    riskLevel: 'standard'
+  },
+
+  // Branch & Store
+  'merchant.settings.read': { granularity: 'coarse', resourceScope: 'merchant', riskLevel: 'standard' },
+  'merchant.settings.write': { granularity: 'coarse', resourceScope: 'merchant', riskLevel: 'elevated' },
+  'merchant.branches.read': { granularity: 'coarse', resourceScope: 'branch', riskLevel: 'standard' },
+  'merchant.branches.manage': { granularity: 'coarse', resourceScope: 'merchant', riskLevel: 'elevated' },
+  'merchant.branches.overrides': {
+    granularity: 'fine',
+    parentCoarseKey: 'merchant.branches.manage',
+    resourceScope: 'branch',
+    riskLevel: 'standard'
+  },
+  'merchant.integrations.read': {
+    granularity: 'fine',
+    parentCoarseKey: 'merchant.settings.read',
+    resourceScope: 'merchant',
+    riskLevel: 'standard'
+  },
+
+  // Team, Roles & Customers
+  'merchant.team.read': { granularity: 'coarse', resourceScope: 'merchant', riskLevel: 'standard' },
+  'merchant.team.manage': { granularity: 'coarse', resourceScope: 'merchant', riskLevel: 'critical' },
+  'merchant.roles.read': { granularity: 'coarse', resourceScope: 'merchant', riskLevel: 'standard' },
+  'merchant.roles.manage': { granularity: 'coarse', resourceScope: 'merchant', riskLevel: 'critical' },
+  'customers.read': { granularity: 'coarse', resourceScope: 'merchant', riskLevel: 'standard' },
+  'customers.privacy.manage': {
+    granularity: 'fine',
+    parentCoarseKey: 'customers.read',
+    resourceScope: 'merchant',
+    riskLevel: 'critical'
+  },
+
+  // Staff & Daily Operations
+  'ops.self.access': { granularity: 'coarse', resourceScope: 'self', riskLevel: 'standard' },
+  'ops.schedules.manage': {
+    granularity: 'fine',
+    parentCoarseKey: 'ops.self.access',
+    resourceScope: 'branch',
+    riskLevel: 'elevated'
+  },
+  'ops.payroll.manage': {
+    granularity: 'fine',
+    parentCoarseKey: 'ops.self.access',
+    resourceScope: 'merchant',
+    riskLevel: 'critical'
+  },
+  'ops.training.manage': {
+    granularity: 'fine',
+    parentCoarseKey: 'ops.self.access',
+    resourceScope: 'branch',
+    riskLevel: 'elevated'
+  },
+  'ops.checklists.manage': {
+    granularity: 'fine',
+    parentCoarseKey: 'ops.self.access',
+    resourceScope: 'branch',
+    riskLevel: 'standard'
+  },
+  'ops.maintenance.manage': {
+    granularity: 'fine',
+    parentCoarseKey: 'ops.self.access',
+    resourceScope: 'branch',
+    riskLevel: 'elevated'
+  },
+
+  // Delivery & Fleet Logistics
+  'delivery.config.read': { granularity: 'coarse', resourceScope: 'branch', riskLevel: 'standard' },
+  'delivery.config.manage': {
+    granularity: 'fine',
+    parentCoarseKey: 'delivery.config.read',
+    resourceScope: 'branch',
+    riskLevel: 'elevated'
+  },
+  'delivery.dispatch.read': { granularity: 'coarse', resourceScope: 'branch', riskLevel: 'standard' },
+  'delivery.dispatch.manage': {
+    granularity: 'fine',
+    parentCoarseKey: 'delivery.dispatch.read',
+    resourceScope: 'branch',
+    riskLevel: 'elevated'
+  },
+  'delivery.driver.access': { granularity: 'coarse', resourceScope: 'self', riskLevel: 'standard' },
+  'delivery.fleet.read': { granularity: 'coarse', resourceScope: 'branch', riskLevel: 'standard' },
+  'delivery.fleet.manage': {
+    granularity: 'fine',
+    parentCoarseKey: 'delivery.fleet.read',
+    resourceScope: 'branch',
+    riskLevel: 'elevated'
+  },
+  'delivery.expenses.submit': {
+    granularity: 'fine',
+    parentCoarseKey: 'delivery.driver.access',
+    resourceScope: 'self',
+    riskLevel: 'standard'
+  },
+  'delivery.expenses.approve': {
+    granularity: 'fine',
+    parentCoarseKey: 'delivery.fleet.read',
+    resourceScope: 'branch',
+    riskLevel: 'elevated'
+  },
+
+  // Security, Audit & Platform
+  'audit.read': { granularity: 'coarse', resourceScope: 'branch', riskLevel: 'elevated' },
+  'notifications.read': { granularity: 'coarse', resourceScope: 'merchant', riskLevel: 'standard' },
+  'platform.merchants.review': { granularity: 'coarse', resourceScope: 'platform', riskLevel: 'elevated' },
+  'platform.merchants.manage': {
+    granularity: 'fine',
+    parentCoarseKey: 'platform.merchants.review',
+    resourceScope: 'platform',
+    riskLevel: 'critical'
+  },
+  'platform.plans.manage': {
+    granularity: 'fine',
+    parentCoarseKey: 'platform.merchants.review',
+    resourceScope: 'platform',
+    riskLevel: 'critical'
+  },
+  'platform.audit.read': { granularity: 'coarse', resourceScope: 'platform', riskLevel: 'elevated' }
+};
+
+const RAW_PERMISSION_CATALOG: ReadonlyArray<BasePermissionDefinition> = [
   // Orders (6)
   {
     key: 'orders.read',
@@ -491,6 +722,13 @@ export const PERMISSION_CATALOG: ReadonlyArray<PermissionDefinition> = [
   }
 ];
 
+export const PERMISSION_CATALOG: ReadonlyArray<PermissionDefinition> = RAW_PERMISSION_CATALOG.map(
+  (item) => ({
+    ...item,
+    ...PERMISSION_CLASSIFICATION[item.key]
+  })
+);
+
 export const MERCHANT_PERMISSION_CATALOG: ReadonlyArray<PermissionDefinition> =
   PERMISSION_CATALOG.filter((p) => p.scope === 'merchant');
 
@@ -759,5 +997,61 @@ export function evaluateOrderCancellationPolicy(input: {
     hasCancelPermission,
     canCancelDirectly
   };
+}
+
+export function getPermissionMetadata(key: Domain1Permission): PermissionDefinition | undefined {
+  return PERMISSION_CATALOG.find((p) => p.key === key);
+}
+
+export function getCoarsePermissions(scope?: 'merchant' | 'platform'): PermissionDefinition[] {
+  return PERMISSION_CATALOG.filter(
+    (p) => p.granularity === 'coarse' && (scope === undefined || p.scope === scope)
+  );
+}
+
+export function getFinePermissionsForCoarse(coarseKey: Domain1Permission): PermissionDefinition[] {
+  return PERMISSION_CATALOG.filter(
+    (p) => p.granularity === 'fine' && p.parentCoarseKey === coarseKey
+  );
+}
+
+export function splitPermissionsByGranularity(
+  catalog: ReadonlyArray<PermissionDefinition> = MERCHANT_PERMISSION_CATALOG
+): {
+  coarse: PermissionDefinition[];
+  fine: PermissionDefinition[];
+} {
+  const coarse: PermissionDefinition[] = [];
+  const fine: PermissionDefinition[] = [];
+  for (const item of catalog) {
+    if (item.granularity === 'fine') fine.push(item);
+    else coarse.push(item);
+  }
+  return { coarse, fine };
+}
+
+export function hasFinePermission(
+  directPermissions: Iterable<Domain1Permission>,
+  requiredFinePermission: Domain1Permission,
+  roleKey?: string
+): boolean {
+  const effective = resolveEffectivePermissions(directPermissions, roleKey);
+  return effective.has(requiredFinePermission);
+}
+
+export function hasCoarseAccess(
+  directPermissions: Iterable<Domain1Permission>,
+  categoryOrCoarseKey: PermissionCategoryKey | Domain1Permission,
+  roleKey?: string
+): boolean {
+  const effective = resolveEffectivePermissions(directPermissions, roleKey);
+  if (PERMISSION_CATALOG.some((p) => p.key === categoryOrCoarseKey)) {
+    const key = categoryOrCoarseKey as Domain1Permission;
+    if (effective.has(key)) return true;
+    return getFinePermissionsForCoarse(key).some((child) => effective.has(child.key));
+  }
+  return PERMISSION_CATALOG.some(
+    (p) => p.categoryKey === categoryOrCoarseKey && effective.has(p.key)
+  );
 }
 

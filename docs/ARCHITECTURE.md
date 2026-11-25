@@ -1,6 +1,6 @@
 # System Architecture — Kampot Coffee
 
-> Status: **Single-Business Kampot Coffee Release (Domains 1–7, Delivery & Logistics Modules 27–29, and Production Concurrency Hardening Built & Verified Locally; Migrations `0000`–`0028` [shared/live DB `0018`–`0028`, Redis provisioning, worker runtime & live deploy/delivery activation pending separate approval]; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding, Shared Marketplace, Live Statutory Tax & Unapproved Live Loyalty Accrual Deferred)**
+> Status: **Single-Business Kampot Coffee Release (Domains 1–7, Delivery & Logistics Modules 27–29, Unified Baseline Migration `0000_unified_baseline.sql`, Coarse/Fine RBAC & Production Concurrency Hardening Built & Verified Locally; Shared/Live DB rollout, Redis provisioning, worker runtime & live deploy/delivery activation pending separate approval; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding, Shared Marketplace, Live Statutory Tax & Unapproved Live Loyalty Accrual Deferred)**
 > Scale target: Kampot Coffee (multi-branch Phnom Penh pickup network across 55 locations) across a unified **Telegram Mini App**, **Standalone Web Storefront** (`/`, `/m/kampot-coffee/*`), **Telegram Bot**, and **Staff & Roles Portal** (`/staff/*`, `/m/kampot-coffee/staff/*`).
 > Deployment lock: `ACTIVE_MERCHANT_SLUG=kampot-coffee` resolves all storefront and staff requests strictly to Kampot Coffee (`00000000-0000-4000-8000-000000000001`), blocks foreign merchant selectors across paths/headers/queries/hosts (`404`), bypasses SaaS plan/renewal gating, and deactivates `/api/platform/*` and `/api/discovery/*` (`404 ENDPOINT_DISABLED`).
 
@@ -18,7 +18,7 @@ flowchart TD
     end
 
     subgraph Edge["Vercel Edge / Static SPA + Serverless Gateway"]
-        SPA["Static Vite Bundle +\nEN/KM Localization + Fuse.js"]
+        SPA["Static Vite Bundle +\nEN/KH Localization + Fuse.js"]
         MAP["MapLibre GL JS +\nOpenFreeMap Vector Tiles"]
     end
 
@@ -44,9 +44,9 @@ flowchart TD
     end
 
     subgraph Data["Supabase / PostgreSQL 16 + Redis 7 / Valkey"]
-        DB[("PostgreSQL 16\n(RLS-Enabled Schema +\nDrizzle Migrations 0000–0028 + pg_trgm +\nnotification_deliveries Outbox)")]
+        DB[("PostgreSQL 16\n(RLS-Enabled Schema +\n0000_unified_baseline.sql + pg_trgm +\nnotification_deliveries Outbox)")]
         REDIS[("Redis 7 / Valkey\n(Shared Rate Limits, Lockouts &\nOne-Time Replay Guards)")]
-        STORAGE["Supabase Storage + sharp WebP\n(drink-images: drinks/, foods/, banners/ +\nPrivate Evidence Storage)"]
+        STORAGE["Supabase Storage + sharp WebP\n(drinks/, foods/, banners/, combos/, ingredients/ +\nPrivate Evidence Storage)"]
     end
 
     TG --> SPA
@@ -133,13 +133,14 @@ telegram-bot/
 │   │       │   ├── loyaltyPassesSchema.ts # Loyalty program configs/wallets/txns/stamps/vouchers/reservations, drink pass plans/purchases/redemptions, payment_settlements & pass_refund_claims
 │   │       │   ├── staffOpsSchema.ts    # Schedules, leave, swaps, kiosks/credentials, immutable punches/corrections, timesheets/exports, tip pools, training/reviews, SOP checklists, maintenance lockouts
 │   │       │   ├── deliveryLogisticsSchema.ts # Delivery defaults, 55-branch configs/zones, addresses, assignments/events, PIN handoff credentials, fleet, OwnTracks devices/latest GPS, expenses
-│   │       │   ├── migrations/          # SQL migrations 0000 through 0028 (incl. durable notification outbox, worker fencing & scheduler_runs)
+│   │       │   ├── migrations/          # Unified Drizzle baseline migration 0000_unified_baseline.sql (Domains 1–7, Delivery & Concurrency)
 │   │       │   ├── backfillPlatformTenancy.ts # Idempotent Kampot Coffee backfill + reconciliation checks
 │   │       │   ├── grantPlatformOperator.ts # Explicit CLI grant tool for Platform Operators
 │   │       │   ├── drinksCatalog.ts     # 13 categories, 3 promo banners, 160 drink & food items
 │   │       │   ├── seedInventory.ts     # Realistic 43-item ingredient/packaging catalog, 160-item BOMs, equipment links & branch FEFO lots
-│   │       │   ├── seed.ts              # Idempotent DB seeder (55 branches, catalog, inventory, loyalty/pass defaults, SaaS plans, staff/admin)
-│   │       │   ├── seedImages.ts        # Bulk asset uploader (drinks/, foods/, banners/ -> Supabase or Data URL)
+│   │       │   ├── seedDemoData.ts      # Multi-role demo staff accounts (7), customer accounts (2), loyalty balances, fleet, shifts & orders
+│   │       │   ├── seed.ts              # Idempotent DB seeder (55 branches, catalog, bundles, inventory, loyalty/passes, demo data & staff/admin)
+│   │       │   ├── seedImages.ts        # Bulk asset uploader (drinks/, foods/, banners/, combos/, ingredients/ -> Supabase or Data URL)
 │   │       │   └── client.ts            # pg Pool + Drizzle instance
 │   │       ├── lib/
 │   │       │   ├── auth.ts              # Better Auth config (Drizzle adapter, admin plugin, OAuth, scrypt)
@@ -191,7 +192,7 @@ telegram-bot/
 │       └── src/
 │           ├── platform/                # ISOLATED platform layer (types, detect, telegram.ts, web.ts, context.tsx)
 │           ├── styles/                  # tokens.css, global.css (motion keyframes, reduced-transparency, print CSS)
-│           ├── design-system/           # Button, CupTicket, AnimatedSelect, ModalDialog, ReceiptPrinter, PageSkeletons, StatusBadge, SandboxNotice, ToastContext
+│           ├── design-system/           # Button, CupTicket, AnimatedSelect, DateTimeField, ModalDialog, ReceiptPrinter, ReactiveSkeleton, PageSkeletons, MediaPlaceholders, InfiniteScrollList, MotionPrimitives, StatusBadge, SandboxNotice, ToastContext
 │           ├── hooks/                   # useInfiniteScroll.tsx
 │           ├── lib/                     # apiClient.ts, authClient.ts, i18n.tsx, tenantPath.ts, queryClient.ts, qrcode.ts, imageUpload.ts, stripe.ts, useOrderEvents.ts, inventorySync.ts
 │           ├── features/
@@ -200,11 +201,11 @@ telegram-bot/
 │           │   ├── checkout/            # CheckoutPage (CutLuy KHQR + Stripe Sandbox + Cash/External KHQR + Pass/Points redemption + $0.00 confirm + KHR conversion)
 │           │   ├── favorites/           # SavedFavoritesSection (used on Menu & User page Favorites tab)
 │           │   ├── loyalty/             # LoyaltyPage (/rewards points, stamps, rewards, active passes, terms snapshot & purchase requests)
-│           │   ├── menu/                # MenuPage (PromoBanner, Collections -> /drink/:slug, Bundles, Fuse.js, safe serving caps), DrinkDetailPage (modifier-aware serving caps), StorefrontCmsPage (/pages/:slug)
+│           │   ├── menu/                # MenuPage (PromoBanner, Collections -> /drink/:slug, Bundles, Fuse.js, safe serving caps), ComboBannerCarousel, ComboDetailPage, DrinkDetailPage, StorefrontCmsPage (/pages/:slug)
 │           │   ├── orders/              # OrdersPage, ReorderAction, OrderDetailPage (tracker, map sheet, Pickup PIN/QR card, non-completing Slide ack, ReceiptPrinter)
 │           │   ├── map/                 # StoreMapPage (OpenFreeMap + MapLibre GL JS + Nominatim + geo.ts)
-│           │   ├── legal/               # LegalPage (/legal/terms, /legal/privacy, /legal/compliance)
-│           │   └── staff/               # StaffDashboardPage, StaffReportsPage (/staff/reports), reportingUiHelpers.ts, StaffOperationsPage (/staff/operations), BranchKioskPage (/staff/kiosk), StaffOrdersPage, StaffKdsPage (/staff/kds), StaffPosPage (/staff/pos), StaffAvailabilityPage, StaffInventoryPage (/staff/inventory), StaffLoyaltyPage (/staff/loyalty), StaffMenuPage, StaffCatalogTools, StaffCommerceTools, StaffUsersPage, StaffRolesPage, StaffSettingsPage, ops/*
+│           │   ├── legal/               # LegalPage (/legal/terms, /legal/privacy, /legal/compliance in EN/KH)
+│           │   └── staff/               # StaffDashboardPage, StaffReportsPage (/staff/reports), reportingUiHelpers.ts, StaffOperationsPage (/staff/operations), BranchKioskPage (/staff/kiosk), StaffOrdersPage, StaffKdsPage (/staff/kds), StaffPosPage (/staff/pos), StaffAvailabilityPage, StaffInventoryPage (/staff/inventory), StaffLoyaltyPage (/staff/loyalty), StaffMenuPage, StaffDiscountManagerPanel, StaffTeamPage, StaffDriverOnboardPage, StaffCatalogTools, StaffCommerceTools, StaffUsersPage, StaffRolesPage, StaffSettingsPage, ops/*
 │           ├── layouts/                 # CustomerShell & StaffShell (formatted role badge beside logo)
 │           └── router.tsx               # Lazy-loaded routes supporting Kampot Coffee, /rewards, /pages/:slug, /m/kampot-coffee/*, and deferred redirects
 ```

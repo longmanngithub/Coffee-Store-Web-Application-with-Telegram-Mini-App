@@ -1,5 +1,5 @@
 import { and, eq, inArray } from 'drizzle-orm';
-import type { InventoryItemType, RecipeUnit } from '@coffee/shared';
+import type { InventoryItemType, RecipeRuleType, RecipeUnit } from '@coffee/shared';
 import type { AppDb } from './client.js';
 import { DRINK_SEEDS, type DrinkSeed } from './drinksCatalog.js';
 import { KAMPOT_MERCHANT_ID } from './merchantsSchema.js';
@@ -31,7 +31,7 @@ import {
 export interface InventoryItemSeed {
   itemCode: string;
   name: string;
-  nameKm: string;
+  nameKh: string;
   itemType: InventoryItemType;
   baseUnit: RecipeUnit;
   reorderPoint: number;
@@ -49,7 +49,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'espresso_beans',
     name: 'Kampot Espresso Beans',
-    nameKm: 'គ្រាប់កាហ្វេកំពត',
+    nameKh: 'គ្រាប់កាហ្វេកំពត',
     itemType: 'ingredient',
     baseUnit: 'g',
     reorderPoint: 600,
@@ -62,7 +62,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'cold_brew_concentrate',
     name: '18h Cold Brew Concentrate',
-    nameKm: 'កាហ្វេត្រជាក់ប្រមូលផ្តុំ',
+    nameKh: 'កាហ្វេត្រជាក់ប្រមូលផ្តុំ',
     itemType: 'prepared_item',
     baseUnit: 'ml',
     reorderPoint: 1200,
@@ -75,7 +75,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'matcha_powder',
     name: 'Uji Ceremonial Matcha Powder',
-    nameKm: 'ម្សៅតែបៃតងម៉ាតឆា',
+    nameKh: 'ម្សៅតែបៃតងម៉ាតឆា',
     itemType: 'ingredient',
     baseUnit: 'g',
     reorderPoint: 80,
@@ -88,7 +88,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'spiced_chai_concentrate',
     name: 'Masala Chai Concentrate',
-    nameKm: 'តែគ្រឿងទេសឆាយ',
+    nameKh: 'តែគ្រឿងទេសឆាយ',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 900,
@@ -101,7 +101,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'artisan_tea_base',
     name: 'Jasmine & Bergamot Loose Tea',
-    nameKm: 'ស្លឹកតែផ្កាម្លិះ',
+    nameKh: 'ស្លឹកតែផ្កាម្លិះ',
     itemType: 'ingredient',
     baseUnit: 'g',
     reorderPoint: 120,
@@ -116,7 +116,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'whole_milk',
     name: 'Fresh Whole Milk',
-    nameKm: 'ទឹកដោះគោស្រស់',
+    nameKh: 'ទឹកដោះគោស្រស់',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 2000,
@@ -127,9 +127,35 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
     warehouseOpeningQty: 24000
   },
   {
+    itemCode: 'skim_milk',
+    name: 'Fresh Skim Milk',
+    nameKh: 'ទឹកដោះគោគ្មានខ្លាញ់',
+    itemType: 'ingredient',
+    baseUnit: 'ml',
+    reorderPoint: 1200,
+    parLevel: 4800,
+    defaultUnitCostMicroCents: 22_000,
+    branchOpeningQty: 2400,
+    daysUntilExpiry: 7,
+    warehouseOpeningQty: 12000
+  },
+  {
+    itemCode: 'soy_milk',
+    name: 'Barista Soy Milk',
+    nameKh: 'ទឹកដោះគោសណ្តែកសៀង',
+    itemType: 'ingredient',
+    baseUnit: 'ml',
+    reorderPoint: 1200,
+    parLevel: 4800,
+    defaultUnitCostMicroCents: 32_000,
+    branchOpeningQty: 2600,
+    daysUntilExpiry: 30,
+    warehouseOpeningQty: 12000
+  },
+  {
     itemCode: 'oat_milk',
     name: 'Barista Oat Milk',
-    nameKm: 'ទឹកដោះគោអូត',
+    nameKh: 'ទឹកដោះគោអូត',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 1500,
@@ -142,7 +168,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'almond_milk',
     name: 'Barista Almond Milk',
-    nameKm: 'ទឹកដោះគោអាល់ម៉ុន',
+    nameKh: 'ទឹកដោះគោអាល់ម៉ុន',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 1000,
@@ -155,7 +181,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'condensed_milk',
     name: 'Sweetened Condensed Milk',
-    nameKm: 'ទឹកដោះគោខាប់',
+    nameKh: 'ទឹកដោះគោខាប់',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 500,
@@ -168,7 +194,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'sweet_cream_foam',
     name: 'Vanilla Cold Foam Base',
-    nameKm: 'ហ្វូមទឹកដោះគោវ៉ានីឡា',
+    nameKh: 'ហ្វូមទឹកដោះគោវ៉ានីឡា',
     itemType: 'prepared_item',
     baseUnit: 'ml',
     reorderPoint: 600,
@@ -183,7 +209,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'dark_cacao_sauce',
     name: 'Single-Origin Dark Cacao Sauce',
-    nameKm: 'ទឹកសូកូឡាខ្មៅ',
+    nameKh: 'ទឹកសូកូឡាខ្មៅ',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 500,
@@ -196,7 +222,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'white_cacao_sauce',
     name: 'Ivory Cocoa Butter Sauce',
-    nameKm: 'ទឹកសូកូឡាស',
+    nameKh: 'ទឹកសូកូឡាស',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 400,
@@ -209,7 +235,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'vanilla_syrup',
     name: 'Madagascar Vanilla Syrup',
-    nameKm: 'សេរ៉ូមវ៉ានីឡា',
+    nameKh: 'សេរ៉ូមវ៉ានីឡា',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 400,
@@ -222,7 +248,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'caramel_syrup',
     name: 'Salted Amber Caramel Syrup',
-    nameKm: 'សេរ៉ូមការ៉ាមែល',
+    nameKh: 'សេរ៉ូមការ៉ាមែល',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 400,
@@ -235,7 +261,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'hazelnut_praline_syrup',
     name: 'Roasted Hazelnut Praline Syrup',
-    nameKm: 'សេរ៉ូមហាហ្សែលណាត់',
+    nameKh: 'សេរ៉ូមហាហ្សែលណាត់',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 300,
@@ -248,7 +274,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'palm_sugar_syrup',
     name: 'Kampot Palm Sugar Syrup',
-    nameKm: 'ទឹកស្ករត្នោតកំពត',
+    nameKh: 'ទឹកស្ករត្នោតកំពត',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 400,
@@ -261,7 +287,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'pistachio_cream_base',
     name: 'Roasted Pistachio Cream Base',
-    nameKm: 'គ្រីមភីស្តាស្យូ',
+    nameKh: 'គ្រីមភីស្តាស្យូ',
     itemType: 'ingredient',
     baseUnit: 'g',
     reorderPoint: 300,
@@ -274,7 +300,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'pandan_coconut_syrup',
     name: 'Pandan & Coconut Silk Syrup',
-    nameKm: 'សេរ៉ូមស្លឹកតយនិងដូង',
+    nameKh: 'សេរ៉ូមស្លឹកតយនិងដូង',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 350,
@@ -287,7 +313,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'botanical_floral_syrup',
     name: 'Cardamom & Lavender Botanical Syrup',
-    nameKm: 'សេរ៉ូមផ្កានិងគ្រឿងទេស',
+    nameKh: 'សេរ៉ូមផ្កានិងគ្រឿងទេស',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 300,
@@ -300,7 +326,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'wildflower_honey',
     name: 'Cambodian Wildflower Honey',
-    nameKm: 'ទឹកឃ្មុំព្រៃកម្ពុជា',
+    nameKh: 'ទឹកឃ្មុំព្រៃកម្ពុជា',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 300,
@@ -313,7 +339,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'berry_acai_puree',
     name: 'Wild Berry & Acai Puree',
-    nameKm: 'ផ្លែបឺរីកិន',
+    nameKh: 'ផ្លែបឺរីកិន',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 600,
@@ -326,7 +352,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'mango_tropical_puree',
     name: 'Kampot Mango & Passionfruit Puree',
-    nameKm: 'ផ្លែស្វាយនិងផាសិនកិន',
+    nameKh: 'ផ្លែស្វាយនិងផាសិនកិន',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 600,
@@ -339,7 +365,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'citrus_yuzu_puree',
     name: 'Pressed Yuzu & Kumquat Nectar',
-    nameKm: 'ទឹកក្រូចយូហ្សុ',
+    nameKh: 'ទឹកក្រូចយូហ្សុ',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 500,
@@ -352,7 +378,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'sparkling_tonic_water',
     name: 'Chilled Mineral Tonic Water',
-    nameKm: 'ទឹកសូដាតូនីក',
+    nameKh: 'ទឹកសូដាតូនីក',
     itemType: 'ingredient',
     baseUnit: 'ml',
     reorderPoint: 800,
@@ -365,7 +391,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'filtered_ice_cubes',
     name: 'Filtered Crystal Ice',
-    nameKm: 'ទឹកកកបរិសុទ្ធ',
+    nameKh: 'ទឹកកកបរិសុទ្ធ',
     itemType: 'ingredient',
     baseUnit: 'g',
     reorderPoint: 4000,
@@ -380,7 +406,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'laminated_pastry_dough',
     name: 'Cultured Butter Pastry Dough',
-    nameKm: 'ម្សៅនំខ្រូសង់ប៊័រ',
+    nameKh: 'ម្សៅនំខ្រូសង់ប៊័រ',
     itemType: 'ingredient',
     baseUnit: 'pc',
     reorderPoint: 15,
@@ -393,7 +419,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'artisan_bread_carrier',
     name: 'Sourdough, Ciabatta & Brioche Bread',
-    nameKm: 'នំប៉័ងស៊ូដូនិងប្រ៊ីយ៉ូស',
+    nameKh: 'នំប៉័ងស៊ូដូនិងប្រ៊ីយ៉ូស',
     itemType: 'ingredient',
     baseUnit: 'pc',
     reorderPoint: 20,
@@ -406,7 +432,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'cage_free_egg_portion',
     name: 'Cage-Free Egg Portion',
-    nameKm: 'ស៊ុតមាន់ស្រែ',
+    nameKh: 'ស៊ុតមាន់ស្រែ',
     itemType: 'ingredient',
     baseUnit: 'pc',
     reorderPoint: 15,
@@ -419,7 +445,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'aged_cheese_portion',
     name: 'Aged Gouda, Cheddar & Gruyere Blend',
-    nameKm: 'ឈីសចំណិត',
+    nameKh: 'ឈីសចំណិត',
     itemType: 'ingredient',
     baseUnit: 'g',
     reorderPoint: 400,
@@ -432,7 +458,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'savory_protein_portion',
     name: 'Smoked Bacon, Ham, Chicken & Steak',
-    nameKm: 'សាច់បន្ទះនិងប្រូតេអ៊ីន',
+    nameKh: 'សាច់បន្ទះនិងប្រូតេអ៊ីន',
     itemType: 'ingredient',
     baseUnit: 'g',
     reorderPoint: 500,
@@ -445,7 +471,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'fresh_avocado_produce',
     name: 'Fresh Avocado & Baby Spinach Produce',
-    nameKm: 'ផ្លែប័រនិងបន្លែស្រស់',
+    nameKh: 'ផ្លែប័រនិងបន្លែស្រស់',
     itemType: 'ingredient',
     baseUnit: 'g',
     reorderPoint: 400,
@@ -458,7 +484,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'cultured_butter',
     name: 'Cultured Sea Salt Butter',
-    nameKm: 'ប៊័រអំបិលសមុទ្រ',
+    nameKh: 'ប៊័រអំបិលសមុទ្រ',
     itemType: 'ingredient',
     baseUnit: 'g',
     reorderPoint: 200,
@@ -471,7 +497,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'cream_cheese_spread',
     name: 'Whipped Herb Cream Cheese',
-    nameKm: 'គ្រីមឈីស',
+    nameKh: 'គ្រីមឈីស',
     itemType: 'ingredient',
     baseUnit: 'g',
     reorderPoint: 250,
@@ -484,7 +510,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'berry_compote',
     name: 'House Berry Compote',
-    nameKm: 'ដំណាប់បឺរី',
+    nameKh: 'ដំណាប់បឺរី',
     itemType: 'prepared_item',
     baseUnit: 'ml',
     reorderPoint: 300,
@@ -497,7 +523,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'chili_crisp_condiment',
     name: 'Kampot Pepper Chili Crisp',
-    nameKm: 'ម្ទេសឆាម្រេចកំពត',
+    nameKh: 'ម្ទេសឆាម្រេចកំពត',
     itemType: 'ingredient',
     baseUnit: 'g',
     reorderPoint: 150,
@@ -510,7 +536,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'artisan_dessert_base',
     name: 'Pastry Tart, Brownie & Truffle Portion',
-    nameKm: 'នំផ្អែមនិងបង្អែម',
+    nameKh: 'នំផ្អែមនិងបង្អែម',
     itemType: 'ingredient',
     baseUnit: 'pc',
     reorderPoint: 15,
@@ -523,7 +549,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'rolled_oats_grain_base',
     name: 'Steel-Cut & Rolled Oats Base',
-    nameKm: 'អូតមីល',
+    nameKh: 'អូតមីល',
     itemType: 'ingredient',
     baseUnit: 'g',
     reorderPoint: 600,
@@ -536,7 +562,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'greek_yogurt_base',
     name: 'Strained Greek Yogurt & Chia Base',
-    nameKm: 'ទឹកដោះគោជូរក្រិក',
+    nameKh: 'ទឹកដោះគោជូរក្រិក',
     itemType: 'ingredient',
     baseUnit: 'g',
     reorderPoint: 800,
@@ -551,7 +577,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'hot_cup_sleeve',
     name: 'Hot Cup, Sip Lid & Kraft Sleeve',
-    nameKm: 'កែវក្តៅនិងគម្រប',
+    nameKh: 'កែវក្តៅនិងគម្រប',
     itemType: 'packaging',
     baseUnit: 'pc',
     reorderPoint: 60,
@@ -564,7 +590,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'cold_cup_lid',
     name: 'Recyclable Cold Cup & Lid',
-    nameKm: 'កែវត្រជាក់និងគម្រប',
+    nameKh: 'កែវត្រជាក់និងគម្រប',
     itemType: 'packaging',
     baseUnit: 'pc',
     reorderPoint: 60,
@@ -577,7 +603,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'cup_carrier',
     name: 'Molded Fiber 2-Cup Carrier',
-    nameKm: 'ប្រអប់ដាក់កែវ',
+    nameKh: 'ប្រអប់ដាក់កែវ',
     itemType: 'packaging',
     baseUnit: 'pc',
     reorderPoint: 30,
@@ -590,7 +616,7 @@ export const INVENTORY_ITEM_SEEDS: InventoryItemSeed[] = [
   {
     itemCode: 'pastry_bistro_bag',
     name: 'Artisan Kraft Bag & Napkin Set',
-    nameKm: 'ថង់ក្រដាសនំ',
+    nameKh: 'ថង់ក្រដាសនំ',
     itemType: 'packaging',
     baseUnit: 'pc',
     reorderPoint: 50,
@@ -608,21 +634,36 @@ interface BlueprintRecipeLine {
   optionValueId?: string | null;
   ingredientCode: string;
   quantityPerUnit: number;
+  ruleType?: RecipeRuleType;
+  ingredientSlot?: string | null;
+  scaleFactor?: number | null;
 }
 
 function addLine(
   lines: BlueprintRecipeLine[],
   ingredientCode: string,
   quantityPerUnit: number,
-  optionValueId: string | null = null
+  optionValueId: string | null = null,
+  rule?: { ruleType?: RecipeRuleType; ingredientSlot?: string | null; scaleFactor?: number | null }
 ) {
+  const ruleType = rule?.ruleType ?? 'add';
   const existing = lines.find(
-    (l) => l.ingredientCode === ingredientCode && (l.optionValueId ?? null) === optionValueId
+    (l) =>
+      l.ingredientCode === ingredientCode &&
+      (l.optionValueId ?? null) === optionValueId &&
+      (l.ruleType ?? 'add') === ruleType
   );
-  if (existing) {
+  if (existing && ruleType === 'add') {
     existing.quantityPerUnit = Math.round((existing.quantityPerUnit + quantityPerUnit) * 10000) / 10000;
-  } else {
-    lines.push({ optionValueId, ingredientCode, quantityPerUnit });
+  } else if (!existing) {
+    lines.push({
+      optionValueId,
+      ingredientCode,
+      quantityPerUnit,
+      ...(rule?.ruleType ? { ruleType: rule.ruleType } : {}),
+      ...(rule?.ingredientSlot !== undefined ? { ingredientSlot: rule.ingredientSlot } : {}),
+      ...(rule?.scaleFactor !== undefined ? { scaleFactor: rule.scaleFactor } : {})
+    });
   }
 }
 
@@ -637,9 +678,11 @@ export function buildRealisticRecipeBlueprint(
 
   const addMilkChoice = (mlQty: number) => {
     if (milkDefault === 'no_milk') return;
-    if (milkDefault === 'oat') addLine(lines, 'oat_milk', mlQty);
-    else if (milkDefault === 'almond') addLine(lines, 'almond_milk', mlQty);
-    else addLine(lines, 'whole_milk', mlQty);
+    if (milkDefault === 'oat') addLine(lines, 'oat_milk', mlQty, null, { ingredientSlot: 'milk' });
+    else if (milkDefault === 'almond') addLine(lines, 'almond_milk', mlQty, null, { ingredientSlot: 'milk' });
+    else if (milkDefault === 'soy') addLine(lines, 'soy_milk', mlQty, null, { ingredientSlot: 'milk' });
+    else if (milkDefault === 'skim') addLine(lines, 'skim_milk', mlQty, null, { ingredientSlot: 'milk' });
+    else addLine(lines, 'whole_milk', mlQty, null, { ingredientSlot: 'milk' });
   };
 
   switch (drink.categorySlug) {
@@ -648,10 +691,12 @@ export function buildRealisticRecipeBlueprint(
       if (milkDefault !== 'no_milk') {
         addMilkChoice(s.includes('macchiato') ? 35 : s.includes('cortado') ? 75 : 150);
       }
-      if (s.includes('honey')) addLine(lines, 'wildflower_honey', 15);
-      if (s.includes('cardamom')) addLine(lines, 'botanical_floral_syrup', 10);
+      if (s.includes('honey')) addLine(lines, 'wildflower_honey', 15, null, { ingredientSlot: 'sweetener' });
+      if (s.includes('cardamom')) addLine(lines, 'botanical_floral_syrup', 10, null, { ingredientSlot: 'sweetener' });
       if (s.includes('con-panna') || s.includes('crema')) addLine(lines, 'sweet_cream_foam', 35);
-      if (drink.temperatureMode !== 'hot_only') addLine(lines, 'filtered_ice_cubes', 110);
+      if (drink.temperatureMode === 'iced_only') {
+        addLine(lines, 'filtered_ice_cubes', 110, null, { ingredientSlot: 'ice' });
+      }
       equipment.push('espresso_machine', 'grinder_main');
       break;
     }
@@ -889,8 +934,97 @@ export function buildRealisticRecipeBlueprint(
     }
   }
 
-  // Attach modifier recipe ingredients for drink/food add-ons so modifier selections dynamically adjust servings
+  // Attach modifier recipe rules so milk swaps, cup sizes, temperatures, ice levels, sweetness, and add-ons
+  // accurately adjust BOM consumption and live branch servings.
   const boundCodes = new Set(drink.groups.map((g) => g.groupCode));
+
+  if (boundCodes.has('temperature')) {
+    const hotId = optionValueIdByKey.get('temperature:hot');
+    const icedId = optionValueIdByKey.get('temperature:iced');
+    if (hotId) {
+      addLine(lines, 'filtered_ice_cubes', 0, hotId, {
+        ruleType: 'omit',
+        ingredientSlot: 'ice'
+      });
+    }
+    if (icedId) {
+      addLine(lines, 'filtered_ice_cubes', 130, icedId, {
+        ruleType: 'add',
+        ingredientSlot: 'ice'
+      });
+    }
+  }
+
+  if (boundCodes.has('size')) {
+    const largeId = optionValueIdByKey.get('size:large');
+    if (largeId) {
+      addLine(lines, 'all_ingredients', 0, largeId, {
+        ruleType: 'scale_group',
+        ingredientSlot: 'all',
+        scaleFactor: 1.33
+      });
+    }
+  }
+
+  if (boundCodes.has('milk')) {
+    const noMilkId = optionValueIdByKey.get('milk:no_milk');
+    const wholeId = optionValueIdByKey.get('milk:whole');
+    const skimId = optionValueIdByKey.get('milk:skim');
+    const soyId = optionValueIdByKey.get('milk:soy');
+    const oatId = optionValueIdByKey.get('milk:oat');
+    const almondId = optionValueIdByKey.get('milk:almond');
+    const fallbackMilkMl = milkDefault === 'no_milk' ? 60 : 0;
+
+    if (noMilkId) {
+      addLine(lines, 'whole_milk', 0, noMilkId, { ruleType: 'omit', ingredientSlot: 'milk' });
+    }
+    if (wholeId) {
+      addLine(lines, 'whole_milk', fallbackMilkMl, wholeId, { ruleType: 'replace', ingredientSlot: 'milk' });
+    }
+    if (skimId) {
+      addLine(lines, 'skim_milk', fallbackMilkMl, skimId, { ruleType: 'replace', ingredientSlot: 'milk' });
+    }
+    if (soyId) {
+      addLine(lines, 'soy_milk', fallbackMilkMl, soyId, { ruleType: 'replace', ingredientSlot: 'milk' });
+    }
+    if (oatId) {
+      addLine(lines, 'oat_milk', fallbackMilkMl, oatId, { ruleType: 'replace', ingredientSlot: 'milk' });
+    }
+    if (almondId) {
+      addLine(lines, 'almond_milk', fallbackMilkMl, almondId, { ruleType: 'replace', ingredientSlot: 'milk' });
+    }
+  }
+
+  if (boundCodes.has('ice_level')) {
+    const lessIceId = optionValueIdByKey.get('ice_level:less');
+    const extraIceId = optionValueIdByKey.get('ice_level:extra');
+    if (lessIceId) {
+      addLine(lines, 'filtered_ice_cubes', 0, lessIceId, {
+        ruleType: 'scale_group',
+        ingredientSlot: 'ice',
+        scaleFactor: 0.5
+      });
+    }
+    if (extraIceId) {
+      addLine(lines, 'filtered_ice_cubes', 0, extraIceId, {
+        ruleType: 'scale_group',
+        ingredientSlot: 'ice',
+        scaleFactor: 1.3
+      });
+    }
+  }
+
+  if (boundCodes.has('sweetness')) {
+    const s0 = optionValueIdByKey.get('sweetness:0');
+    const s25 = optionValueIdByKey.get('sweetness:25');
+    const s50 = optionValueIdByKey.get('sweetness:50');
+    const s75 = optionValueIdByKey.get('sweetness:75');
+    if (s0) addLine(lines, 'palm_sugar_syrup', 0, s0, { ruleType: 'omit', ingredientSlot: 'sweetener' });
+    if (s25) addLine(lines, 'palm_sugar_syrup', 0, s25, { ruleType: 'scale_group', ingredientSlot: 'sweetener', scaleFactor: 0.25 });
+    if (s50) addLine(lines, 'palm_sugar_syrup', 0, s50, { ruleType: 'scale_group', ingredientSlot: 'sweetener', scaleFactor: 0.5 });
+    if (s75) addLine(lines, 'palm_sugar_syrup', 0, s75, { ruleType: 'scale_group', ingredientSlot: 'sweetener', scaleFactor: 0.75 });
+  }
+
   if (boundCodes.has('addon')) {
     const extraShotId = optionValueIdByKey.get('addon:extra_shot');
     const vanillaId = optionValueIdByKey.get('addon:vanilla_syrup');
@@ -948,7 +1082,7 @@ export async function seedCatalogRecipesAndInventoryItems(
           merchantId: KAMPOT_MERCHANT_ID,
           itemCode: item.itemCode,
           name: item.name,
-          nameKm: item.nameKm,
+          nameKh: item.nameKh,
           itemType: item.itemType,
           baseUnit: item.baseUnit,
           reorderPoint: item.reorderPoint,
@@ -969,7 +1103,10 @@ export async function seedCatalogRecipesAndInventoryItems(
     allProdIds.length > 0
       ? await Promise.all([
           db
-            .select({ productId: productRecipeItems.productId })
+            .select({
+              productId: productRecipeItems.productId,
+              ruleType: productRecipeItems.ruleType
+            })
             .from(productRecipeItems)
             .where(inArray(productRecipeItems.productId, allProdIds)),
           db
@@ -982,6 +1119,11 @@ export async function seedCatalogRecipesAndInventoryItems(
         ])
       : [[], []];
   const productsWithRecipes = new Set(existingRecipes.map((r) => r.productId));
+  const productsWithModifierRules = new Set(
+    existingRecipes
+      .filter((r) => r.ruleType === 'replace' || r.ruleType === 'scale_group' || r.ruleType === 'omit')
+      .map((r) => r.productId)
+  );
   const existingEquipByProdId = new Map(
     existingProductEquip.map((p) => [p.id, p.requiredEquipmentCodesJson ?? []])
   );
@@ -990,10 +1132,38 @@ export async function seedCatalogRecipesAndInventoryItems(
   const equipmentUpdatesByKey = new Map<string, { codes: string[]; productIds: string[] }>();
   for (const drink of DRINK_SEEDS) {
     const productId = productIdBySlug.get(drink.slug);
-    if (!productId || productsWithRecipes.has(productId)) {
+    if (!productId) continue;
+    const hasRecipe = productsWithRecipes.has(productId);
+    const hasModifierBom = productsWithModifierRules.has(productId);
+    if (hasRecipe && hasModifierBom) {
       continue;
     }
     const { lines, requiredEquipmentCodes } = buildRealisticRecipeBlueprint(drink, optionValueIdByKey);
+    if (hasRecipe && !hasModifierBom) {
+      // Backfill modifier BoM rules onto existing seeded products without disturbing base recipe lines
+      const modLines = lines.filter((l) => Boolean(l.optionValueId) && (l.ruleType ?? 'add') !== 'add');
+      for (let idx = 0; idx < modLines.length; idx++) {
+        const line = modLines[idx]!;
+        const meta = SEED_META_BY_CODE.get(line.ingredientCode);
+        recipeInserts.push({
+          merchantId: KAMPOT_MERCHANT_ID,
+          productId,
+          optionValueId: line.optionValueId ?? null,
+          ingredientCode: line.ingredientCode,
+          ingredientName:
+            line.ingredientCode === 'all_ingredients'
+              ? 'All Cup Ingredients'
+              : (meta?.name ?? line.ingredientCode),
+          unit: meta?.baseUnit ?? 'g',
+          quantityPerUnit: line.quantityPerUnit,
+          ruleType: line.ruleType ?? 'add',
+          ingredientSlot: line.ingredientSlot ?? null,
+          scaleFactor: line.scaleFactor ?? null,
+          sortOrder: 200 + idx
+        });
+      }
+      continue;
+    }
     for (let idx = 0; idx < lines.length; idx++) {
       const line = lines[idx]!;
       const meta = SEED_META_BY_CODE.get(line.ingredientCode);
@@ -1002,9 +1172,15 @@ export async function seedCatalogRecipesAndInventoryItems(
         productId,
         optionValueId: line.optionValueId ?? null,
         ingredientCode: line.ingredientCode,
-        ingredientName: meta?.name ?? line.ingredientCode,
+        ingredientName:
+          line.ingredientCode === 'all_ingredients'
+            ? 'All Cup Ingredients'
+            : (meta?.name ?? line.ingredientCode),
         unit: meta?.baseUnit ?? 'g',
         quantityPerUnit: line.quantityPerUnit,
+        ruleType: line.ruleType ?? 'add',
+        ingredientSlot: line.ingredientSlot ?? null,
+        scaleFactor: line.scaleFactor ?? null,
         sortOrder: idx + 1
       });
     }

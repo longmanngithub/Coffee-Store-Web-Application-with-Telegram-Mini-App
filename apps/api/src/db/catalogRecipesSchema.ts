@@ -15,13 +15,15 @@ import {
 } from 'drizzle-orm/pg-core';
 import type {
   CmsPublishStatus,
+  DiscountScopeType,
+  DiscountType,
   MediaFolder,
   StorefrontSectionDto,
   StorefrontSeoMetaDto,
   TaxTreatment
 } from '@coffee/shared';
 import { KAMPOT_MERCHANT_ID, merchants } from './merchantsSchema.js';
-import { customers, pickupLocations, products } from './schema.js';
+import { customers, orders, pickupLocations, products } from './schema.js';
 
 export const scheduledPriceChanges = pgTable(
   'scheduled_price_changes',
@@ -192,6 +194,14 @@ export const productBundleSlotItems = pgTable(
     isDefault: boolean('is_default').notNull().default(false),
     surchargeCents: integer('surcharge_cents').notNull().default(0),
     allowModifiers: boolean('allow_modifiers').notNull().default(true),
+    defaultOptionValueIdsJson: jsonb('default_option_value_ids_json')
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    unlockedOptionGroupIdsJson: jsonb('unlocked_option_group_ids_json')
+      .$type<string[]>()
+      .notNull()
+      .default([]),
     sortOrder: integer('sort_order').notNull().default(0)
   },
   (t) => [
@@ -303,7 +313,7 @@ export const mediaAssets = pgTable(
     folder: text('folder').$type<MediaFolder>().notNull().default('drinks'),
     title: text('title').notNull(),
     altText: text('alt_text').notNull(),
-    altTextKm: text('alt_text_km'),
+    altTextKh: text('alt_text_kh'),
     tagsJson: jsonb('tags_json').$type<string[]>().notNull().default([]),
     originalUrl: text('original_url').notNull(),
     variantsJson: jsonb('variants_json')
@@ -450,4 +460,73 @@ export const customerFavorites = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
   },
   (t) => [index('customer_favorites_mc_idx').on(t.merchantId, t.customerId, t.createdAt)]
+).enableRLS();
+
+export const menuDiscounts = pgTable(
+  'menu_discounts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
+    code: text('code'),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    discountType: text('discount_type').$type<DiscountType>().notNull(),
+    scopeType: text('scope_type').$type<DiscountScopeType>().notNull(),
+    targetCategoryIdsJson: jsonb('target_category_ids_json').$type<string[]>().notNull().default([]),
+    targetProductIdsJson: jsonb('target_product_ids_json').$type<string[]>().notNull().default([]),
+    branchIdsJson: jsonb('branch_ids_json').$type<string[] | null>(),
+    valueBps: integer('value_bps').notNull().default(0),
+    valueCents: integer('value_cents').notNull().default(0),
+    buyQuantity: integer('buy_quantity'),
+    getQuantity: integer('get_quantity'),
+    getDiscountBps: integer('get_discount_bps'),
+    minOrderCents: integer('min_order_cents').notNull().default(0),
+    maxDiscountCents: integer('max_discount_cents'),
+    priority: integer('priority').notNull().default(100),
+    isStackable: boolean('is_stackable').notNull().default(false),
+    isActive: boolean('is_active').notNull().default(true),
+    startsAt: timestamp('starts_at', { withTimezone: true }),
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    daysOfWeekJson: jsonb('days_of_week_json').$type<number[] | null>(),
+    dailyStartTime: text('daily_start_time'),
+    dailyEndTime: text('daily_end_time'),
+    maxRedemptions: integer('max_redemptions'),
+    maxPerCustomer: integer('max_per_customer'),
+    redemptionCount: integer('redemption_count').notNull().default(0),
+    createdByUserId: text('created_by_user_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    index('menu_discounts_merchant_active_idx').on(t.merchantId, t.isActive, t.priority),
+    check('menu_discounts_type_check', sql`${t.discountType} IN ('percentage', 'fixed_amount', 'buy_x_get_y')`),
+    check('menu_discounts_scope_check', sql`${t.scopeType} IN ('all_menu', 'category', 'product_batch', 'order_subtotal')`)
+  ]
+).enableRLS();
+
+export const menuDiscountRedemptions = pgTable(
+  'menu_discount_redemptions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
+    discountId: uuid('discount_id')
+      .notNull()
+      .references(() => menuDiscounts.id, { onDelete: 'cascade' }),
+    orderId: uuid('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    customerId: uuid('customer_id').references(() => customers.id, { onDelete: 'set null' }),
+    discountCents: integer('discount_cents').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('menu_discount_redemptions_order_discount_uq').on(t.orderId, t.discountId),
+    index('menu_discount_redemptions_customer_idx').on(t.discountId, t.customerId)
+  ]
 ).enableRLS();

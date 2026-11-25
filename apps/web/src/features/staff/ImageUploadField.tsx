@@ -1,18 +1,24 @@
 import { ImagePlus, Loader2, Trash2, Upload } from 'lucide-react';
-import { useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
+import { useId, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
-import { processDrinkImageFile } from '../../lib/imageUpload.js';
+import { processDrinkImageFile, type ImageUploadAspectMode } from '../../lib/imageUpload.js';
 
 export function ImageUploadField({
   value,
-  drinkName,
+  drinkName = '',
+  label = 'Drink Photo',
+  aspectMode = 'square',
   onChange
 }: {
   value: string;
-  drinkName: string;
+  drinkName?: string;
+  label?: string;
+  aspectMode?: ImageUploadAspectMode;
   onChange: (nextImagePath: string) => void;
 }) {
+  const autoId = useId();
+  const inputId = label === 'Drink Photo' ? 'drink-photo-file' : `photo-file-${autoId}`;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [processing, setProcessing] = useState(false);
@@ -26,7 +32,7 @@ export function ImageUploadField({
     setProcessing(true);
     setUploadError(null);
     try {
-      const processed = await processDrinkImageFile(file);
+      const processed = await processDrinkImageFile(file, { aspectMode });
       onChange(processed.dataUrl);
       const kb = Math.max(1, Math.round(processed.sizeBytes / 1024));
       setUploadMeta(`${file.name} · ${kb} KB`);
@@ -66,8 +72,8 @@ export function ImageUploadField({
   return (
     <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <label htmlFor="drink-photo-file" className="text-[0.875rem] font-semibold">
-          Drink Photo
+        <label htmlFor={inputId} className="text-[0.875rem] font-semibold">
+          {label}
         </label>
         {uploadMeta ? (
           <span className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
@@ -78,10 +84,10 @@ export function ImageUploadField({
 
       <input
         ref={inputRef}
-        id="drink-photo-file"
+        id={inputId}
         type="file"
         accept="image/jpeg,image/png,image/webp,image/avif,image/gif"
-        aria-label="Upload drink photo"
+        aria-label={`Upload ${label.toLowerCase()}`}
         className="sr-only"
         onChange={(e) => void handleFile(e.target.files?.[0])}
       />
@@ -94,7 +100,7 @@ export function ImageUploadField({
         onDragLeave={() => setDragging(false)}
         onDrop={handleDrop}
         onPaste={handlePaste}
-        className={`flex flex-col gap-4 rounded-2xl border p-4 transition-all duration-200 ease-out sm:flex-row sm:items-center ${
+        className={`flex max-w-full flex-col gap-4 overflow-hidden rounded-2xl border p-4 transition-all duration-200 ease-out sm:flex-row sm:items-center ${
           dragging ? 'scale-[1.01] shadow-md' : ''
         }`}
         style={{
@@ -106,31 +112,34 @@ export function ImageUploadField({
         <div key={hasPhoto ? 'has-photo' : 'no-photo'} className="animate-pop shrink-0">
           <DrinkImage
             src={hasPhoto ? value : null}
-            alt={drinkName.trim() || 'Drink preview'}
-            className="h-24 w-24 rounded-2xl"
+            alt={drinkName.trim() || `${label} preview`}
+            className={aspectMode === 'banner' ? 'aspect-[16/7] w-40 sm:w-48 rounded-2xl' : 'h-24 w-24 rounded-2xl'}
           />
         </div>
 
-        <div className="min-w-0 flex-1 space-y-3">
+        <div className="min-w-0 max-w-full flex-1 space-y-3">
           <div className="space-y-1">
             <div className="text-[0.875rem] font-semibold">
               {processing
                 ? 'Optimizing photo…'
                 : hasPhoto
-                  ? 'Photo ready for menu'
+                  ? `${label} ready`
                   : 'Drop an image file here, paste, or browse'}
             </div>
             <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-              Supports JPEG, PNG, WebP, or GIF up to 10 MB. Automatically framed square.
+              {aspectMode === 'banner'
+                ? 'Supports JPEG, PNG, WebP, or GIF up to 10 MB. Keeps wide 16:7 banner framing.'
+                : 'Supports JPEG, PNG, WebP, or GIF up to 10 MB. Automatically framed square.'}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex max-w-full flex-wrap items-center gap-2">
             <Button
               type="button"
               size="sm"
               variant="secondary"
               disabled={processing}
+              className="max-w-full whitespace-normal text-center"
               onClick={() => inputRef.current?.click()}
             >
               {processing ? (

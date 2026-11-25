@@ -8,6 +8,7 @@ import {
   type TemperatureMode
 } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
+import { EmptyState } from '../../design-system/Feedback.js';
 import { Checkbox } from '../../design-system/FormControls.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError, type StaffMenuResponse } from '../../lib/apiClient.js';
@@ -75,7 +76,7 @@ function BinaryOptionSwitch({
       role="switch"
       aria-checked={checked}
       onClick={onToggle}
-      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3 text-[0.8125rem] font-semibold transition-colors cursor-pointer sm:min-h-[36px]"
+      className="inline-flex min-h-[44px] items-center gap-2 rounded-full border px-3.5 text-[0.8125rem] font-semibold transition-colors cursor-pointer sm:min-h-[36px]"
       style={{
         backgroundColor: checked ? 'var(--accent-tint)' : 'var(--bg-canvas)',
         borderColor: checked ? 'var(--accent-primary)' : 'var(--border-subtle)',
@@ -517,7 +518,7 @@ export function OptionCatalogEditor({
                             type="button"
                             aria-label={`Delete ${grp.name} group`}
                             onClick={() => setConfirmDeleteGroupId(grp.id)}
-                            className="flex h-11 w-11 items-center justify-center rounded-xl transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
+                            className="flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
                             style={{ color: 'var(--signal-danger)' }}
                           >
                             <Trash2 className="h-4 w-4" aria-hidden="true" />
@@ -530,7 +531,7 @@ export function OptionCatalogEditor({
                         aria-label={isExpanded ? `Collapse ${grp.name}` : `Expand ${grp.name}`}
                         aria-expanded={isExpanded}
                         onClick={() => toggleCollapsed(grp.id)}
-                        className="flex h-11 w-11 items-center justify-center rounded-xl transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
+                        className="flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
                         style={{ color: 'var(--text-secondary)' }}
                       >
                         <ChevronDown
@@ -575,7 +576,7 @@ export function OptionCatalogEditor({
                     <div className="space-y-1">
                       <span className="block text-[0.8125rem] font-semibold">Selection Type</span>
                       <div
-                        className="grid grid-cols-2 rounded-xl p-1"
+                        className="grid grid-cols-2 rounded-full p-1"
                         style={{ backgroundColor: 'var(--bg-subtle)' }}
                       >
                         {(['single', 'multi'] as const).map((t) => (
@@ -583,7 +584,7 @@ export function OptionCatalogEditor({
                             key={t}
                             type="button"
                             onClick={() => setEditGroupType(t)}
-                            className="min-h-[36px] rounded-lg px-2 text-[0.8125rem] font-semibold transition-colors cursor-pointer"
+                            className="min-h-[36px] rounded-full px-3 text-[0.8125rem] font-semibold transition-colors cursor-pointer"
                             style={{
                               backgroundColor:
                                 editGroupType === t ? 'var(--bg-surface)' : 'transparent',
@@ -655,9 +656,10 @@ export function OptionCatalogEditor({
                   ) : null}
 
                   {grp.values.length === 0 ? (
-                    <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                      No choices in this group yet. Add your first choice below.
-                    </p>
+                    <EmptyState
+                      title="No choices in this group yet"
+                      message="Add your first option choice below to make it customizable."
+                    />
                   ) : (
                     <div className="space-y-2">
                       {grp.values.map((val) => {
@@ -907,7 +909,7 @@ export function OptionCatalogEditor({
                                 type="button"
                                 aria-label={`Edit ${val.label}`}
                                 onClick={() => startEditingValue(val)}
-                                className="flex h-11 w-11 items-center justify-center rounded-xl transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
+                                className="flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
                                 style={{ color: 'var(--text-secondary)' }}
                               >
                                 <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -939,7 +941,7 @@ export function OptionCatalogEditor({
                                     type="button"
                                     aria-label={`Delete ${val.label}`}
                                     onClick={() => setConfirmDeleteValueId(val.id)}
-                                    className="flex h-11 w-11 items-center justify-center rounded-xl transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
+                                    className="flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
                                     style={{ color: 'var(--signal-danger)' }}
                                   >
                                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1135,7 +1137,7 @@ export function OptionCatalogEditor({
             <div className="space-y-1">
               <span className="block text-[0.8125rem] font-semibold">Selection Rule</span>
               <div
-                className="grid grid-cols-2 rounded-xl p-1"
+                className="grid grid-cols-2 rounded-full p-1"
                 style={{ backgroundColor: 'var(--bg-subtle)' }}
               >
                 {(['single', 'multi'] as const).map((t) => (
@@ -1143,7 +1145,7 @@ export function OptionCatalogEditor({
                     key={t}
                     type="button"
                     onClick={() => setNewGroupType(t)}
-                    className="min-h-[36px] rounded-lg px-2 text-[0.8125rem] font-semibold transition-colors cursor-pointer"
+                    className="min-h-[36px] rounded-full px-3 text-[0.8125rem] font-semibold transition-colors cursor-pointer"
                     style={{
                       backgroundColor: newGroupType === t ? 'var(--bg-surface)' : 'transparent',
                       color: newGroupType === t ? 'var(--text-primary)' : 'var(--text-secondary)'

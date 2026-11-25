@@ -500,7 +500,8 @@ describe('Domain 4 Staff Inventory, Procurement & Equipment UI', () => {
     // Stock & Lots tab
     expect(await screen.findByText(/0 Discrepancies/i)).toBeInTheDocument();
     expect(screen.getByText('BEAN-FEFO-1')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /Receive Into Branch Stockroom/i }));
+    await user.click(screen.getAllByRole('button', { name: /Receive Stock Lot/i })[0]!);
+    await user.click(screen.getByRole('button', { name: /Receive Into Stockroom/i }));
     expect(receiveSpy).toHaveBeenCalledTimes(1);
 
     // Batch Prep tab
@@ -509,29 +510,30 @@ describe('Domain 4 Staff Inventory, Procurement & Equipment UI', () => {
 
     // Suppliers & POs tab
     await user.click(screen.getByRole('tab', { name: /Suppliers & POs/i }));
-    expect(await screen.findByText(/no auto-ordering or external messages/i)).toBeInTheDocument();
+    expect(await screen.findByText(/no auto-ordering/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Approve PO/i }));
     expect(approvePoSpy).toHaveBeenCalledWith('po-1');
 
     // Warehouses & Transfers tab
-    await user.click(screen.getByRole('tab', { name: /Warehouses & Transfers/i }));
+    await user.click(screen.getByRole('tab', { name: /Transfers/i }));
     expect(await screen.findByText(/TR-2026-001/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Receive Transfer/i }));
     expect(receiveTransferSpy).toHaveBeenCalledTimes(1);
 
-    // Counts, Waste & Costing tab
+    // Counts, Waste & Costing tab (3 dedicated sub-tabs)
     await user.click(screen.getByRole('tab', { name: /Counts, Waste & Costing/i }));
-    expect(await screen.findByText(/Already deducted on order\/batch/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     expect(approveCountSpy).toHaveBeenCalledWith('cnt-1', { decision: 'approve' });
+    await user.click(screen.getByRole('tab', { name: /Waste & Spoilage/i }));
+    expect(await screen.findByText(/Already deducted on order\/batch/i)).toBeInTheDocument();
 
-    // Equipment & Telemetry removed; verify Recipes & Availability tab works
+    // Equipment & Telemetry removed; verify BoM Recipes & Servings tab works
     expect(screen.queryByRole('tab', { name: /Equipment & Telemetry/i })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('tab', { name: /Recipes & Availability/i }));
+    await user.click(screen.getByRole('tab', { name: /BoM Recipes & Servings/i }));
     expect(await screen.findByText(/Iced Latte/i)).toBeInTheDocument();
-    expect(screen.getByText(/espresso_beans/i)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /Edit Recipe/i }));
-    await user.click(screen.getByRole('button', { name: /Save Recipe/i }));
+    expect(screen.getByText(/Kampot Espresso Beans/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Edit BoM/i }));
+    await user.click(screen.getByRole('button', { name: /Save BoM Recipe/i }));
     expect(updateProductSpy).toHaveBeenCalledTimes(1);
   });
 

@@ -12,6 +12,7 @@ import {
   type TrainingCategory
 } from '@coffee/shared';
 import { AnimatedSelect } from '../../../design-system/AnimatedSelect.js';
+import { CustomDatePicker } from '../../../design-system/DateTimeField.js';
 import { SectionCard } from '../../../design-system/Feedback.js';
 import { useToast } from '../../../design-system/ToastContext.js';
 import { api } from '../../../lib/apiClient.js';
@@ -282,7 +283,7 @@ export function TrainingTab({ activeBranchId }: { activeBranchId: string }) {
             </div>
             <button
               type="submit"
-              className="min-h-[44px] rounded-xl border px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[44px] rounded-full border px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
             >
               Save Training Module
@@ -303,19 +304,16 @@ export function TrainingTab({ activeBranchId }: { activeBranchId: string }) {
                 onChange={setAssignModuleId}
                 options={modules.map((m) => ({ value: m.id, label: m.title }))}
               />
-              <input
-                type="date"
+              <CustomDatePicker
                 aria-label="Certification expiry date"
                 value={assignExpires}
-                onChange={(e) => setAssignExpires(e.target.value)}
-                className="min-h-[44px] rounded-xl border px-3 text-[0.875rem] tabular-nums"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                onChange={setAssignExpires}
               />
             </div>
             <button
               type="submit"
               disabled={!targetMemberId || !effectiveModuleId}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
             >
               <Award className="h-4 w-4" aria-hidden="true" />
@@ -353,7 +351,7 @@ export function TrainingTab({ activeBranchId }: { activeBranchId: string }) {
                     <button
                       type="button"
                       onClick={() => completeAssignMutation.mutate(a.id)}
-                      className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem] font-semibold cursor-pointer"
+                      className="min-h-[44px] rounded-full border px-4 text-[0.8125rem] font-semibold cursor-pointer"
                       style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
                     >
                       Mark Certified
@@ -407,7 +405,7 @@ export function TrainingTab({ activeBranchId }: { activeBranchId: string }) {
             <button
               type="submit"
               disabled={!targetMemberId}
-              className="min-h-[44px] rounded-xl border px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[44px] rounded-full border px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
             >
               Record Skill Level
@@ -433,7 +431,7 @@ export function TrainingTab({ activeBranchId }: { activeBranchId: string }) {
             <button
               type="submit"
               disabled={!targetMemberId || goalTitle.trim().length < 2}
-              className="min-h-[44px] rounded-xl px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[44px] rounded-full px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
             >
               Add Goal
@@ -501,7 +499,7 @@ export function TrainingTab({ activeBranchId }: { activeBranchId: string }) {
             <button
               type="submit"
               disabled={!targetMemberId || reviewSummary.trim().length < 5}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
             >
               <ClipboardCheck className="h-4 w-4" aria-hidden="true" />

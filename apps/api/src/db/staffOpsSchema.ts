@@ -712,10 +712,10 @@ export const trainingModules = pgTable(
       .references(() => merchants.id, { onDelete: 'cascade' }),
     code: text('code').notNull(),
     title: text('title').notNull(),
-    titleKm: text('title_km'),
+    titleKh: text('title_kh'),
     category: text('category').$type<TrainingCategory>().notNull(),
     description: text('description').notNull().default(''),
-    descriptionKm: text('description_km'),
+    descriptionKh: text('description_kh'),
     isMandatory: boolean('is_mandatory').notNull().default(false),
     validityDays: integer('validity_days'),
     isActive: boolean('is_active').notNull().default(true),
@@ -871,7 +871,7 @@ export const checklistTemplates = pgTable(
     branchId: uuid('branch_id').references(() => pickupLocations.id, { onDelete: 'set null' }),
     code: text('code').notNull(),
     title: text('title').notNull(),
-    titleKm: text('title_km'),
+    titleKh: text('title_kh'),
     checklistType: text('checklist_type').$type<ChecklistType>().notNull(),
     recurrenceRule: text('recurrence_rule')
       .$type<ChecklistRecurrenceRule>()
@@ -900,7 +900,7 @@ export const checklistTemplateVersions = pgTable(
       .references(() => checklistTemplates.id, { onDelete: 'cascade' }),
     versionNumber: integer('version_number').notNull(),
     sopBodyEn: text('sop_body_en').notNull(),
-    sopBodyKm: text('sop_body_km'),
+    sopBodyKh: text('sop_body_kh'),
     itemsJson: jsonb('items_json').$type<ChecklistTemplateItemDef[]>().notNull().default([]),
     publishedByUserId: text('published_by_user_id'),
     publishedAt: timestamp('published_at', { withTimezone: true }).notNull().defaultNow()
@@ -927,7 +927,7 @@ export const checklistRuns = pgTable(
       .references(() => checklistTemplateVersions.id, { onDelete: 'restrict' }),
     templateVersionNumber: integer('template_version_number').notNull(),
     sopBodyEnSnapshot: text('sop_body_en_snapshot').notNull(),
-    sopBodyKmSnapshot: text('sop_body_km_snapshot'),
+    sopBodyKhSnapshot: text('sop_body_kh_snapshot'),
     shiftId: uuid('shift_id').references(() => staffShifts.id, { onDelete: 'set null' }),
     assignedMembershipId: uuid('assigned_membership_id').references(() => merchantMemberships.id, {
       onDelete: 'set null'
@@ -1009,7 +1009,7 @@ export const staffOperationalAlerts = pgTable(
       .references(() => merchantMemberships.id, { onDelete: 'cascade' }),
     title: text('title').notNull(),
     message: text('message').notNull(),
-    messageKm: text('message_km'),
+    messageKh: text('message_kh'),
     dedupeKey: text('dedupe_key').notNull(),
     notificationDeliveryId: uuid('notification_delivery_id').references(
       () => notificationDeliveries.id,
@@ -1111,7 +1111,7 @@ export const checklistRunItems = pgTable(
       .references(() => checklistRuns.id, { onDelete: 'cascade' }),
     itemKey: text('item_key').notNull(),
     labelSnapshot: text('label_snapshot').notNull(),
-    labelKmSnapshot: text('label_km_snapshot'),
+    labelKhSnapshot: text('label_kh_snapshot'),
     requiresEvidence: boolean('requires_evidence').notNull().default(false),
     isCompleted: boolean('is_completed').notNull().default(false),
     completedByUserId: text('completed_by_user_id'),

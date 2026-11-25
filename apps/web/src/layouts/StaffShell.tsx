@@ -4,6 +4,8 @@ import {
   Boxes,
   Calculator,
   CalendarClock,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
   Flame,
   LayoutDashboard,
@@ -12,27 +14,34 @@ import {
   LogOut,
   MapPin,
   Navigation,
-  PanelLeftClose,
-  PanelLeftOpen,
   Settings,
   Shield,
   SlidersHorizontal,
   Truck,
+  UserCog,
   Users,
   UtensilsCrossed,
   type LucideIcon
 } from 'lucide-react';
-import { hasPermission } from '@coffee/shared';
+import { useMutation } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router';
 import { AnimatedSelect } from '../design-system/AnimatedSelect.js';
 import { BrandMark } from '../design-system/BrandMark.js';
 import { Button } from '../design-system/Button.js';
+import { ModalDialog } from '../design-system/ModalDialog.js';
+import { UserAvatar } from '../design-system/MediaPlaceholders.js';
 import { StaffShellSkeleton } from '../design-system/PageSkeletons.js';
+import { useOptionalToast } from '../design-system/ToastContext.js';
+import { ImageUploadField } from '../features/staff/ImageUploadField.js';
 import { useStaffAuth } from '../features/staff/StaffAuthContext.js';
 import { useOptionalStaffBranch } from '../features/staff/StaffBranchContext.js';
-import { canStaffAccessReports } from '../features/staff/reportingUiHelpers.js';
-import { setExplicitMerchantSlug } from '../lib/apiClient.js';
+import {
+  canStaffAccessReports,
+  hasAnyStaffPermission,
+  hasStaffPermission
+} from '../features/staff/reportingUiHelpers.js';
+import { api, ApiClientError, setExplicitMerchantSlug } from '../lib/apiClient.js';
 import { useI18n } from '../lib/i18n.js';
 import { buildMerchantPath } from '../lib/tenantPath.js';
 import { useStaffOrderStream } from '../lib/useOrderEvents.js';
@@ -82,7 +91,27 @@ interface NavGroup {
 }
 
 export function StaffShell() {
-  const { staff, isLoading, logout } = useStaffAuth();
+  const { staff, isLoading, logout, refresh } = useStaffAuth();
+  const toast = useOptionalToast();
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [selfName, setSelfName] = useState('');
+  const [selfAvatarUrl, setSelfAvatarUrl] = useState('');
+
+  const updateSelfProfileMutation = useMutation({
+    mutationFn: () =>
+      api.staffAuth.updateMe({
+        displayName: selfName.trim(),
+        avatarUrl: selfAvatarUrl.trim() || ''
+      }),
+    onSuccess: async () => {
+      await refresh();
+      setProfileModalOpen(false);
+      toast?.showToast('Your profile has been updated');
+    },
+    onError: (err) => {
+      toast?.showToast(err instanceof ApiClientError ? err.message : 'Unable to update profile.', 'error');
+    }
+  });
   const branchCtx = useOptionalStaffBranch();
   const branches = branchCtx?.branches ?? [];
   const activeBranchId = branchCtx?.activeBranchId ?? '';
@@ -154,49 +183,68 @@ export function StaffShell() {
     return <Navigate to={toStaff('/login')} replace />;
   }
 
-  const isOwnerOrAdmin = staff.role === 'admin' || staff.roleKey === 'merchant_owner';
-  const canViewMenu =
-    isOwnerOrAdmin ||
-    hasPermission(staff.permissions, 'catalog.write', staff.roleKey) ||
-    hasPermission(staff.permissions, 'catalog.modifiers.write', staff.roleKey) ||
-    hasPermission(staff.permissions, 'catalog.import_export', staff.roleKey) ||
-    hasPermission(staff.permissions, 'catalog.promotions.manage', staff.roleKey);
-  const canViewUsers =
-    isOwnerOrAdmin ||
-    hasPermission(staff.permissions, 'customers.read', staff.roleKey);
-  const canViewRoles =
-    isOwnerOrAdmin ||
-    hasPermission(staff.permissions, 'merchant.roles.read', staff.roleKey) ||
-    hasPermission(staff.permissions, 'merchant.team.manage', staff.roleKey);
-  const canViewSettings =
-    isOwnerOrAdmin ||
-    hasPermission(staff.permissions, 'merchant.settings.read', staff.roleKey) ||
-    hasPermission(staff.permissions, 'merchant.branches.manage', staff.roleKey) ||
-    hasPermission(staff.permissions, 'merchant.team.read', staff.roleKey);
-  const canViewOperations =
-    isOwnerOrAdmin ||
-    hasPermission(staff.permissions, 'ops.self.access', staff.roleKey) ||
-    hasPermission(staff.permissions, 'ops.schedules.manage', staff.roleKey) ||
-    hasPermission(staff.permissions, 'ops.payroll.manage', staff.roleKey) ||
-    hasPermission(staff.permissions, 'ops.training.manage', staff.roleKey) ||
-    hasPermission(staff.permissions, 'ops.checklists.manage', staff.roleKey) ||
-    hasPermission(staff.permissions, 'ops.maintenance.manage', staff.roleKey);
+  const canViewOrders = hasAnyStaffPermission(staff, ['orders.read', 'orders.fulfill']);
+  const canViewMenu = hasAnyStaffPermission(staff, [
+    'catalog.read',
+    'catalog.write',
+    'catalog.modifiers.write',
+    'catalog.import_export',
+    'catalog.promotions.manage'
+  ]);
+  const canViewAvailability = hasAnyStaffPermission(staff, [
+    'catalog.availability.toggle',
+    'catalog.read',
+    'orders.fulfill'
+  ]);
+  const canViewInventory = hasAnyStaffPermission(staff, [
+    'catalog.read',
+    'catalog.write',
+    'catalog.availability.toggle',
+    'merchant.branches.manage',
+    'merchant.branches.overrides'
+  ]);
+  const canViewLoyalty = hasAnyStaffPermission(staff, [
+    'customers.read',
+    'payments.verify',
+    'catalog.promotions.manage',
+    'merchant.settings.read'
+  ]);
+  const canViewUsers = hasStaffPermission(staff, 'customers.read');
+  const canViewRoles = hasAnyStaffPermission(staff, [
+    'merchant.roles.read',
+    'merchant.roles.manage',
+    'merchant.team.manage'
+  ]);
+  const canViewTeam = hasAnyStaffPermission(staff, [
+    'merchant.team.read',
+    'merchant.team.manage'
+  ]);
+  const canViewSettings = hasAnyStaffPermission(staff, [
+    'merchant.settings.read',
+    'merchant.branches.manage'
+  ]);
+  const canViewOperations = hasAnyStaffPermission(staff, [
+    'ops.self.access',
+    'ops.schedules.manage',
+    'ops.payroll.manage',
+    'ops.training.manage',
+    'ops.checklists.manage',
+    'ops.maintenance.manage'
+  ]);
   const canViewReports = canStaffAccessReports(staff);
-  const canViewDeliveryDispatch =
-    isOwnerOrAdmin ||
-    hasPermission(staff.permissions, 'delivery.dispatch.read', staff.roleKey) ||
-    hasPermission(staff.permissions, 'delivery.config.manage', staff.roleKey) ||
-    hasPermission(staff.permissions, 'delivery.fleet.read', staff.roleKey);
-  const canViewDriverWorkspace =
-    isOwnerOrAdmin ||
-    hasPermission(staff.permissions, 'delivery.driver.access', staff.roleKey);
+  const canViewDeliveryDispatch = hasAnyStaffPermission(staff, [
+    'delivery.dispatch.read',
+    'delivery.config.manage',
+    'delivery.fleet.read'
+  ]);
+  const canViewDriverWorkspace = hasStaffPermission(staff, 'delivery.driver.access');
 
   const navGroups: NavGroup[] = [
     {
       id: 'overview',
-      title: 'Overview',
+      title: t('staff.nav.overview'),
       items: [
-        { to: toStaff('/dashboard'), label: 'Dashboard', icon: LayoutDashboard },
+        { to: toStaff('/dashboard'), label: t('staff.nav.dashboard'), icon: LayoutDashboard },
         ...(canViewReports
           ? [{ to: toStaff('/reports'), label: t('staff.reports'), icon: BarChart3 }]
           : [])
@@ -204,11 +252,15 @@ export function StaffShell() {
     },
     {
       id: 'operations',
-      title: 'Live Operations',
+      title: t('staff.nav.live_operations'),
       items: [
-        { to: toStaff('/orders'), label: 'Live Orders', icon: ClipboardList },
-        { to: toStaff('/kds'), label: 'Barista KDS', icon: Flame },
-        { to: toStaff('/pos'), label: 'Counter POS', icon: Calculator },
+        ...(canViewOrders
+          ? [
+              { to: toStaff('/orders'), label: t('staff.nav.live_orders'), icon: ClipboardList },
+              { to: toStaff('/kds'), label: t('staff.nav.kds'), icon: Flame },
+              { to: toStaff('/pos'), label: t('staff.nav.pos'), icon: Calculator }
+            ]
+          : []),
         ...(canViewDeliveryDispatch
           ? [{ to: toStaff('/delivery'), label: t('delivery.nav_dispatch'), icon: Truck }]
           : []),
@@ -219,29 +271,36 @@ export function StaffShell() {
     },
     {
       id: 'catalog',
-      title: 'Catalog & Stock',
+      title: t('staff.nav.catalog_stock'),
       items: [
         ...(canViewMenu
-          ? [{ to: toStaff('/menu'), label: 'Menu & Pricing', icon: UtensilsCrossed }]
+          ? [{ to: toStaff('/menu'), label: t('staff.nav.menu_pricing'), icon: UtensilsCrossed }]
           : []),
-        { to: toStaff('/availability'), label: 'Availability', icon: SlidersHorizontal },
-        { to: toStaff('/inventory'), label: 'Inventory & Stock', icon: Boxes },
-        { to: toStaff('/loyalty'), label: 'Loyalty & Passes', icon: Award }
+        ...(canViewAvailability
+          ? [{ to: toStaff('/availability'), label: t('staff.nav.availability'), icon: SlidersHorizontal }]
+          : []),
+        ...(canViewInventory
+          ? [{ to: toStaff('/inventory'), label: t('staff.nav.inventory'), icon: Boxes }]
+          : []),
+        ...(canViewLoyalty
+          ? [{ to: toStaff('/loyalty'), label: t('staff.nav.loyalty_passes'), icon: Award }]
+          : [])
       ]
     },
     {
       id: 'team',
-      title: 'Team & Store',
+      title: t('staff.nav.team_store'),
       items: [
         ...(canViewOperations
           ? [{ to: toStaff('/operations'), label: t('staff.operations'), icon: CalendarClock }]
           : []),
-        ...(canViewUsers ? [{ to: toStaff('/users'), label: 'Customers', icon: Users }] : []),
+        ...(canViewUsers ? [{ to: toStaff('/users'), label: t('staff.nav.customers'), icon: Users }] : []),
+        ...(canViewTeam ? [{ to: toStaff('/team'), label: t('staff.nav.staff'), icon: UserCog }] : []),
         ...(canViewRoles
-          ? [{ to: toStaff('/roles'), label: 'Roles & Team', icon: Shield }]
+          ? [{ to: toStaff('/roles'), label: t('staff.nav.roles_team'), icon: Shield }]
           : []),
         ...(canViewSettings
-          ? [{ to: toStaff('/settings'), label: 'Store Settings', icon: Settings }]
+          ? [{ to: toStaff('/settings'), label: t('staff.nav.settings'), icon: Settings }]
           : [])
       ]
     }
@@ -252,38 +311,29 @@ export function StaffShell() {
 
   return (
     <div className="min-h-dvh w-full overflow-x-clip md:flex">
-      {/* Desktop Animated Collapsible Sidebar */}
-      <aside
-        aria-label="Workspace sidebar"
-        aria-hidden={collapsed}
-        className={`hidden shrink-0 border-r transition-[width,opacity,transform,padding,border-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] md:sticky md:top-0 md:flex md:h-dvh ${
-          collapsed
-            ? 'pointer-events-none w-0 -translate-x-4 overflow-hidden border-r-0 p-0 opacity-0'
-            : 'w-[276px] translate-x-0 overflow-y-auto p-5 opacity-100'
-        }`}
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-subtle)'
-        }}
-      >
-        <div className="flex min-h-full w-[236px] shrink-0 flex-col justify-between">
-          <div>
-            {/* Unobstructed Brand Header + Collapse Control */}
-            <div className="flex items-center justify-between gap-2">
-              <Link to={toStaff('/dashboard')} className="min-w-0 flex-1">
-                <BrandMark storeName="Kampot Coffee" compact />
-              </Link>
-              <button
-                type="button"
-                onClick={toggleSidebarCollapsed}
-                aria-label="Hide sidebar"
-                title="Hide sidebar (⌘\)"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
+      {/* Desktop Animated Collapsible Sidebar + Single Mid-Height Edge Toggle Handle */}
+      <div className="relative hidden shrink-0 md:sticky md:top-0 md:flex md:h-dvh">
+        <aside
+          aria-label="Workspace sidebar"
+          aria-hidden={collapsed}
+          className={`h-full shrink-0 border-r transition-[width,opacity,transform,padding,border-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            collapsed
+              ? 'pointer-events-none w-0 -translate-x-4 overflow-hidden border-r-0 p-0 opacity-0'
+              : 'w-[276px] translate-x-0 overflow-y-auto p-5 opacity-100'
+          }`}
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)'
+          }}
+        >
+          <div className="flex min-h-full w-[236px] shrink-0 flex-col justify-between">
+            <div>
+              {/* Brand Header */}
+              <div className="flex items-center justify-between gap-2">
+                <Link to={toStaff('/dashboard')} className="min-w-0 flex-1">
+                  <BrandMark storeName="Kampot Coffee" compact />
+                </Link>
+              </div>
 
             {/* Role & Active Branch Workspace Pill */}
             <div
@@ -378,7 +428,7 @@ export function StaffShell() {
                         <NavLink
                           key={item.to}
                           to={item.to}
-                          className="group flex min-h-[42px] items-center gap-3 rounded-xl px-3 py-2 text-[0.875rem] transition-all duration-150 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:scale-[0.985]"
+                          className="group flex min-h-[40px] items-center gap-3 rounded-full px-3.5 py-2 text-[0.875rem] transition-all duration-150 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:scale-[0.985]"
                           style={({ isActive }) => ({
                             backgroundColor: isActive ? 'var(--accent-tint)' : 'transparent',
                             color: isActive ? 'var(--accent-primary)' : 'var(--text-primary)',
@@ -399,17 +449,18 @@ export function StaffShell() {
 
           {/* Clean Footer Profile & Actions */}
           <div className="mt-7 space-y-3 border-t pt-4 pb-8" style={{ borderColor: 'var(--border-subtle)' }}>
-            <div className="flex items-center gap-2.5 px-1">
-              <div
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[0.8125rem] font-bold"
-                style={{
-                  backgroundColor: 'var(--accent-tint)',
-                  color: 'var(--accent-primary)'
-                }}
-              >
-                {(staff.displayName || staff.email || 'S').slice(0, 1).toUpperCase()}
-              </div>
-              <div className="min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSelfName(staff.displayName);
+                setSelfAvatarUrl(staff.avatarUrl ?? '');
+                setProfileModalOpen(true);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-full px-2 py-1.5 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+              title="Edit your profile picture and display name"
+            >
+              <UserAvatar name={staff.displayName || staff.email || 'S'} src={staff.avatarUrl} size="sm" />
+              <div className="min-w-0 flex-1">
                 <div className="truncate text-[0.8125rem] font-semibold" style={{ color: 'var(--text-primary)' }}>
                   {staff.displayName}
                 </div>
@@ -417,11 +468,11 @@ export function StaffShell() {
                   {staff.email}
                 </div>
               </div>
-            </div>
+            </button>
             <div className="flex flex-col gap-2">
               <Link
                 to={toStore}
-                className="inline-flex min-h-[36px] items-center justify-center rounded-xl border px-3 text-[0.8125rem] font-semibold transition-colors hover:opacity-90"
+                className="inline-flex min-h-[36px] items-center justify-center rounded-full border px-3 text-[0.8125rem] font-semibold transition-colors hover:opacity-90"
                 style={{
                   borderColor: 'var(--border-subtle)',
                   backgroundColor: 'var(--bg-canvas)',
@@ -437,7 +488,7 @@ export function StaffShell() {
                   onClick={toggleLocale}
                   className="w-full justify-center"
                 >
-                  <span>{locale === 'en' ? 'ភាសាខ្មែរ' : 'English'}</span>
+                  <span>{locale === 'en' ? 'KH · ខ្មែរ' : 'EN'}</span>
                 </Button>
                 <Button
                   variant="secondary"
@@ -446,13 +497,67 @@ export function StaffShell() {
                   className="w-full justify-center"
                 >
                   <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Sign Out</span>
+                  <span>{t('staff.sign_out')}</span>
                 </Button>
               </div>
             </div>
           </div>
         </div>
-      </aside>
+        </aside>
+
+        {/* Single Vertically Centered Organic Handle (open = recessed < tab, collapsed = protruding > tab) */}
+        <button
+          type="button"
+          onClick={toggleSidebarCollapsed}
+          aria-label={collapsed ? 'Show sidebar' : 'Hide sidebar'}
+          aria-expanded={!collapsed}
+          title={collapsed ? 'Show sidebar (⌘\\)' : 'Hide sidebar (⌘\\)'}
+          className={`group absolute top-1/2 z-40 -translate-y-1/2 flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] cursor-pointer transition-opacity duration-200 ${
+            collapsed
+              ? 'left-0 justify-start opacity-35 hover:opacity-100 focus-visible:opacity-100'
+              : 'right-0 justify-end opacity-85 hover:opacity-100 focus-visible:opacity-100'
+          }`}
+          style={{ width: '24px', height: '84px' }}
+        >
+          <svg
+            viewBox="0 0 20 84"
+            className="h-[84px] w-[20px] shrink-0 overflow-visible"
+            aria-hidden="true"
+          >
+            {collapsed ? (
+              <>
+                <path
+                  d="M0 0 C0 14 16 18 16 30 L16 54 C16 66 0 70 0 84 Z"
+                  fill="var(--bg-surface)"
+                />
+                <path
+                  d="M0.5 0 C0.5 14 16 18 16 30 L16 54 C16 66 0.5 70 0.5 84"
+                  fill="none"
+                  stroke="var(--border-subtle)"
+                  strokeWidth="1"
+                />
+              </>
+            ) : (
+              <path
+                d="M20 0 C20 14 4 18 4 30 L4 54 C4 66 20 70 20 84 Z"
+                fill="var(--bg-canvas)"
+              />
+            )}
+          </svg>
+          <span
+            className={`pointer-events-none absolute top-1/2 -translate-y-1/2 flex items-center justify-center transition-transform duration-150 ${
+              collapsed ? 'left-[1px] group-hover:translate-x-[1px]' : 'right-[1px] group-hover:-translate-x-[1px]'
+            }`}
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {collapsed ? (
+              <ChevronRight className="h-3.5 w-3.5" strokeWidth={2.4} aria-hidden="true" />
+            ) : (
+              <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2.4} aria-hidden="true" />
+            )}
+          </span>
+        </button>
+      </div>
 
       {/* Mobile Staff Top Header */}
       <div className="flex min-w-0 flex-1 flex-col">
@@ -485,10 +590,25 @@ export function StaffShell() {
                 ) : null}
               </div>
             </div>
-            <Button size="sm" variant="secondary" onClick={() => void logout()}>
-              <LogOut className="h-4 w-4" aria-hidden="true" />
-              <span>Sign Out</span>
-            </Button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={toggleLocale}
+                aria-label="Switch language"
+                className="rounded-full border px-2.5 py-1 text-[0.75rem] font-semibold transition-colors cursor-pointer"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              >
+                {locale === 'en' ? 'KH · ខ្មែរ' : 'EN'}
+              </button>
+              <Button size="sm" variant="secondary" onClick={() => void logout()}>
+                <LogOut className="h-4 w-4" aria-hidden="true" />
+                <span>{t('staff.sign_out')}</span>
+              </Button>
+            </div>
           </div>
           <nav aria-label="Staff navigation" className="no-scrollbar mt-3 flex gap-2 overflow-x-auto pb-1">
             {allNavItems.map((item) => {
@@ -512,7 +632,7 @@ export function StaffShell() {
         </header>
 
         <main
-          className="min-w-0 w-full flex-1 p-4 sm:p-6 lg:p-8"
+          className="min-w-0 w-full flex-1 overflow-x-clip p-4 sm:p-6 md:pl-8 lg:p-8 lg:pl-10"
           style={{ paddingBottom: 'calc(1.5rem + var(--safe-bottom))' }}
         >
           <div key={location.pathname} className="w-full animate-page-enter">
@@ -521,32 +641,57 @@ export function StaffShell() {
         </main>
       </div>
 
-      {/* Floating Bottom-Left Show Sidebar Pill (desktop when collapsed) */}
-      <button
-        type="button"
-        onClick={toggleSidebarCollapsed}
-        aria-label="Show sidebar"
-        title="Show sidebar (⌘\)"
-        aria-hidden={!collapsed}
-        tabIndex={collapsed ? 0 : -1}
-        className={`fixed bottom-5 left-5 z-40 hidden min-h-[42px] items-center gap-2 rounded-full border px-4 py-2 text-[0.8125rem] font-semibold backdrop-blur-xl shadow-lg transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-[1.02] active:scale-[0.97] cursor-pointer md:inline-flex ${
-          collapsed
-            ? 'translate-y-0 scale-100 opacity-100'
-            : 'pointer-events-none translate-y-3 scale-95 opacity-0'
-        }`}
-        style={{
-          backgroundColor: 'color-mix(in srgb, var(--bg-surface) 88%, transparent)',
-          borderColor: 'var(--border-subtle)',
-          color: 'var(--text-primary)'
-        }}
+      <ModalDialog
+        open={profileModalOpen}
+        onOpenChange={setProfileModalOpen}
+        title="My Staff Profile"
+        description="Update your display name and portal profile picture."
       >
-        <PanelLeftOpen
-          className="h-4 w-4 shrink-0"
-          style={{ color: 'var(--accent-primary)' }}
-          aria-hidden="true"
-        />
-        <span>Show Sidebar</span>
-      </button>
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            updateSelfProfileMutation.mutate();
+          }}
+        >
+          <ImageUploadField
+            label="Profile Picture"
+            value={selfAvatarUrl}
+            onChange={setSelfAvatarUrl}
+          />
+          <label className="block space-y-1 text-[0.8125rem] font-semibold">
+            <span>Display Name</span>
+            <input
+              type="text"
+              required
+              value={selfName}
+              onChange={(e) => setSelfName(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border px-3 text-[0.9375rem]"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)'
+              }}
+            />
+          </label>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setProfileModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={!selfName.trim()}
+              loading={updateSelfProfileMutation.isPending}
+            >
+              Save Profile
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
     </div>
   );
 }

@@ -45,6 +45,8 @@ import type {
   DeliveryZoneType,
   DemandForecastReportDto,
   DietaryTag,
+  DiscountScopeType,
+  DiscountType,
   DiscoveryMerchantDto,
   DiscoveryProductDto,
   DistanceFeeTierDto,
@@ -54,9 +56,12 @@ import type {
   DriverDocumentType,
   DriverExpenseCategory,
   DriverExpenseDto,
+  DriverOnboardingQrDto,
   DriverSafetyCheckDto,
   DriverTrackingDeviceDto,
   FulfillmentMode,
+  OpsSignoffDto,
+  OpsSignoffStatus,
   MerchantDeliveryDefaultsDto,
   TrackingFreshnessState,
   VehicleStatus,
@@ -98,6 +103,7 @@ import type {
   MarketingConsentStatus,
   MediaAssetDto,
   MediaFolder,
+  MenuDiscountDto,
   MenuResponseDto,
   MerchantApplicationDto,
   MerchantCustomDomainDto,
@@ -192,6 +198,7 @@ import type {
   PurchaseOrderDto,
   PurchaseOrderStatus,
   PurchaseReceiptQualityStatus,
+  RecipeRuleType,
   RecipeUnit,
   ReorderResponseDto,
   ReplenishmentSuggestionDto,
@@ -375,6 +382,19 @@ export const api = {
     list: () => request<{ locations: PickupLocationDto[] }>('/api/locations'),
     capacity: (locationId: string) =>
       request<{ capacity: BranchCapacityStatusDto }>(`/api/locations/${locationId}/capacity`),
+    create: (payload: {
+      slug: string;
+      name: string;
+      district: string;
+      address: string;
+      pickupInstructions: string;
+      operatingHoursText?: string;
+      isOpen?: boolean;
+    }) =>
+      request<{ location: PickupLocationDto }>('/api/staff/locations', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
     update: (
       locationId: string,
       payload: Partial<
@@ -462,6 +482,7 @@ export const api = {
       displayName?: string;
       phone?: string | null;
       preferredLocale?: SupportedLocale;
+      image?: string | null;
     }) =>
       request<{ customer: CustomerDto }>('/api/auth/profile', {
         method: 'PATCH',
@@ -554,6 +575,7 @@ export const api = {
       branchId?: string;
       tipCents?: number;
       adjustmentCode?: string;
+      promoCode?: string;
       checkoutCurrency?: SupportedCurrency;
     }) => {
       const qs = new URLSearchParams();
@@ -562,10 +584,23 @@ export const api = {
         qs.set('tipCents', String(params.tipCents));
       }
       if (params?.adjustmentCode) qs.set('adjustmentCode', params.adjustmentCode);
+      if (params?.promoCode) qs.set('promoCode', params.promoCode);
       if (params?.checkoutCurrency) qs.set('checkoutCurrency', params.checkoutCurrency);
       const q = qs.toString();
-      return request<{ cart: CartDto }>(q ? `/api/cart?${q}` : '/api/cart');
+      return request<{ cart: CartDto; promoCodeError?: { code: string; message: string } }>(
+        q ? `/api/cart?${q}` : '/api/cart'
+      );
     },
+    applyPromoCode: (payload: {
+      code: string;
+      branchId?: string;
+      tipCents?: number;
+      checkoutCurrency?: SupportedCurrency;
+    }) =>
+      request<{ ok: boolean; code: string; cart: CartDto }>('/api/cart/promo-code', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
     addItem: (payload: {
       productId: string;
       quantity: number;
@@ -674,6 +709,7 @@ export const api = {
       checkoutCurrency?: SupportedCurrency;
       tipCents?: number;
       adjustmentCode?: string;
+      promoCode?: string;
       expectedTotalCents?: number;
       passId?: string;
       passDrinksToRedeem?: number;
@@ -815,11 +851,21 @@ export const api = {
 
   payments: {
     providers: () => request<PaymentProvidersConfigDto>('/api/payments/providers'),
-    cutluyUsage: () => request<CutluyUsageDto>('/api/staff/payments/cutluy-usage')
+    cutluyUsage: () => request<CutluyUsageDto>('/api/staff/payments/cutluy-usage'),
+    confirmCod: (payload: { orderId: string; note?: string }) =>
+      request<{ order: OrderDto }>('/api/payments/cod/confirm', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      })
   },
 
   staffAuth: {
-    me: () => request<{ staff: StaffUserDto }>('/api/auth/staff/me')
+    me: () => request<{ staff: StaffUserDto }>('/api/auth/staff/me'),
+    updateMe: (payload: { displayName?: string; avatarUrl?: string | null }) =>
+      request<{ staff: StaffUserDto }>('/api/auth/staff/me', {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      })
   },
 
   staffCustomers: {
@@ -1049,7 +1095,12 @@ export const api = {
       if (params?.station) qs.set('station', params.station);
       if (params?.includeCompleted) qs.set('includeCompleted', 'true');
       const q = qs.toString();
-      return request<{ tickets: KdsStationTicketDto[]; syncedAt: string }>(
+      return request<{
+        tickets: KdsStationTicketDto[];
+        stationCounts?: Record<KdsStationCode, number>;
+        totalActiveCount?: number;
+        syncedAt: string;
+      }>(
         q ? `/api/staff/kds/tickets?${q}` : '/api/staff/kds/tickets'
       );
     },
@@ -1327,6 +1378,9 @@ export const api = {
           unit: RecipeUnit;
           quantityPerUnit: number;
           optionValueId?: string | null;
+          ruleType?: RecipeRuleType;
+          ingredientSlot?: string | null;
+          scaleFactor?: number | null;
           sortOrder?: number;
         }>;
       }>
@@ -1447,8 +1501,8 @@ export const api = {
           basePriceCents: number;
           temperatureMode: TemperatureMode;
           isAvailable: boolean;
-          nameKm: string;
-          descriptionKm: string;
+          nameKh: string;
+          descriptionKh: string;
         }>;
       }>('/api/staff/catalog/export'),
     importCatalog: (
@@ -1461,8 +1515,8 @@ export const api = {
         basePriceCents: number;
         temperatureMode?: TemperatureMode;
         isAvailable?: boolean;
-        nameKm?: string;
-        descriptionKm?: string;
+        nameKh?: string;
+        descriptionKh?: string;
       }>
     ) =>
       request<{ createdCount: number; updatedCount: number; total: number }>(
@@ -1531,6 +1585,7 @@ export const api = {
       roleKey?: string;
       branchScopeMode?: 'all_branches' | 'selected_branches';
       branchIds?: string[];
+      avatarUrl?: string | null;
       password: string;
       isActive?: boolean;
     }) =>
@@ -1546,6 +1601,7 @@ export const api = {
         roleKey: string;
         branchScopeMode: 'all_branches' | 'selected_branches';
         branchIds: string[];
+        avatarUrl: string | null;
         password: string;
         isActive: boolean;
       }>
@@ -1782,6 +1838,24 @@ export const api = {
       })
   },
 
+  staffDiscounts: {
+    list: () => request<{ discounts: MenuDiscountDto[] }>('/api/staff/discounts'),
+    create: (payload: Record<string, unknown>) =>
+      request<{ discount: MenuDiscountDto }>('/api/staff/discounts', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    update: (discountId: string, payload: Record<string, unknown>) =>
+      request<{ discount: MenuDiscountDto }>(`/api/staff/discounts/${discountId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
+    remove: (discountId: string) =>
+      request<{ ok: boolean }>(`/api/staff/discounts/${discountId}`, {
+        method: 'DELETE'
+      })
+  },
+
   staffAvailability: {
     pilotOverview: (branchId?: string) =>
       request<{ overview: PilotAvailabilityOverviewDto }>(
@@ -1840,7 +1914,7 @@ export const api = {
       folder?: MediaFolder;
       title: string;
       altText: string;
-      altTextKm?: string | null;
+      altTextKh?: string | null;
       tags?: string[];
       imagePath: string;
     }) =>
@@ -1850,7 +1924,7 @@ export const api = {
       }),
     replace: (
       assetId: string,
-      payload: { imagePath: string; altText?: string; altTextKm?: string | null }
+      payload: { imagePath: string; altText?: string; altTextKh?: string | null }
     ) =>
       request<{ asset: MediaAssetDto }>(`/api/staff/media/${assetId}/replace`, {
         method: 'POST',
@@ -1863,18 +1937,6 @@ export const api = {
   },
 
   staffStorefront: {
-    listCollections: () =>
-      request<{ collections: StorefrontCollectionDto[] }>('/api/staff/storefront/collections'),
-    createCollection: (payload: Record<string, unknown>) =>
-      request<{ collection: StorefrontCollectionDto }>('/api/staff/storefront/collections', {
-        method: 'POST',
-        body: JSON.stringify(payload)
-      }),
-    updateCollection: (collectionId: string, payload: Record<string, unknown>) =>
-      request<{ collection: StorefrontCollectionDto }>(
-        `/api/staff/storefront/collections/${collectionId}`,
-        { method: 'PATCH', body: JSON.stringify(payload) }
-      ),
     listPages: () => request<{ pages: StorefrontPageDto[] }>('/api/staff/storefront/pages'),
     createPage: (payload: Record<string, unknown>) =>
       request<{ page: StorefrontPageDto }>('/api/staff/storefront/pages', {
@@ -1931,16 +1993,23 @@ export const api = {
       }),
     listLocations: () =>
       request<{ locations: InventoryLocationDto[] }>('/api/staff/inventory/locations'),
+    listLocationLots: (locationId: string) =>
+      request<{ location: InventoryLocationDto; lots: InventoryLotDto[] }>(
+        `/api/staff/inventory/locations/${encodeURIComponent(locationId)}/lots`
+      ),
     listItems: () => request<{ items: InventoryItemDto[] }>('/api/staff/inventory/items'),
     upsertItem: (payload: {
       itemCode: string;
       name: string;
-      nameKm?: string | null;
+      nameKh?: string | null;
       itemType?: InventoryItemType;
       baseUnit?: RecipeUnit;
       reorderPoint?: number;
       parLevel?: number;
       defaultUnitCostMicroCents?: number;
+      imagePath?: string | null;
+      notes?: string;
+      allergenTags?: string[];
       isLotTracked?: boolean;
       isActive?: boolean;
     }) =>
@@ -2347,7 +2416,7 @@ export const api = {
       stampsForReward?: number;
       stampRewardType?: StampRewardType;
       stampRewardLabel?: string;
-      stampRewardLabelKm?: string | null;
+      stampRewardLabelKh?: string | null;
       stampRewardBonusPoints?: number;
       stampRewardValidityDays?: number;
       stampRewardCapCents?: number;
@@ -2372,11 +2441,11 @@ export const api = {
     upsertTier: (payload: {
       code: string;
       name: string;
-      nameKm?: string | null;
+      nameKh?: string | null;
       minLifetimePoints: number;
       earnMultiplierBps?: number;
       perksSummary?: string | null;
-      perksSummaryKm?: string | null;
+      perksSummaryKh?: string | null;
       sortOrder?: number;
       isActive?: boolean;
     }) =>
@@ -2388,9 +2457,9 @@ export const api = {
     createPlan: (payload: {
       code: string;
       name: string;
-      nameKm?: string | null;
+      nameKh?: string | null;
       description?: string | null;
-      descriptionKm?: string | null;
+      descriptionKh?: string | null;
       planType?: PassPlanType;
       priceCents: number;
       totalDrinks: number;
@@ -2412,9 +2481,9 @@ export const api = {
       payload: Partial<{
         code: string;
         name: string;
-        nameKm?: string | null;
+        nameKh?: string | null;
         description?: string | null;
-        descriptionKm?: string | null;
+        descriptionKh?: string | null;
         planType?: PassPlanType;
         priceCents: number;
         totalDrinks: number;
@@ -2503,12 +2572,39 @@ export const api = {
         body: JSON.stringify(payload)
       }),
     history: (branchId?: string) =>
-      request<{ ledgerEntries: LoyaltyLedgerEntryDto[]; redemptions: unknown[] }>(
+      request<{
+        ledgerEntries: LoyaltyLedgerEntryDto[];
+        redemptions: Array<{
+          id: string;
+          merchantId: string;
+          passId: string;
+          orderId: string;
+          orderNumber: string | null;
+          customerId: string;
+          branchId: string | null;
+          drinksCount: number;
+          coveredAmountCents: number;
+          upgradeChargeCents: number;
+          status: string;
+          reservedAt: string;
+          finalizedAt: string | null;
+          releasedAt: string | null;
+          forfeitedAt: string | null;
+          reversedAt: string | null;
+          notes: string | null;
+        }>;
+      }>(
         `/api/staff/loyalty/history${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
       )
   },
 
   staffOps: {
+    getSignoff: () => request<{ signoff: OpsSignoffDto }>('/api/staff/ops/signoff'),
+    updateSignoff: (payload: { status: OpsSignoffStatus }) =>
+      request<{ signoff: OpsSignoffDto }>('/api/staff/ops/signoff', {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      }),
     getPolicy: () => request<{ policy: StaffOpsPolicyConfigDto }>('/api/staff/ops/policy'),
     updatePolicy: (
       payload: Partial<
@@ -2888,10 +2984,10 @@ export const api = {
     upsertTrainingModule: (payload: {
       code: string;
       title: string;
-      titleKm?: string | null;
+      titleKh?: string | null;
       category: TrainingCategory;
       description?: string;
-      descriptionKm?: string | null;
+      descriptionKh?: string | null;
       isMandatory?: boolean;
       validityDays?: number | null;
       isActive?: boolean;
@@ -3019,14 +3115,14 @@ export const api = {
       branchId?: string | null;
       code: string;
       title: string;
-      titleKm?: string | null;
+      titleKh?: string | null;
       checklistType: ChecklistType;
       recurrenceRule?: ChecklistRecurrenceRule;
       dueTimeLocal?: string;
       requiresAcknowledgment?: boolean;
       requiresManagerReview?: boolean;
       sopBodyEn: string;
-      sopBodyKm?: string | null;
+      sopBodyKh?: string | null;
       items: ChecklistTemplateItemDef[];
     }) =>
       request<{ template: ChecklistTemplateDto }>('/api/staff/ops/checklists/templates', {
@@ -3038,7 +3134,7 @@ export const api = {
       payload: Partial<{
         branchId: string | null;
         title: string;
-        titleKm: string | null;
+        titleKh: string | null;
         checklistType: ChecklistType;
         recurrenceRule: ChecklistRecurrenceRule;
         dueTimeLocal: string;
@@ -3053,7 +3149,7 @@ export const api = {
       ),
     publishChecklistVersion: (
       templateId: string,
-      payload: { sopBodyEn: string; sopBodyKm?: string | null; items: ChecklistTemplateItemDef[] }
+      payload: { sopBodyEn: string; sopBodyKh?: string | null; items: ChecklistTemplateItemDef[] }
     ) =>
       request<{ template: ChecklistTemplateDto }>(
         `/api/staff/ops/checklists/templates/${encodeURIComponent(templateId)}/versions`,
@@ -3828,7 +3924,25 @@ export const api = {
         body: JSON.stringify(payload)
       }),
     privateMediaUrl: (privateMediaId: string) =>
-      `${API_BASE}/api/staff/delivery/private-media/${privateMediaId}`
+      `${API_BASE}/api/staff/delivery/private-media/${privateMediaId}`,
+    generateDriverOnboardingQr: (membershipId: string) =>
+      request<{ qr: DriverOnboardingQrDto }>(
+        `/api/staff/delivery/drivers/${membershipId}/onboarding-qr`,
+        { method: 'POST', body: JSON.stringify({}) }
+      ),
+    verifyCodHandover: (
+      orderId: string,
+      payload: {
+        receivedAmountCents: number;
+        registerSessionId?: string;
+        markDiscrepancy?: boolean;
+        note?: string;
+      }
+    ) =>
+      request<{ order: OrderDto; idempotentReplay: boolean }>(
+        `/api/staff/delivery/cod/${orderId}/verify-handover`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
   },
 
   staffDriver: {
@@ -3870,12 +3984,31 @@ export const api = {
           body: JSON.stringify({ status, ...(note ? { note } : {}) })
         }
       ),
-    verifyPin: (assignmentId: string, pinCode: string, note?: string) =>
+    verifyPin: (
+      assignmentId: string,
+      pinCode: string,
+      note?: string,
+      codCollectedConfirmed?: boolean,
+      codCollectedAmountCents?: number
+    ) =>
       request<{ assignment: DeliveryAssignmentDto }>(
         `/api/staff/driver/jobs/${assignmentId}/verify-pin`,
         {
           method: 'POST',
-          body: JSON.stringify({ pinCode, ...(note ? { note } : {}) })
+          body: JSON.stringify({
+            pinCode,
+            ...(note ? { note } : {}),
+            ...(codCollectedConfirmed !== undefined ? { codCollectedConfirmed } : {}),
+            ...(codCollectedAmountCents !== undefined ? { codCollectedAmountCents } : {})
+          })
+        }
+      ),
+    redeemOnboardingToken: (token: string) =>
+      request<{ ok: boolean; redirectPath: string; displayName: string; membershipId: string }>(
+        '/api/staff/auth/driver-onboard/redeem',
+        {
+          method: 'POST',
+          body: JSON.stringify({ token })
         }
       ),
     failedAttempt: (

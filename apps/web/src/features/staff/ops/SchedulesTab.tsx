@@ -19,7 +19,8 @@ import {
   type StaffShiftDto
 } from '@coffee/shared';
 import { AnimatedSelect } from '../../../design-system/AnimatedSelect.js';
-import { SectionCard } from '../../../design-system/Feedback.js';
+import { CustomDateTimePicker } from '../../../design-system/DateTimeField.js';
+import { EmptyState, SectionCard } from '../../../design-system/Feedback.js';
 import { Checkbox } from '../../../design-system/FormControls.js';
 import { ModalDialog } from '../../../design-system/ModalDialog.js';
 import { useToast } from '../../../design-system/ToastContext.js';
@@ -315,28 +316,22 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
               <label htmlFor="shift-starts-input" className="mb-1 block text-[0.75rem] font-semibold">
                 Starts (ICT)
               </label>
-              <input
+              <CustomDateTimePicker
                 id="shift-starts-input"
-                type="datetime-local"
-                required
+                aria-label="Shift starts ICT"
                 value={startsLocal}
-                onChange={(e) => setStartsLocal(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                onChange={setStartsLocal}
               />
             </div>
             <div>
               <label htmlFor="shift-ends-input" className="mb-1 block text-[0.75rem] font-semibold">
                 Ends (ICT — overnight supported)
               </label>
-              <input
+              <CustomDateTimePicker
                 id="shift-ends-input"
-                type="datetime-local"
-                required
+                aria-label="Shift ends ICT"
                 value={endsLocal}
-                onChange={(e) => setEndsLocal(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem] tabular-nums"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                onChange={setEndsLocal}
               />
             </div>
             <div className="flex items-end pb-2">
@@ -352,7 +347,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
             <button
               type="submit"
               disabled={createShiftMutation.isPending || !effectiveMemberId}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-[0.875rem] font-semibold cursor-pointer disabled:opacity-50"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full px-4 text-[0.875rem] font-semibold cursor-pointer disabled:opacity-50"
               style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
             >
               <CalendarPlus className="h-4 w-4" aria-hidden="true" />
@@ -362,7 +357,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
               type="button"
               disabled={publishDraftsMutation.isPending || draftShiftIds.length === 0}
               onClick={() => publishDraftsMutation.mutate()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 text-[0.875rem] font-semibold cursor-pointer disabled:opacity-50"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border px-4 text-[0.875rem] font-semibold cursor-pointer disabled:opacity-50"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
             >
               <Send className="h-4 w-4" aria-hidden="true" />
@@ -489,7 +484,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
                       <button
                         type="button"
                         onClick={() => decideLeaveMutation.mutate({ id: lr.id, decision: 'approve' })}
-                        className="min-h-[44px] rounded-xl px-3 text-[0.8125rem] font-semibold cursor-pointer"
+                        className="min-h-[44px] rounded-full px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
                         style={{ backgroundColor: 'var(--signal-ready)', color: '#ffffff' }}
                       >
                         Approve
@@ -497,7 +492,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
                       <button
                         type="button"
                         onClick={() => decideLeaveMutation.mutate({ id: lr.id, decision: 'reject' })}
-                        className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem] font-semibold cursor-pointer"
+                        className="min-h-[44px] rounded-full border px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
                         style={{ borderColor: 'var(--border-subtle)' }}
                       >
                         Reject
@@ -517,9 +512,10 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
 
         <SectionCard title="Shift Swap Requests">
           {swaps.length === 0 ? (
-            <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-              No shift swap requests yet.
-            </p>
+            <EmptyState
+              title="No shift swap requests yet"
+              message="Team members can request coverage swaps from their active shift cards."
+            />
           ) : (
             <div className="space-y-2.5">
               {swaps.map((sw) => (
@@ -539,7 +535,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
                       <button
                         type="button"
                         onClick={() => decideSwapMutation.mutate({ id: sw.id, decision: 'approve' })}
-                        className="min-h-[44px] rounded-xl px-3 text-[0.8125rem] font-semibold cursor-pointer"
+                        className="min-h-[44px] rounded-full px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
                         style={{ backgroundColor: 'var(--signal-ready)', color: '#ffffff' }}
                       >
                         Approve Swap
@@ -547,7 +543,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
                       <button
                         type="button"
                         onClick={() => decideSwapMutation.mutate({ id: sw.id, decision: 'reject' })}
-                        className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem] font-semibold cursor-pointer"
+                        className="min-h-[44px] rounded-full border px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
                         style={{ borderColor: 'var(--border-subtle)' }}
                       >
                         Reject
@@ -593,7 +589,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
             <button
               type="button"
               onClick={() => createTerminalMutation.mutate()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
             >
               <QrCode className="h-4 w-4" aria-hidden="true" />
@@ -613,7 +609,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
                   <button
                     type="button"
                     onClick={() => pairCurrentTablet(revealedToken)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-[0.75rem] font-semibold cursor-pointer"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-3.5 text-[0.75rem] font-semibold cursor-pointer"
                     style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
                   >
                     <TabletSmartphone className="h-3.5 w-3.5" aria-hidden="true" />
@@ -621,7 +617,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
                   </button>
                   <Link
                     to="/staff/kiosk"
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-[0.75rem] font-semibold"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3.5 text-[0.75rem] font-semibold"
                     style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
                   >
                     <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
@@ -650,7 +646,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
                         <button
                           type="button"
                           onClick={() => rotateTerminalMutation.mutate(term.id)}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2 text-[0.75rem] font-semibold cursor-pointer"
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-full border px-3 text-[0.75rem] font-semibold cursor-pointer"
                           style={{ borderColor: 'var(--border-subtle)' }}
                         >
                           <RefreshCw className="h-3 w-3" aria-hidden="true" />
@@ -659,7 +655,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
                         <button
                           type="button"
                           onClick={() => revokeTerminalMutation.mutate(term.id)}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2 text-[0.75rem] font-semibold cursor-pointer"
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-full border px-3 text-[0.75rem] font-semibold cursor-pointer"
                           style={{ borderColor: 'var(--signal-danger)', color: 'var(--signal-danger)' }}
                         >
                           <ShieldOff className="h-3 w-3" aria-hidden="true" />
@@ -711,7 +707,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
               <button
                 type="button"
                 onClick={() => saveCredMutation.mutate({ revokeQr: false })}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-[0.875rem] font-semibold cursor-pointer"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-full px-4 text-[0.875rem] font-semibold cursor-pointer"
                 style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
               >
                 <KeyRound className="h-4 w-4" aria-hidden="true" />
@@ -720,7 +716,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
               <button
                 type="button"
                 onClick={() => saveCredMutation.mutate({ revokeQr: true })}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 text-[0.8125rem] font-semibold cursor-pointer"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-full border px-4 text-[0.8125rem] font-semibold cursor-pointer"
                 style={{ borderColor: 'var(--signal-danger)', color: 'var(--signal-danger)' }}
               >
                 <ShieldOff className="h-4 w-4" aria-hidden="true" />
@@ -796,7 +792,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
             <button
               type="button"
               onClick={() => setEditingShift(null)}
-              className="min-h-[44px] rounded-xl border px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[44px] rounded-full border px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               Cancel
@@ -804,7 +800,7 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
             <button
               type="submit"
               disabled={updateShiftMutation.isPending}
-              className="min-h-[44px] rounded-xl px-4 text-[0.875rem] font-semibold cursor-pointer"
+              className="min-h-[44px] rounded-full px-4 text-[0.875rem] font-semibold cursor-pointer"
               style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
             >
               Save Shift Changes

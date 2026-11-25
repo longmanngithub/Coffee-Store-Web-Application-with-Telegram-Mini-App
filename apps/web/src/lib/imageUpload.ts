@@ -14,6 +14,10 @@ export interface ProcessedDrinkImage {
   sizeBytes: number;
 }
 
+export type ImageUploadAspectMode = 'square' | 'banner';
+
+const MAX_DATA_URL_LENGTH = 1_450_000;
+
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -37,10 +41,14 @@ function estimateDataUrlBytes(dataUrl: string): number {
 }
 
 /**
- * Validates, square-crops, and WebP-optimizes a chosen image file on the client
- * so staff can upload custom drink photos from any device without server filesystem writes.
+ * Validates and WebP-optimizes a chosen image file on the client so staff can upload
+ * square drink/ingredient/avatar photos or wide 16:7 landscape banners from any device.
  */
-export async function processDrinkImageFile(file: File): Promise<ProcessedDrinkImage> {
+export async function processDrinkImageFile(
+  file: File,
+  options: { aspectMode?: ImageUploadAspectMode } = {}
+): Promise<ProcessedDrinkImage> {
+  const aspectMode = options.aspectMode ?? 'square';
   if (!file.type || !file.type.startsWith('image/')) {
     throw new Error('Choose an image file (JPEG, PNG, WebP, or GIF).');
   }
@@ -55,56 +63,96 @@ export async function processDrinkImageFile(file: File): Promise<ProcessedDrinkI
   if (isJsdom || typeof document === 'undefined') {
     return {
       dataUrl: rawDataUrl,
-      width: 640,
-      height: 640,
+      width: aspectMode === 'banner' ? 1280 : 640,
+      height: aspectMode === 'banner' ? 560 : 640,
       sizeBytes: file.size
     };
   }
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const targetSize = Math.min(640, Math.max(img.naturalWidth, img.naturalHeight, 320));
+      const natW = Math.max(1, img.naturalWidth || 640);
+      const natH = Math.max(1, img.naturalHeight || 640);
+
+      let canvasW: number;
+      let canvasH: number;
+      let sx = 0;
+      let sy = 0;
+      let sw = natW;
+      let sh = natH;
+
+      if (aspectMode === 'banner') {
+        const scale = Math.min(1, 1440 / natW, 900 / natH);
+        canvasW = Math.max(1, Math.round(natW * scale));
+        canvasH = Math.max(1, Math.round(natH * scale));
+      } else {
+        const targetSize = Math.min(640, Math.max(natW, natH, 320));
+        canvasW = targetSize;
+        canvasH = targetSize;
+        const minSide = Math.min(natW, natH);
+        sx = Math.max(0, Math.floor((natW - minSide) / 2));
+        sy = Math.max(0, Math.floor((natH - minSide) / 2));
+        sw = minSide;
+        sh = minSide;
+      }
+
       const canvas = document.createElement('canvas');
-      canvas.width = targetSize;
-      canvas.height = targetSize;
+      canvas.width = canvasW;
+      canvas.height = canvasH;
       const ctx = canvas.getContext('2d');
       if (!ctx) {
+        if (rawDataUrl.length > MAX_DATA_URL_LENGTH) {
+          reject(new Error('Image is too large to encode. Choose a smaller photo.'));
+          return;
+        }
         resolve({
           dataUrl: rawDataUrl,
-          width: img.naturalWidth || 640,
-          height: img.naturalHeight || 640,
+          width: natW,
+          height: natH,
           sizeBytes: estimateDataUrlBytes(rawDataUrl)
         });
         return;
       }
 
-      const minSide = Math.min(img.naturalWidth, img.naturalHeight);
-      const sx = Math.max(0, Math.floor((img.naturalWidth - minSide) / 2));
-      const sy = Math.max(0, Math.floor((img.naturalHeight - minSide) / 2));
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvasW, canvasH);
 
-      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, targetSize, targetSize);
-
-      let outUrl = canvas.toDataURL('image/webp', 0.84);
-      if (!outUrl.startsWith('data:image/webp')) {
-        outUrl = canvas.toDataURL('image/jpeg', 0.86);
+      let outUrl = '';
+      for (const quality of [0.84, 0.72, 0.6]) {
+        const webpCandidate = canvas.toDataURL('image/webp', quality);
+        const candidate = webpCandidate.startsWith('data:image/webp')
+          ? webpCandidate
+          : canvas.toDataURL('image/jpeg', quality);
+        outUrl = candidate;
+        if (candidate.startsWith('data:image/') && candidate.length <= MAX_DATA_URL_LENGTH) {
+          break;
+        }
       }
+
       if (!outUrl.startsWith('data:image/')) {
         outUrl = rawDataUrl;
+      }
+      if (outUrl.length > MAX_DATA_URL_LENGTH) {
+        reject(new Error('Image exceeds maximum upload size after compression. Try a smaller photo.'));
+        return;
       }
 
       resolve({
         dataUrl: outUrl,
-        width: targetSize,
-        height: targetSize,
+        width: canvasW,
+        height: canvasH,
         sizeBytes: estimateDataUrlBytes(outUrl)
       });
     };
     img.onerror = () => {
+      if (rawDataUrl.length > MAX_DATA_URL_LENGTH) {
+        reject(new Error('Unsupported or oversized image file. Choose JPEG, PNG, or WebP.'));
+        return;
+      }
       resolve({
         dataUrl: rawDataUrl,
-        width: 640,
-        height: 640,
+        width: aspectMode === 'banner' ? 1280 : 640,
+        height: aspectMode === 'banner' ? 560 : 640,
         sizeBytes: estimateDataUrlBytes(rawDataUrl)
       });
     };

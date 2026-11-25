@@ -15,6 +15,9 @@ export function canonicalizeSettlementProvider(raw: string): CanonicalSettlement
   if (clean === 'cutluy' || clean === 'cutluy_khqr') {
     return 'cutluy';
   }
+  if (clean === 'stripe') {
+    return 'stripe';
+  }
   if (clean === 'external_khqr') {
     return 'external_khqr';
   }
@@ -159,10 +162,10 @@ export function buildCanonicalRefundIdentity(
     );
   }
   const canonicalProvider = canonicalizeSettlementProvider(providerOrMethod);
-  if (canonicalProvider === 'cash') {
+  if (canonicalProvider === 'cash' || canonicalProvider === 'stripe') {
     throw badRequest(
       'INVALID_REFUND_CLAIM_PROVIDER',
-      'Counter cash refunds are reconciled through register cash movements rather than external refund claims.'
+      'Pass refunds must be settled against external KHQR, CutLuy, or bank transfer references.'
     );
   }
   return {

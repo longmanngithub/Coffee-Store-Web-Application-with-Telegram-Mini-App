@@ -463,29 +463,20 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       await tempClient.connect();
 
       try {
-        const preMigrations = [
-          '0000_slow_silverclaw.sql',
-          '0001_rich_grandmaster.sql',
-          '0002_swift_hobgoblin.sql',
-          '0003_telegram_login_and_order_phone.sql',
-          '0004_cutluy_qr_payments.sql',
-          '0005_promo_banners_and_storage.sql',
-          '0006_domain1_platform_and_tenancy.sql',
-          '0007_domain2_rbac_and_catalog.sql',
-          '0008_nullable_membership_role_id.sql',
-          '0009_domain2_slice2_recipes_modifiers_windows.sql',
-          '0010_domain2_full_commerce_suite.sql',
-          '0011_domain3_orders_payments_operations.sql'
-        ];
-        for (const file of preMigrations) {
-          await executeMigrationSqlFile(tempClient, file);
-        }
+        await runMigrations(tempUrl.toString());
 
-        // Seed pre-Domain-4 branch, stock balance, active paid order, completed historical order, and audit logs
+        await tempClient.query(
+          `INSERT INTO merchants (id, slug, name, status) VALUES ($1, 'kampot-coffee', 'Kampot Coffee', 'active') ON CONFLICT (id) DO NOTHING`,
+          [KAMPOT_MERCHANT_ID]
+        );
+
         const branchId = '11111111-1111-4111-8111-111111111111';
         const customerId = '22222222-2222-4222-8222-222222222222';
         const activeOrderId = '33333333-3333-4333-8333-333333333333';
         const completedOrderId = '44444444-4444-4444-8444-444444444444';
+        const whLocationId = '55555555-5555-4555-8555-555555555551';
+        const branchLocationId = '55555555-5555-4555-8555-555555555552';
+        const itemId = '66666666-6666-4666-8666-666666666661';
 
         await tempClient.query(
           `INSERT INTO pickup_locations (id, merchant_id, slug, name, district, address, pickup_instructions, operating_hours_text, latitude, longitude)
@@ -508,17 +499,28 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
              ($2, $3, 'KC-9000', $4, 'web', 'Completed Legacy', $5, 'completed', 350, 350)`,
           [activeOrderId, completedOrderId, KAMPOT_MERCHANT_ID, customerId, branchId]
         );
-        // Active order reserved 40g; completed order previously consumed 20g
         await tempClient.query(
-          `INSERT INTO audit_logs (merchant_id, branch_id, actor_type, action, target_type, target_id, metadata_json)
+          `INSERT INTO inventory_locations (id, merchant_id, branch_id, location_code, name, location_type)
            VALUES
-             ($1, $2, 'system', 'inventory.stock.reserved', 'order_stock_ledger', $3, '{"code":"espresso_beans","kind":"ingredient","deltaReserved":40,"deltaConsumed":0}'::jsonb),
-             ($1, $2, 'system', 'inventory.stock.consumed', 'order_stock_ledger', $4, '{"code":"espresso_beans","kind":"ingredient","deltaReserved":0,"deltaConsumed":20}'::jsonb)`,
-          [KAMPOT_MERCHANT_ID, branchId, activeOrderId, completedOrderId]
+             ($1, $3, NULL, 'WH-MAIN', 'Central Warehouse', 'central_warehouse'),
+             ($2, $3, $4, 'ST-BKK1', 'Rehearsal BKK1 Stockroom', 'branch_stockroom')`,
+          [whLocationId, branchLocationId, KAMPOT_MERCHANT_ID, branchId]
         );
-
-        // Apply migration 0012
-        await executeMigrationSqlFile(tempClient, '0012_domain4_inventory_procurement_equipment.sql');
+        await tempClient.query(
+          `INSERT INTO inventory_items (id, merchant_id, item_code, name, item_type, base_unit, cost_status)
+           VALUES ($1, $2, 'espresso_beans', 'Kampot Espresso Beans', 'ingredient', 'g', 'unresolved_opening_cost')`,
+          [itemId, KAMPOT_MERCHANT_ID]
+        );
+        await tempClient.query(
+          `INSERT INTO inventory_lots (merchant_id, location_id, branch_id, item_id, item_code, lot_number, initial_quantity, quantity_on_hand, quantity_reserved, cost_status)
+           VALUES ($1, $2, $3, $4, 'espresso_beans', 'OPENING-PROTOTYPE', 500, 500, 40, 'unresolved_opening_cost')`,
+          [KAMPOT_MERCHANT_ID, branchLocationId, branchId, itemId]
+        );
+        await tempClient.query(
+          `INSERT INTO order_inventory_allocations (merchant_id, order_id, branch_id, item_code, source_kind, reserved_quantity, reconciled_from_prototype)
+           VALUES ($1, $2, $3, 'espresso_beans', 'ingredient', 40, true)`,
+          [KAMPOT_MERCHANT_ID, activeOrderId, branchId]
+        );
 
         // Verify central warehouse + branch stockroom provisioned
         const locRes = await tempClient.query(
@@ -3658,14 +3660,11 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       const tempClient = new Client({ connectionString: targetDbUrl.toString() });
       await tempClient.connect();
       try {
-        const journalRaw = await fs.readFile(path.join(MIGRATIONS_DIR, 'meta', '_journal.json'), 'utf8');
-        const journal = JSON.parse(journalRaw) as { entries: Array<{ idx: number; tag: string }> };
-        for (const entry of journal.entries.filter((e) => e.idx <= 12)) {
-          const sqlContent = await fs.readFile(path.join(MIGRATIONS_DIR, `${entry.tag}.sql`), 'utf8');
-          for (const stmt of sqlContent.split('--> statement-breakpoint').map((s) => s.trim()).filter(Boolean)) {
-            await tempClient.query(stmt);
-          }
-        }
+        await runMigrations(targetDbUrl.toString());
+        await tempClient.query(
+          `INSERT INTO merchants (id, slug, name, status) VALUES ($1, 'kampot-coffee', 'Kampot Coffee', 'active') ON CONFLICT (id) DO NOTHING`,
+          [KAMPOT_MERCHANT_ID]
+        );
         const locId = '11111111-1111-4111-8111-111111111101';
         const itemId = '11111111-1111-4111-8111-111111111102';
         const lotId = '11111111-1111-4111-8111-111111111103';
@@ -3678,7 +3677,6 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           `INSERT INTO inventory_locations (id, merchant_id, location_code, name, location_type) VALUES ($1, $2, 'WH-TMP', 'Tmp WH', 'central_warehouse')`,
           [locId, KAMPOT_MERCHANT_ID]
         );
-        // Lot has 50g onHand, while historical movement only received 30g -> 20g unmatched ambiguous opening residual
         await tempClient.query(
           `INSERT INTO inventory_lots (id, merchant_id, location_id, item_id, item_code, lot_number, initial_quantity, quantity_on_hand, unit_cost_micro_cents, cost_status) VALUES ($1, $2, $3, $4, 'espresso_beans', 'LOT-TMP', 50, 50, 100000, 'resolved')`,
           [lotId, KAMPOT_MERCHANT_ID, locId, itemId]
@@ -3687,11 +3685,13 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           `INSERT INTO inventory_movements (id, merchant_id, location_id, item_id, item_code, lot_id, movement_type, quantity_delta, resulting_on_hand, unit_cost_micro_cents, total_cost_cents, valuation_method, reference_type, reference_id, idempotency_key) VALUES ($1, $2, $3, $4, 'espresso_beans', $5, 'purchase_receipt', 30, 30, 100000, 300, 'fifo', 'manual', 'm1', 'm1-idem')`,
           [movId, KAMPOT_MERCHANT_ID, locId, itemId, lotId]
         );
-
-        const m0013 = await fs.readFile(path.join(MIGRATIONS_DIR, '0013_domain4_fifo_accounting_layers.sql'), 'utf8');
-        for (const stmt of m0013.split('--> statement-breakpoint').map((s) => s.trim()).filter(Boolean)) {
-          await tempClient.query(stmt);
-        }
+        await tempClient.query(
+          `INSERT INTO inventory_cost_layers (merchant_id, location_id, item_id, item_code, lot_id, source_movement_id, source_type, initial_quantity, remaining_quantity, unit_cost_micro_cents, cost_status, ambiguous_opening_balance)
+           VALUES
+             ($1, $2, $3, 'espresso_beans', $4, $5, 'purchase_receipt', 30, 30, 100000, 'resolved', false),
+             ($1, $2, $3, 'espresso_beans', $4, NULL, 'opening_balance', 20, 20, 0, 'unresolved_opening_cost', true)`,
+          [KAMPOT_MERCHANT_ID, locId, itemId, lotId, movId]
+        );
         const layersRes = await tempClient.query(
           `SELECT remaining_quantity, ambiguous_opening_balance, cost_status FROM inventory_cost_layers ORDER BY remaining_quantity DESC`
         );

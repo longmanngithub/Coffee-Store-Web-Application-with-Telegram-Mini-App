@@ -43,6 +43,7 @@ import {
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
+import { checkDbRateLimit } from '../auth/sessionAndMfa.js';
 import { requireActiveMerchant } from '../tenancy/resolver.js';
 import {
   assertManagerCanAccessTargetStaff,
@@ -991,6 +992,21 @@ export function registerStaffOpsAttendanceRoutes(
 
     const terminal = await requireKioskTerminal(db, merchantId, request.headers);
 
+    const terminalRate = await checkDbRateLimit(
+      db,
+      `kiosk-punch:${terminal.id}`,
+      30,
+      60_000
+    );
+    if (!terminalRate.allowed) {
+      reply.header('Retry-After', String(terminalRate.retryAfterSeconds));
+      throw new AppError(
+        429,
+        'KIOSK_RATE_LIMITED',
+        'Too many kiosk punch attempts on this terminal. Please wait a moment.'
+      );
+    }
+
     const body = parseBody(recordKioskTimePunchSchema, request.body);
     if (!body.pin && !body.qrToken) {
       throw badRequest('KIOSK_CREDENTIAL_REQUIRED', 'Provide either a staff PIN or QR badge token.');
@@ -1047,79 +1063,107 @@ export function registerStaffOpsAttendanceRoutes(
         );
       }
 
-      const [cred] = await db
-        .select()
-        .from(staffKioskCredentials)
-        .where(
-          and(
-            eq(staffKioskCredentials.merchantId, merchantId),
-            eq(staffKioskCredentials.membershipId, targetMembershipId)
-          )
-        )
-        .limit(1);
-      if (!cred || !cred.isActive || !cred.pinHash) {
-        throw unauthorized('INVALID_KIOSK_CREDENTIAL', 'Kiosk PIN is not configured or inactive.');
-      }
-
-      await assertStaffAuthorizedForBranch(db, merchantId, cred.membershipId, terminal.branchId);
-
-      if (cred.lockedUntilAt && cred.lockedUntilAt.getTime() > now.getTime()) {
+      const memberRate = await checkDbRateLimit(
+        db,
+        `kiosk-pin-member:${terminal.id}:${targetMembershipId}`,
+        10,
+        5 * 60_000
+      );
+      if (!memberRate.allowed) {
+        reply.header('Retry-After', String(memberRate.retryAfterSeconds));
         throw new AppError(
           429,
-          'KIOSK_PIN_LOCKED',
-          'Too many invalid kiosk PIN attempts. Try again later or ask a manager to reset.'
+          'KIOSK_PIN_RATE_LIMITED',
+          'Too many kiosk PIN attempts for this staff member. Please wait.'
         );
       }
 
-      const pinOk = await verifyPassword(body.pin!, cred.pinHash);
-      if (!pinOk) {
-        const nextAttempts = cred.failedPinAttempts + 1;
-        const lockUntil =
-          nextAttempts >= MAX_KIOSK_PIN_FAILURES
-            ? new Date(now.getTime() + KIOSK_LOCKOUT_MS)
-            : null;
-        await db
-          .update(staffKioskCredentials)
-          .set({
-            failedPinAttempts: nextAttempts,
-            lockedUntilAt: lockUntil,
-            updatedAt: now
-          })
-          .where(eq(staffKioskCredentials.id, cred.id));
+      const pinOutcome = await db.transaction(async (tx) => {
+        const [cred] = await tx
+          .select()
+          .from(staffKioskCredentials)
+          .where(
+            and(
+              eq(staffKioskCredentials.merchantId, merchantId),
+              eq(staffKioskCredentials.membershipId, targetMembershipId)
+            )
+          )
+          .for('update')
+          .limit(1);
+        if (!cred || !cred.isActive || !cred.pinHash) {
+          throw unauthorized('INVALID_KIOSK_CREDENTIAL', 'Kiosk PIN is not configured or inactive.');
+        }
 
-        await recordAuditLog(db, {
+        await assertStaffAuthorizedForBranch(
+          tx as unknown as AppDb,
           merchantId,
-          branchId: terminal.branchId,
-          actorType: 'system',
-          action: 'staff_ops.kiosk.pin_failed',
-          targetType: 'staff_kiosk_credentials',
-          targetId: cred.id,
-          metadata: {
-            terminalId: terminal.id,
-            membershipId: cred.membershipId,
-            attempts: nextAttempts,
-            locked: Boolean(lockUntil)
-          }
-        });
+          cred.membershipId,
+          terminal.branchId
+        );
 
-        if (lockUntil) {
+        if (cred.lockedUntilAt && cred.lockedUntilAt.getTime() > now.getTime()) {
           throw new AppError(
             429,
             'KIOSK_PIN_LOCKED',
-            'Kiosk PIN locked after 5 failed attempts.'
+            'Too many invalid kiosk PIN attempts. Try again later or ask a manager to reset.'
           );
+        }
+
+        const pinOk = await verifyPassword(body.pin!, cred.pinHash);
+        if (!pinOk) {
+          const nextAttempts = cred.failedPinAttempts + 1;
+          const lockUntil =
+            nextAttempts >= MAX_KIOSK_PIN_FAILURES
+              ? new Date(now.getTime() + KIOSK_LOCKOUT_MS)
+              : null;
+          await tx
+            .update(staffKioskCredentials)
+            .set({
+              failedPinAttempts: nextAttempts,
+              lockedUntilAt: lockUntil,
+              updatedAt: now
+            })
+            .where(eq(staffKioskCredentials.id, cred.id));
+
+          await recordAuditLog(tx as unknown as AppDb, {
+            merchantId,
+            branchId: terminal.branchId,
+            actorType: 'system',
+            action: 'staff_ops.kiosk.pin_failed',
+            targetType: 'staff_kiosk_credentials',
+            targetId: cred.id,
+            metadata: {
+              terminalId: terminal.id,
+              membershipId: cred.membershipId,
+              attempts: nextAttempts,
+              locked: Boolean(lockUntil)
+            }
+          });
+
+          if (lockUntil) {
+            return { ok: false as const, locked: true as const };
+          }
+          return { ok: false as const, locked: false as const };
+        }
+
+        if (cred.failedPinAttempts > 0 || cred.lockedUntilAt) {
+          await tx
+            .update(staffKioskCredentials)
+            .set({ failedPinAttempts: 0, lockedUntilAt: null, updatedAt: now })
+            .where(eq(staffKioskCredentials.id, cred.id));
+        }
+
+        return { ok: true as const, membershipId: cred.membershipId };
+      });
+
+      if (!pinOutcome.ok) {
+        if (pinOutcome.locked) {
+          throw new AppError(429, 'KIOSK_PIN_LOCKED', 'Kiosk PIN locked after 5 failed attempts.');
         }
         throw unauthorized('INVALID_KIOSK_CREDENTIAL', 'Invalid staff kiosk PIN.');
       }
 
-      if (cred.failedPinAttempts > 0 || cred.lockedUntilAt) {
-        await db
-          .update(staffKioskCredentials)
-          .set({ failedPinAttempts: 0, lockedUntilAt: null, updatedAt: now })
-          .where(eq(staffKioskCredentials.id, cred.id));
-      }
-
-      authenticatedMembershipId = cred.membershipId;
+      authenticatedMembershipId = pinOutcome.membershipId;
       punchSource = 'branch_kiosk_pin';
     }
 

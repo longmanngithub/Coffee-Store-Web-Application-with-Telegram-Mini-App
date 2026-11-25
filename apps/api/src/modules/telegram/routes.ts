@@ -4,7 +4,7 @@ import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { unauthorized } from '../../lib/errors.js';
-import { createAuthMiddleware } from '../../middleware/auth.js';
+import { requireScopedStaff } from '../access/guard.js';
 import {
   handleTelegramUpdate,
   TELEGRAM_BOT_COMMANDS,
@@ -32,8 +32,6 @@ export function registerTelegramRoutes(
   botClient: TelegramBotClient,
   appBaseUrl?: string
 ): void {
-  const { requireAdmin } = createAuthMiddleware(db, env, betterAuth);
-
   fastify.post('/api/webhooks/telegram', async (request) => {
     if (env.NODE_ENV === 'production' && !env.TELEGRAM_WEBHOOK_SECRET) {
       throw unauthorized(
@@ -63,8 +61,12 @@ export function registerTelegramRoutes(
     return { ok: true };
   });
 
-  fastify.post('/api/staff/telegram/sync-commands', async (request) => {
-    await requireAdmin(request);
+  fastify.post('/api/staff/telegram/sync-commands', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: 'merchant.settings.write',
+      allowApprovedMerchant: true
+    });
+    if (!scoped) return;
     await botClient.setMyCommands(TELEGRAM_BOT_COMMANDS);
     return {
       ok: true,

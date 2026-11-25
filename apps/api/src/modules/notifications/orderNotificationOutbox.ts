@@ -71,7 +71,7 @@ async function resolveOrderNotificationTargets(
   ]);
 
   const rawLocale = mc?.preferredLocale ?? custAndUser?.customerLocale ?? 'en';
-  const locale: SupportedLocale = rawLocale === 'km' ? 'km' : 'en';
+  const locale: SupportedLocale = rawLocale === 'kh' ? 'kh' : 'en';
 
   return {
     customerId: orderRow.customerId,

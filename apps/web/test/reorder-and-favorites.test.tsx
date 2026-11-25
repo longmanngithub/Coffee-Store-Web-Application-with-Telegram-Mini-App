@@ -660,43 +660,7 @@ describe('Reorder, Saved Favorites, Collections & CMS Pages UI', () => {
         currency: 'USD',
         updatedAt: '2026-11-23T00:00:00.000Z'
       },
-      collections: [
-        {
-          id: 'col-1',
-          merchantId: '00000000-0000-4000-8000-000000000001',
-          slug: 'barista-picks',
-          title: 'Barista Picks',
-          subtitle: 'Handpicked favorites',
-          description: null,
-          heroMediaAssetId: null,
-          heroImagePath: null,
-          productIds: ['prod-1'],
-          products: [
-            {
-              id: 'prod-1',
-              categoryId: 'cat-1',
-              categorySlug: 'espresso',
-              categoryName: 'Espresso',
-              slug: 'kampot-latte',
-              name: 'Kampot Latte',
-              description: 'Smooth espresso',
-              imagePath: null,
-              basePriceCents: 450,
-              currency: 'USD',
-              temperatureMode: 'hot_and_iced',
-              isAvailable: true,
-              isArchived: false,
-              sortOrder: 1
-            }
-          ],
-          status: 'published',
-          startsAt: null,
-          endsAt: null,
-          seoMeta: null,
-          sortOrder: 1,
-          updatedAt: '2026-11-23T00:00:00.000Z'
-        }
-      ],
+      collections: [],
       pages: [
         {
           id: 'pg-1',
@@ -747,7 +711,59 @@ describe('Reorder, Saved Favorites, Collections & CMS Pages UI', () => {
         updatedAt: '2026-11-23T00:00:00.000Z'
       }
     });
-    const bundlesSpy = vi.spyOn(api.bundles, 'list').mockResolvedValue({ bundles: [] });
+    const bundlesSpy = vi.spyOn(api.bundles, 'list').mockResolvedValue({
+      bundles: [
+        {
+          id: 'bnd-1',
+          merchantId: '00000000-0000-4000-8000-000000000001',
+          slug: 'morning-pairing',
+          name: 'Morning Pairing',
+          description: 'Barista latte and butter croissant combo',
+          imagePath: null,
+          bundleType: 'configurable',
+          bundlePriceCents: 550,
+          isActive: true,
+          isAvailableNow: true,
+          unavailableReason: null,
+          availableFromTime: null,
+          availableUntilTime: null,
+          startsAt: null,
+          endsAt: null,
+          sortOrder: 1,
+          slots: [
+            {
+              id: 'slot-1',
+              bundleId: 'bnd-1',
+              slotCode: 'drink',
+              slotName: 'Drink',
+              minSelect: 1,
+              maxSelect: 1,
+              sortOrder: 1,
+              items: [
+                {
+                  id: 'bsi-1',
+                  slotId: 'slot-1',
+                  productId: 'prod-1',
+                  productSlug: 'kampot-latte',
+                  productName: 'Kampot Latte',
+                  imagePath: null,
+                  basePriceCents: 450,
+                  surchargeCents: 0,
+                  isDefault: true,
+                  isAvailable: true,
+                  availabilityReasonCode: null,
+                  unavailableReason: null,
+                  allowModifiers: true,
+                  defaultOptionValueIds: [],
+                  unlockedOptionGroupIds: [],
+                  sortOrder: 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    });
     const favSpy = vi.spyOn(api.favorites, 'list').mockResolvedValue({ favorites: [] });
     const removeBundleSpy = vi.spyOn(api.cart, 'removeBundle').mockResolvedValue({
       cart: { id: 'cart-1', currency: 'USD', branchId: branchA.id, items: [], subtotalCents: 0, totalItemsCount: 0 }
@@ -825,6 +841,9 @@ describe('Reorder, Saved Favorites, Collections & CMS Pages UI', () => {
 
       const pillLinks = await screen.findAllByRole('link', { name: /Kampot Latte/i });
       expect(pillLinks.some((a) => a.getAttribute('href') === '/drink/kampot-latte')).toBe(true);
+      // Combo Deals Carousel renders instead of removed Barista Collections
+      expect(await screen.findByText('Morning Pairing')).toBeInTheDocument();
+      expect(screen.queryByText('Barista Picks')).not.toBeInTheDocument();
       // Kampot Story / storefront CMS links are removed from customer storefront
       expect(screen.queryByRole('link', { name: 'Kampot Roastery Story' })).not.toBeInTheDocument();
       unmount();

@@ -4,19 +4,35 @@ import type { ReactNode } from 'react';
 export function EmptyState({
   title,
   message,
-  action
+  action,
+  icon
 }: {
   title: string;
   message: string;
   action?: ReactNode;
+  icon?: ReactNode;
 }) {
   return (
     <div
-      className="surface-card mx-auto max-w-md rounded-2xl p-6 text-center"
+      className="mx-auto flex min-h-[clamp(280px,56vh,640px)] w-full max-w-md flex-col items-center justify-center px-4 py-12 text-center"
       role="status"
     >
-      <h2 className="font-display text-[1.25rem] font-semibold">{title}</h2>
-      <p className="mt-2 text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
+      {icon ? (
+        <div
+          className="mb-3.5 inline-flex h-12 w-12 items-center justify-center rounded-full"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            color: 'var(--text-secondary)'
+          }}
+          aria-hidden="true"
+        >
+          {icon}
+        </div>
+      ) : null}
+      <h2 className="font-display text-[1.1875rem] font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+        {title}
+      </h2>
+      <p className="mt-1.5 max-w-sm text-[0.9375rem] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
         {message}
       </p>
       {action ? <div className="mt-5 flex justify-center">{action}</div> : null}

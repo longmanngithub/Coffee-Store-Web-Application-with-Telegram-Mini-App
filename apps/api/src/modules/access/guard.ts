@@ -1,9 +1,12 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
+  hasCoarseAccess,
+  hasFinePermission,
   type BranchScopeMode,
   type Domain1Permission,
   type MerchantMembershipSummaryDto,
+  type PermissionCategoryKey,
   type PlatformRole
 } from '@coffee/shared';
 import {
@@ -379,4 +382,68 @@ export async function requirePlatformOperator(
     email: customerAuth.email,
     platformRole
   };
+}
+
+export function assertBranchAccess(
+  access: ResolvedMerchantAccess,
+  branchId: string | null | undefined
+): void {
+  if (!canAccessBranch(access, branchId)) {
+    throw new AppError(403, 'BRANCH_ACCESS_DENIED', 'Your role is not scoped to this branch.');
+  }
+}
+
+export async function requireCoarseAccess(
+  db: AppDb,
+  env: AppEnv,
+  betterAuth: BetterAuthInstance,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  options: {
+    module: PermissionCategoryKey | Domain1Permission;
+    branchId?: string | null;
+    allowApprovedMerchant?: boolean;
+  }
+): Promise<ScopedStaffAuthResult | null> {
+  const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+    branchId: options.branchId,
+    allowApprovedMerchant: options.allowApprovedMerchant
+  });
+  if (!scoped) return null;
+  if (!hasCoarseAccess(scoped.access.permissions, options.module, scoped.access.roleKey ?? undefined)) {
+    throw new AppError(
+      403,
+      'COARSE_MODULE_ACCESS_DENIED',
+      `Your role lacks coarse module access for ${options.module}.`
+    );
+  }
+  return scoped;
+}
+
+export async function requireFinePermission(
+  db: AppDb,
+  env: AppEnv,
+  betterAuth: BetterAuthInstance,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  options: {
+    permission: Domain1Permission;
+    branchId?: string | null;
+    allowApprovedMerchant?: boolean;
+  }
+): Promise<ScopedStaffAuthResult | null> {
+  const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+    permission: options.permission,
+    branchId: options.branchId,
+    allowApprovedMerchant: options.allowApprovedMerchant
+  });
+  if (!scoped) return null;
+  if (!hasFinePermission(scoped.access.permissions, options.permission, scoped.access.roleKey ?? undefined)) {
+    throw new AppError(
+      403,
+      'FINE_PERMISSION_DENIED',
+      `Your role lacks fine-grained permission ${options.permission}.`
+    );
+  }
+  return scoped;
 }

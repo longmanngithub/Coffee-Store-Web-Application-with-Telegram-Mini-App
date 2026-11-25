@@ -724,6 +724,45 @@ export function OrderDetailPage() {
         </section>
       ) : null}
 
+      {/* Cash on Delivery Status Banner */}
+      {order.isCod ? (
+        <section
+          role="status"
+          aria-label="Cash on Delivery payment status"
+          className="rounded-[20px] border p-4 text-[0.875rem]"
+          style={{
+            backgroundColor:
+              order.codStatus === 'handed_over_verified'
+                ? 'var(--signal-ready-bg)'
+                : 'var(--accent-tint)',
+            borderColor:
+              order.codStatus === 'handed_over_verified'
+                ? 'var(--signal-ready)'
+                : 'var(--accent-primary)'
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold">
+              Cash on Delivery · {formatUsdCents(order.totalCents)} due at door
+            </span>
+            <span className="rounded-full bg-white/80 px-2.5 py-0.5 text-[0.75rem] font-semibold text-[#18221D]">
+              {order.codStatus === 'handed_over_verified'
+                ? 'Cash Handover Verified'
+                : order.codStatus === 'collected_by_driver'
+                  ? 'Collected by Driver'
+                  : 'Pay Cash on Arrival'}
+            </span>
+          </div>
+          <p className="mt-1 text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+            {order.codStatus === 'handed_over_verified'
+              ? 'Driver handed over the collected cash to the branch register and it was verified.'
+              : order.codStatus === 'collected_by_driver'
+                ? 'Your driver confirmed cash collection upon PIN verification.'
+                : 'Please prepare cash for your driver and share your 4-digit delivery PIN at handoff.'}
+          </p>
+        </section>
+      ) : null}
+
       {/* Pending Payment Action Card */}
       {order.status === 'pending_payment' ? (
         <section className="surface-card rounded-[20px] p-4 sm:p-5">
@@ -1338,7 +1377,7 @@ export function OrderDetailPage() {
                 <button
                   type="button"
                   onClick={() => setReceiptOpen(true)}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-4 py-1.5 text-[0.875rem] font-bold transition-transform cursor-pointer hover:opacity-90 active:scale-95"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-[0.875rem] font-bold transition-transform cursor-pointer hover:opacity-90 active:scale-95"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     borderColor: 'var(--border-subtle)',
@@ -1564,7 +1603,7 @@ export function OrderDetailPage() {
                   type="button"
                   onClick={() => setRecenterSignal((n) => n + 1)}
                   aria-label="Recenter map on pickup branch"
-                  className="flex h-[38px] w-[38px] items-center justify-center rounded-xl border shadow-md transition-transform cursor-pointer active:scale-95"
+                  className="flex h-[38px] w-[38px] items-center justify-center rounded-full border shadow-md transition-transform cursor-pointer active:scale-95"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     borderColor: 'var(--border-subtle)',
@@ -1578,7 +1617,7 @@ export function OrderDetailPage() {
               <button
                 type="button"
                 onClick={() => setReceiptOpen(true)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-4 py-1.5 text-[0.875rem] font-bold shadow-md transition-transform cursor-pointer hover:opacity-95 active:scale-95"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-[0.875rem] font-bold shadow-md transition-transform cursor-pointer hover:opacity-95 active:scale-95"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-subtle)',

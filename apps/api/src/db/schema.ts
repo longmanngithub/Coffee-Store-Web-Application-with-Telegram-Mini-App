@@ -21,10 +21,12 @@ import type {
   AllergenClaimStatus,
   AllergenTag,
   CheckoutPricingBreakdownDto,
+  CodStatus,
   DeliveryAddressSnapshotDto,
   DeliveryAssignmentStatus,
   DietaryTag,
   FulfillmentMode,
+  RecipeRuleType,
   RecipeUnit
 } from '@coffee/shared';
 
@@ -164,6 +166,7 @@ export const authSessions = pgTable(
       .notNull()
       .references(() => authUsers.id, { onDelete: 'cascade' }),
     impersonatedBy: text('impersonated_by'),
+    mfaVerifiedAt: timestamp('mfa_verified_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
   },
@@ -224,6 +227,7 @@ export const customers = pgTable(
     }),
     displayName: text('display_name').notNull(),
     phone: text('phone'),
+    avatarUrl: text('avatar_url'),
     isGuest: boolean('is_guest').notNull().default(false),
     preferredLocale: text('preferred_locale').notNull().default('en'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -301,6 +305,7 @@ export const staffUsers = pgTable(
     displayName: text('display_name').notNull(),
     role: text('role').notNull(),
     passwordHash: text('password_hash').notNull(),
+    avatarUrl: text('avatar_url'),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
@@ -479,6 +484,9 @@ export const productRecipeItems = pgTable(
     ingredientName: text('ingredient_name').notNull(),
     unit: text('unit').$type<RecipeUnit>().notNull(),
     quantityPerUnit: doublePrecision('quantity_per_unit').notNull(),
+    ruleType: text('rule_type').$type<RecipeRuleType>().notNull().default('add'),
+    ingredientSlot: text('ingredient_slot'),
+    scaleFactor: doublePrecision('scale_factor'),
     sortOrder: integer('sort_order').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
   },
@@ -486,7 +494,11 @@ export const productRecipeItems = pgTable(
     index('product_recipe_items_product_idx').on(t.productId, t.sortOrder),
     index('product_recipe_items_merchant_idx').on(t.merchantId),
     index('product_recipe_items_option_value_idx').on(t.optionValueId),
-    check('product_recipe_items_qty_pos_check', sql`${t.quantityPerUnit} > 0`)
+    check('product_recipe_items_qty_non_neg_check', sql`${t.quantityPerUnit} >= 0`),
+    check(
+      'product_recipe_items_rule_type_check',
+      sql`${t.ruleType} IN ('add', 'replace', 'scale_group', 'omit')`
+    )
   ]
 ).enableRLS();
 
@@ -646,6 +658,16 @@ export const orders = pgTable(
     deliveryZoneNameSnapshot: text('delivery_zone_name_snapshot'),
     deliveryAddressSnapshotJson: jsonb('delivery_address_snapshot_json').$type<DeliveryAddressSnapshotDto | null>(),
     deliveryStatus: text('delivery_status').$type<DeliveryAssignmentStatus | null>(),
+    isCod: boolean('is_cod').notNull().default(false),
+    codAmountCents: integer('cod_amount_cents').notNull().default(0),
+    codStatus: text('cod_status').$type<CodStatus>().notNull().default('not_applicable'),
+    codCollectedAt: timestamp('cod_collected_at', { withTimezone: true }),
+    codCollectedByMembershipId: uuid('cod_collected_by_membership_id'),
+    codCollectedAmountCents: integer('cod_collected_amount_cents'),
+    codSettledAt: timestamp('cod_settled_at', { withTimezone: true }),
+    codSettledByUserId: text('cod_settled_by_user_id'),
+    codRegisterSessionId: uuid('cod_register_session_id'),
+    codNotes: text('cod_notes'),
     version: integer('version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
@@ -761,7 +783,7 @@ export const payments = pgTable(
     uniqueIndex('payments_idempotency_key_uq').on(t.idempotencyKey),
     index('payments_order_created_idx').on(t.orderId, t.createdAt),
     check('payments_amount_pos_check', sql`${t.amountCents} > 0`),
-    check('payments_provider_check', sql`${t.provider} IN ('stripe', 'cutluy', 'cash', 'external_khqr')`),
+    check('payments_provider_check', sql`${t.provider} IN ('stripe', 'cutluy', 'cash', 'external_khqr', 'cod')`),
     check(
       'payments_status_check',
       sql`${t.status} IN ('created', 'requires_action', 'processing', 'scanned', 'succeeded', 'failed', 'expired', 'canceled')`

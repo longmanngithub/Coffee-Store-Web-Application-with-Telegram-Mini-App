@@ -9,6 +9,7 @@ import {
   type ProductRecipeItemDto,
   type ProductSummaryDto,
   type PromoBannerDto,
+  type RecipeRuleType,
   type RecipeUnit,
   type StoreSettingsDto,
   type SupportedCurrency,
@@ -56,6 +57,11 @@ import {
   type ScheduledPriceCandidate,
   type TaxCategoryRuleInput
 } from '../../lib/pricing.js';
+import { toCacheableImageUrl } from '../../lib/storage.js';
+import {
+  loadActiveMerchantDiscountRules,
+  resolveBestProductDiscount
+} from './discountEngine.js';
 
 function mapPickupLocationDto(
   row: typeof pickupLocations.$inferSelect,
@@ -115,7 +121,7 @@ export async function loadPromoBanners(
       id: row.id,
       merchantId: row.merchantId,
       slug: row.slug,
-      imagePath: row.imagePath,
+      imagePath: toCacheableImageUrl(row.imagePath, 'banner', row.id, row.updatedAt),
       alt: resolveLocalizedField(row.alt, row.translationsJson, locale, 'alt'),
       subtitle: row.subtitle
         ? resolveLocalizedField(row.subtitle, row.translationsJson, locale, 'subtitle')
@@ -222,7 +228,7 @@ export async function loadStoreSettings(
     checkoutCurrencies: checkoutCurrencies.length > 0 ? checkoutCurrencies : ['USD', 'KHR'],
     exchangeRateKhrPerUsd: rateInfo.rate,
     khrRoundingStep: rateInfo.roundingStep,
-    defaultLocale: row.defaultLocale === 'km' ? 'km' : 'en',
+    defaultLocale: row.defaultLocale === 'kh' ? 'kh' : 'en',
     translationsJson: row.translationsJson ?? null,
     subscriptionStatus: (sub?.status as StoreSettingsDto['subscriptionStatus']) ?? 'active',
     updatedAt: row.updatedAt.toISOString()
@@ -254,6 +260,9 @@ export async function loadRecipeItemsForProducts(
       ingredientName: row.ingredientName,
       unit: row.unit as RecipeUnit,
       quantityPerUnit: row.quantityPerUnit,
+      ruleType: (row.ruleType as RecipeRuleType) ?? 'add',
+      ingredientSlot: row.ingredientSlot ?? null,
+      scaleFactor: row.scaleFactor ?? null,
       sortOrder: row.sortOrder
     });
     map.set(row.productId, list);
@@ -423,7 +432,7 @@ export async function loadProductSummaries(
     .orderBy(asc(categories.sortOrder), asc(products.sortOrder), asc(products.name));
 
   const productIds = rows.map((r) => r.product.id);
-  const [branch, overrideRows, scheduledMap, recipeMap, availCtx] = await Promise.all([
+  const [branch, overrideRows, scheduledMap, recipeMap, availCtx, activeDiscountRules] = await Promise.all([
     options.branchId ? loadPickupLocationById(db, options.branchId, merchantId, locale) : null,
     options.branchId && rows.length > 0
       ? db
@@ -438,7 +447,8 @@ export async function loadProductSummaries(
       : Promise.resolve([]),
     loadScheduledPriceChangesForProducts(db, merchantId, productIds),
     loadRecipeItemsForProducts(db, productIds),
-    loadBranchAvailabilityContext(db, merchantId, productIds, options.branchId)
+    loadBranchAvailabilityContext(db, merchantId, productIds, options.branchId),
+    loadActiveMerchantDiscountRules(db, merchantId)
   ]);
 
   const overrideMap = new Map<string, { isAvailable: boolean | null; priceOverrideCents: number | null }>();
@@ -507,10 +517,18 @@ export async function loadProductSummaries(
         locale,
         'description'
       ),
-      imagePath: r.product.imagePath,
+      imagePath: toCacheableImageUrl(r.product.imagePath, 'product', r.product.id, r.product.updatedAt),
       basePriceCents: priced.effectiveBasePriceCents,
       scheduledPriceCents: priced.scheduledPriceCents,
       activePriceLabel: priced.activePriceLabel,
+      ...resolveBestProductDiscount({
+        productId: r.product.id,
+        categoryId: r.product.categoryId,
+        basePriceCents: priced.effectiveBasePriceCents,
+        branchId: options.branchId ?? null,
+        discounts: activeDiscountRules,
+        now
+      }),
       currency: r.product.currency.trim(),
       temperatureMode: r.product.temperatureMode as TemperatureMode,
       isAvailable: avail.isAvailable,
@@ -545,20 +563,24 @@ export async function loadProductSummaries(
 
   return mapped.filter((item, idx) => {
     const raw = filteredRows[idx]!;
-    const km =
+    const kh =
       item.translationsJson &&
-      typeof item.translationsJson.km === 'object' &&
-      item.translationsJson.km !== null
-        ? (item.translationsJson.km as Record<string, unknown>)
-        : {};
+      typeof item.translationsJson.kh === 'object' &&
+      item.translationsJson.kh !== null
+        ? (item.translationsJson.kh as Record<string, unknown>)
+        : item.translationsJson &&
+            typeof item.translationsJson.km === 'object' &&
+            item.translationsJson.km !== null
+          ? (item.translationsJson.km as Record<string, unknown>)
+          : {};
     const haystack = [
       item.name,
       item.description,
       item.categoryName,
       raw.product.name,
       raw.product.description,
-      typeof km.name === 'string' ? km.name : '',
-      typeof km.description === 'string' ? km.description : ''
+      typeof kh.name === 'string' ? kh.name : '',
+      typeof kh.description === 'string' ? kh.description : ''
     ]
       .join(' ')
       .toLowerCase();
@@ -766,6 +788,7 @@ export async function loadProductDetailBySlugOrId(
     now
   });
 
+  const activeDiscountRules = await loadActiveMerchantDiscountRules(db, merchantId);
   const detail: ProductDetailDto = {
     id: row.product.id,
     merchantId: row.product.merchantId,
@@ -785,10 +808,18 @@ export async function loadProductDetailBySlugOrId(
       locale,
       'description'
     ),
-    imagePath: row.product.imagePath,
+    imagePath: toCacheableImageUrl(row.product.imagePath, 'product', row.product.id, row.product.updatedAt),
     basePriceCents: priced.effectiveBasePriceCents,
     scheduledPriceCents: priced.scheduledPriceCents,
     activePriceLabel: priced.activePriceLabel,
+    ...resolveBestProductDiscount({
+      productId: row.product.id,
+      categoryId: row.product.categoryId,
+      basePriceCents: priced.effectiveBasePriceCents,
+      branchId: branch?.id ?? null,
+      discounts: activeDiscountRules,
+      now
+    }),
     currency: row.product.currency.trim(),
     temperatureMode: row.product.temperatureMode as TemperatureMode,
     isAvailable: availability.isAvailable,

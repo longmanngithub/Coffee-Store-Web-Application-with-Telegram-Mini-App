@@ -8,6 +8,7 @@ import {
   telegramVerifySchema,
   telegramWidgetAuthSchema,
   updateCustomerProfileSchema,
+  updateStaffSelfProfileSchema,
   type AuthProvidersDto,
   type CustomerDto,
   type Domain1Permission,
@@ -20,7 +21,7 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { merchantCustomers, userMfaConfigs } from '../../db/platformTenancySchema.js';
+import { merchantCustomers, merchantMemberships, userMfaConfigs } from '../../db/platformTenancySchema.js';
 import {
   authIdentities,
   authUsers,
@@ -31,6 +32,11 @@ import {
 import { loadCustomerAuthMethods, type BetterAuthInstance } from '../../lib/auth.js';
 import { generateSessionToken, hashToken } from '../../lib/crypto.js';
 import { badRequest, forbidden, unauthorized } from '../../lib/errors.js';
+import {
+  isInlineImageProxyUrl,
+  resolveAvatarImagePath,
+  toCacheableImageUrl
+} from '../../lib/storage.js';
 import { parseBody } from '../../lib/validation.js';
 import {
   assertAllowedOrigin,
@@ -121,7 +127,9 @@ function toCustomerDto(ctx: CustomerAuthContext): CustomerDto {
     displayName: ctx.displayName,
     email: ctx.email,
     emailVerified: ctx.emailVerified,
-    image: ctx.image,
+    image: ctx.betterAuthUserId
+      ? toCacheableImageUrl(ctx.image, 'staff-avatar', ctx.betterAuthUserId)
+      : toCacheableImageUrl(ctx.image, 'customer-avatar', ctx.customerId),
     phone: ctx.phone,
     role: ctx.role,
     platform: ctx.platform,
@@ -138,6 +146,7 @@ function mapStaffDto(row: typeof authUsers.$inferSelect): StaffUserDto {
     id: row.id,
     email: row.email,
     displayName: row.name,
+    avatarUrl: toCacheableImageUrl(row.image ?? null, 'staff-avatar', row.id, row.updatedAt),
     role: row.role as StaffRole,
     isActive: !row.banned,
     createdAt: row.createdAt.toISOString(),
@@ -202,7 +211,9 @@ async function loadUnifiedCustomerDto(
     displayName: linkedUser?.name || customerRow.displayName,
     email: linkedUser?.email ?? null,
     emailVerified: Boolean(linkedUser?.emailVerified),
-    image: linkedUser?.image ?? null,
+    image: linkedUser?.image
+      ? toCacheableImageUrl(linkedUser.image, 'staff-avatar', linkedUser.id, linkedUser.updatedAt)
+      : toCacheableImageUrl(customerRow.avatarUrl ?? null, 'customer-avatar', customerRow.id, customerRow.updatedAt),
     phone: customerRow.phone ?? linkedUser?.phone ?? null,
     role,
     platform,
@@ -212,7 +223,7 @@ async function loadUnifiedCustomerDto(
     telegramUsername: tgIdentity?.telegramUsername ?? null,
     allowsWriteToPm: tgIdentity?.allowsWriteToPm ?? false,
     isGuest: customerRow.isGuest,
-    preferredLocale: customerRow.preferredLocale === 'km' ? 'km' : 'en',
+    preferredLocale: customerRow.preferredLocale === 'kh' ? 'kh' : 'en',
     mfaEnabled: Boolean(mfaRow?.enabled),
     merchantMemberships: memberships,
     platformRole: null
@@ -255,7 +266,12 @@ export function registerAuthRoutes(
 
     const [[custRow], [mfaRow], [mcRow], rawMemberships] = await Promise.all([
       db
-        .select({ isGuest: customers.isGuest, preferredLocale: customers.preferredLocale })
+        .select({
+          isGuest: customers.isGuest,
+          preferredLocale: customers.preferredLocale,
+          avatarUrl: customers.avatarUrl,
+          updatedAt: customers.updatedAt
+        })
         .from(customers)
         .where(eq(customers.id, auth.customerId))
         .limit(1),
@@ -286,8 +302,16 @@ export function registerAuthRoutes(
     return {
       customer: {
         ...baseDto,
+        image:
+          baseDto.image ??
+          toCacheableImageUrl(
+            custRow?.avatarUrl ?? null,
+            'customer-avatar',
+            auth.customerId,
+            custRow?.updatedAt
+          ),
         isGuest: Boolean(custRow?.isGuest),
-        preferredLocale: custRow?.preferredLocale === 'km' ? 'km' : 'en',
+        preferredLocale: custRow?.preferredLocale === 'kh' ? 'kh' : 'en',
         mfaEnabled: Boolean(mfaRow?.enabled),
         marketingConsentStatus:
           (mcRow?.marketingConsentStatus as CustomerDto['marketingConsentStatus']) ?? 'not_asked',
@@ -333,6 +357,79 @@ export function registerAuthRoutes(
     return {
       staff: {
         ...baseStaff,
+        ...(access
+          ? {
+              merchantId: access.merchantId,
+              roleKey: access.roleKey,
+              roleName: access.roleName,
+              branchScopeMode: access.branchScopeMode,
+              branchIds: access.allowedBranchIds,
+              permissions: Array.from(access.permissions) as Domain1Permission[]
+            }
+          : {}),
+        platformRole: null
+      }
+    };
+  });
+
+  fastify.patch('/api/auth/staff/me', async (request, reply) => {
+    setNoStoreHeaders(reply);
+    const staffAuth = await authenticateStaff(request);
+    const body = parseBody(updateStaffSelfProfileSchema, request.body);
+    const now = new Date();
+
+    const resolvedAvatarUrl =
+      body.avatarUrl !== undefined && !isInlineImageProxyUrl(body.avatarUrl)
+        ? await resolveAvatarImagePath(env, {
+            userId: staffAuth.staffUserId,
+            avatarUrl: body.avatarUrl,
+            skipUpload: env.NODE_ENV === 'test'
+          })
+        : undefined;
+
+    await db.transaction(async (tx) => {
+      await tx
+        .update(authUsers)
+        .set({
+          ...(body.displayName !== undefined ? { name: body.displayName } : {}),
+          ...(resolvedAvatarUrl !== undefined ? { image: resolvedAvatarUrl } : {}),
+          updatedAt: now
+        })
+        .where(eq(authUsers.id, staffAuth.staffUserId));
+
+      if (body.displayName !== undefined) {
+        await tx
+          .update(merchantMemberships)
+          .set({ displayName: body.displayName, updatedAt: now })
+          .where(eq(merchantMemberships.authUserId, staffAuth.staffUserId));
+      }
+    });
+
+    const [row] = await db
+      .select()
+      .from(authUsers)
+      .where(eq(authUsers.id, staffAuth.staffUserId))
+      .limit(1);
+
+    if (!row) {
+      throw new Error('Authenticated staff user missing from auth_users.');
+    }
+
+    const merchant = await resolveMerchantFromRequest(db, request, {
+      allowInactiveForStaffOrPlatform: true
+    });
+    const access = merchant
+      ? await resolveMerchantAccessForPrincipal(db, {
+          merchantId: merchant.merchantId,
+          authUserId: row.id,
+          staffUserId: null,
+          email: row.email
+        })
+      : null;
+
+    return {
+      staff: {
+        ...mapStaffDto(row),
         ...(access
           ? {
               merchantId: access.merchantId,
@@ -663,6 +760,15 @@ export function registerAuthRoutes(
     const body = parseBody(updateCustomerProfileSchema, request.body);
     const now = new Date();
 
+    const resolvedAvatarUrl =
+      body.image !== undefined && !isInlineImageProxyUrl(body.image)
+        ? await resolveAvatarImagePath(env, {
+            userId: auth.customerId,
+            avatarUrl: body.image,
+            skipUpload: env.NODE_ENV === 'test'
+          })
+        : undefined;
+
     const customerPatch: Partial<typeof customers.$inferInsert> = {
       updatedAt: now
     };
@@ -674,6 +780,9 @@ export function registerAuthRoutes(
     }
     if (body.preferredLocale !== undefined) {
       customerPatch.preferredLocale = body.preferredLocale;
+    }
+    if (resolvedAvatarUrl !== undefined) {
+      customerPatch.avatarUrl = resolvedAvatarUrl;
     }
 
     const merchant = await resolveMerchantFromRequest(db, request, {
@@ -704,6 +813,9 @@ export function registerAuthRoutes(
         }
         if (body.phone !== undefined) {
           userPatch.phone = body.phone;
+        }
+        if (resolvedAvatarUrl !== undefined) {
+          userPatch.image = resolvedAvatarUrl;
         }
         await tx
           .update(authUsers)

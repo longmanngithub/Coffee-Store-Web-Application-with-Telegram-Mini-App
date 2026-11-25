@@ -10,6 +10,8 @@ import {
   DELIVERY_FEE_TYPES,
   DELIVERY_ZONE_TYPES,
   DIETARY_TAGS,
+  DISCOUNT_SCOPE_TYPES,
+  DISCOUNT_TYPES,
   DOMAIN1_PERMISSIONS,
   DRIVER_AVAILABILITY_STATUSES,
   DRIVER_DOCUMENT_TYPES,
@@ -42,6 +44,7 @@ import {
   PERFORMANCE_REVIEW_TYPES,
   PERFORMANCE_REVIEW_VISIBILITIES,
   PURCHASE_RECEIPT_QUALITY_STATUSES,
+  RECIPE_RULE_TYPES,
   RECIPE_UNITS,
   REPAIR_TICKET_PRIORITIES,
   REPAIR_TICKET_STATUSES,
@@ -165,6 +168,7 @@ export const createOrderSchema = z.object({
   checkoutCurrency: z.enum(SUPPORTED_CURRENCIES).optional(),
   tipCents: z.number().int().min(0).max(50000).optional(),
   adjustmentCode: z.string().trim().min(1).max(40).optional(),
+  promoCode: z.string().trim().min(1).max(40).optional(),
   expectedTotalCents: z.number().int().min(0).max(100_000_000).optional(),
   passId: z.string().uuid().optional(),
   passDrinksToRedeem: z.number().int().min(1).max(20).optional(),
@@ -175,19 +179,34 @@ export const createOrderSchema = z.object({
   expectedQuote: expectedDeliveryQuoteSchema.optional()
 });
 
+export const productImagePathSchema = z
+  .string()
+  .trim()
+  .max(1_500_000, 'Image data exceeds maximum allowed size.')
+  .refine(
+    (v) =>
+      v.length === 0 ||
+      (v.startsWith('/') && !v.startsWith('//')) ||
+      v.startsWith('https://') ||
+      /^data:image\/(webp|png|jpeg|jpg|avif|gif);base64,[A-Za-z0-9+/=]+$/i.test(v),
+    'Provide a valid image file or HTTPS URL.'
+  );
+
 export const updateCustomerProfileSchema = z
   .object({
     displayName: z.string().trim().min(1).max(80).optional(),
     phone: phoneSchema.nullable().optional(),
-    preferredLocale: z.enum(SUPPORTED_LOCALES).optional()
+    preferredLocale: z.enum(SUPPORTED_LOCALES).optional(),
+    image: productImagePathSchema.optional()
   })
   .refine(
     (data) =>
       data.displayName !== undefined ||
       data.phone !== undefined ||
-      data.preferredLocale !== undefined,
+      data.preferredLocale !== undefined ||
+      data.image !== undefined,
     {
-      message: 'Provide a display name, phone number, or preferred language to update.'
+      message: 'Provide a display name, phone number, profile picture, or preferred language to update.'
     }
   );
 
@@ -263,19 +282,6 @@ const productOptionBindingSchema = z.object({
   sortOrder: z.number().int().min(0).max(1000).default(0)
 });
 
-export const productImagePathSchema = z
-  .string()
-  .trim()
-  .max(1_500_000, 'Image data exceeds maximum allowed size.')
-  .refine(
-    (v) =>
-      v.length === 0 ||
-      (v.startsWith('/') && !v.startsWith('//')) ||
-      v.startsWith('https://') ||
-      /^data:image\/(webp|png|jpeg|jpg|avif|gif);base64,[A-Za-z0-9+/=]+$/i.test(v),
-    'Provide a valid image file or HTTPS URL.'
-  );
-
 export const daypartTimeSchema = z
   .string()
   .trim()
@@ -290,8 +296,11 @@ export const productRecipeItemInputSchema = z.object({
     .regex(/^[a-z0-9_]+$/, 'Ingredient code must use lowercase letters, numbers, and underscores.'),
   ingredientName: z.string().trim().min(1).max(100),
   unit: z.enum(RECIPE_UNITS),
-  quantityPerUnit: z.number().positive().max(100000),
+  quantityPerUnit: z.number().min(0).max(100000),
   optionValueId: z.string().uuid().nullable().optional(),
+  ruleType: z.enum(RECIPE_RULE_TYPES).optional().default('add'),
+  ingredientSlot: z.string().trim().min(1).max(40).nullable().optional(),
+  scaleFactor: z.number().min(0).max(20).nullable().optional(),
   sortOrder: z.number().int().min(0).max(1000).optional().default(0)
 });
 
@@ -455,6 +464,7 @@ export const createStaffUserSchema = z
     roleKey: z.string().trim().min(2).max(50).optional(),
     branchScopeMode: z.enum(BRANCH_SCOPE_MODES).optional(),
     branchIds: z.array(z.string().uuid()).max(100).optional(),
+    avatarUrl: productImagePathSchema.optional(),
     password: z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH),
     isActive: z.boolean().optional().default(true)
   })
@@ -476,6 +486,7 @@ export const updateStaffUserSchema = z
     roleKey: z.string().trim().min(2).max(50).optional(),
     branchScopeMode: z.enum(BRANCH_SCOPE_MODES).optional(),
     branchIds: z.array(z.string().uuid()).max(100).optional(),
+    avatarUrl: productImagePathSchema.optional(),
     password: z
       .string()
       .min(PASSWORD_MIN_LENGTH)
@@ -660,8 +671,8 @@ export const bulkCatalogImportSchema = z.object({
         basePriceCents: z.number().int().min(0).max(100000),
         temperatureMode: z.enum(TEMPERATURE_MODES).default('hot_and_iced'),
         isAvailable: z.boolean().default(true),
-        nameKm: z.string().trim().max(120).optional(),
-        descriptionKm: z.string().trim().max(500).optional()
+        nameKh: z.string().trim().max(120).optional(),
+        descriptionKh: z.string().trim().max(500).optional()
       })
     )
     .min(1)
@@ -694,6 +705,12 @@ export const emailOtpVerifySchema = z.object({
   email: z.string().trim().email().max(255).transform((v) => v.toLowerCase()),
   code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit verification code.')
 });
+
+export const mfaSetupSchema = z
+  .object({
+    currentCode: z.string().trim().min(6).max(32).optional()
+  })
+  .optional();
 
 export const mfaConfirmSchema = z.object({
   code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit authenticator code.')
@@ -806,6 +823,8 @@ export const upsertBundleSchema = z.object({
               isDefault: z.boolean().optional().default(false),
               surchargeCents: z.number().int().min(0).max(100000).optional().default(0),
               allowModifiers: z.boolean().optional().default(true),
+              defaultOptionValueIds: z.array(z.string().uuid()).max(30).optional().default([]),
+              unlockedOptionGroupIds: z.array(z.string().uuid()).max(20).optional().default([]),
               sortOrder: z.number().int().min(0).max(100).optional()
             })
           )
@@ -866,7 +885,7 @@ export const createMediaAssetSchema = z.object({
   folder: z.enum(MEDIA_FOLDERS).default('drinks'),
   title: z.string().trim().min(1).max(120),
   altText: z.string().trim().min(1).max(240),
-  altTextKm: z.string().trim().max(240).nullable().optional(),
+  altTextKh: z.string().trim().max(240).nullable().optional(),
   tags: z.array(z.string().trim().min(1).max(40)).max(20).optional().default([]),
   imagePath: productImagePathSchema
 });
@@ -875,7 +894,7 @@ export const updateMediaAssetSchema = z.object({
   folder: z.enum(MEDIA_FOLDERS).optional(),
   title: z.string().trim().min(1).max(120).optional(),
   altText: z.string().trim().min(1).max(240).optional(),
-  altTextKm: z.string().trim().max(240).nullable().optional(),
+  altTextKh: z.string().trim().max(240).nullable().optional(),
   tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
   isArchived: z.boolean().optional()
 });
@@ -883,7 +902,7 @@ export const updateMediaAssetSchema = z.object({
 export const replaceMediaAssetSchema = z.object({
   imagePath: productImagePathSchema,
   altText: z.string().trim().min(1).max(240).optional(),
-  altTextKm: z.string().trim().max(240).nullable().optional()
+  altTextKh: z.string().trim().max(240).nullable().optional()
 });
 
 const storefrontSeoMetaSchema = z
@@ -1185,14 +1204,30 @@ export const updateInventoryPolicySchema = z.object({
 export const upsertInventoryItemSchema = z.object({
   itemCode: z.string().trim().min(1).max(60).regex(/^[a-z0-9_]+$/),
   name: z.string().trim().min(1).max(120),
-  nameKm: z.string().trim().max(120).nullable().optional(),
+  nameKh: z.string().trim().max(120).nullable().optional(),
   itemType: z.enum(INVENTORY_ITEM_TYPES).default('ingredient'),
   baseUnit: z.enum(RECIPE_UNITS).default('g'),
   reorderPoint: z.number().min(0).max(1_000_000).default(0),
   parLevel: z.number().min(0).max(1_000_000).default(0),
   defaultUnitCostMicroCents: z.number().int().min(0).max(1_000_000_000).optional(),
+  imagePath: productImagePathSchema.optional(),
+  notes: z.string().trim().max(1000).optional(),
+  allergenTags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
   isLotTracked: z.boolean().optional().default(true),
   isActive: z.boolean().optional().default(true)
+});
+
+export const updateStaffSelfProfileSchema = z
+  .object({
+    displayName: z.string().trim().min(1).max(80).optional(),
+    avatarUrl: productImagePathSchema.optional()
+  })
+  .refine((data) => data.displayName !== undefined || data.avatarUrl !== undefined, {
+    message: 'Provide a display name or profile picture to update.'
+  });
+
+export const updateOpsSignoffSchema = z.object({
+  status: z.enum(['staging', 'approved'])
 });
 
 export const receiveManualInventoryLotSchema = z.object({
@@ -1432,7 +1467,7 @@ export const updateLoyaltyConfigSchema = z.object({
   eligibleBranchIds: z.array(z.string().uuid()).max(100).optional(),
   stampRewardType: z.enum(STAMP_REWARD_TYPES).optional(),
   stampRewardLabel: z.string().trim().min(1).max(120).optional(),
-  stampRewardLabelKm: z.string().trim().max(160).nullable().optional(),
+  stampRewardLabelKh: z.string().trim().max(160).nullable().optional(),
   stampRewardCapCents: z.number().int().min(50).max(50_000).optional(),
   stampRewardValidityDays: z.number().int().min(1).max(365).optional(),
   stampRewardBonusPoints: z.number().int().min(1).max(100_000).optional()
@@ -1441,11 +1476,11 @@ export const updateLoyaltyConfigSchema = z.object({
 export const upsertLoyaltyTierSchema = z.object({
   code: z.string().trim().min(1).max(40).regex(/^[a-z0-9_]+$/),
   name: z.string().trim().min(1).max(80),
-  nameKm: z.string().trim().max(120).nullable().optional(),
+  nameKh: z.string().trim().max(120).nullable().optional(),
   minLifetimePoints: z.number().int().min(0).max(10_000_000),
   earnMultiplierBps: z.number().int().min(10000).max(50000).default(10000),
   perksSummary: z.string().trim().max(300).nullable().optional(),
-  perksSummaryKm: z.string().trim().max(300).nullable().optional(),
+  perksSummaryKh: z.string().trim().max(300).nullable().optional(),
   sortOrder: z.number().int().min(0).max(100).default(0),
   isActive: z.boolean().optional().default(true)
 });
@@ -1453,9 +1488,9 @@ export const upsertLoyaltyTierSchema = z.object({
 export const upsertPassPlanSchema = z.object({
   code: z.string().trim().min(1).max(50).regex(/^[a-z0-9_-]+$/),
   name: z.string().trim().min(1).max(120),
-  nameKm: z.string().trim().max(160).nullable().optional(),
+  nameKh: z.string().trim().max(160).nullable().optional(),
   description: z.string().trim().max(400).nullable().optional(),
-  descriptionKm: z.string().trim().max(400).nullable().optional(),
+  descriptionKh: z.string().trim().max(400).nullable().optional(),
   planType: z.enum(PASS_PLAN_TYPES).default('drink_pass'),
   priceCents: z.number().int().min(100).max(10_000_000),
   totalDrinks: z.number().int().min(1).max(200),
@@ -1715,10 +1750,10 @@ export const createTipAdjustmentSchema = z.object({
 export const upsertTrainingModuleSchema = z.object({
   code: z.string().trim().min(2).max(60).regex(/^[a-z0-9_-]+$/i),
   title: z.string().trim().min(2).max(140),
-  titleKm: z.string().trim().max(160).nullable().optional(),
+  titleKh: z.string().trim().max(160).nullable().optional(),
   category: z.enum(TRAINING_CATEGORIES),
   description: z.string().trim().max(1000).default(''),
-  descriptionKm: z.string().trim().max(1000).nullable().optional(),
+  descriptionKh: z.string().trim().max(1000).nullable().optional(),
   isMandatory: z.boolean().default(false),
   validityDays: z.number().int().min(1).max(3650).nullable().optional(),
   isActive: z.boolean().optional().default(true)
@@ -1775,7 +1810,7 @@ export const createPerformanceReviewSchema = z.object({
 const checklistTemplateItemInputSchema = z.object({
   itemKey: z.string().trim().min(1).max(60).regex(/^[a-z0-9_-]+$/i),
   label: z.string().trim().min(2).max(200),
-  labelKm: z.string().trim().max(240).nullable().optional(),
+  labelKh: z.string().trim().max(240).nullable().optional(),
   requiresEvidence: z.boolean().default(false),
   sortOrder: z.number().int().min(0).max(500).default(0)
 });
@@ -1784,20 +1819,20 @@ export const createChecklistTemplateSchema = z.object({
   branchId: z.string().uuid().nullable().optional(),
   code: z.string().trim().min(2).max(60).regex(/^[a-z0-9_-]+$/i),
   title: z.string().trim().min(2).max(140),
-  titleKm: z.string().trim().max(180).nullable().optional(),
+  titleKh: z.string().trim().max(180).nullable().optional(),
   checklistType: z.enum(CHECKLIST_TYPES),
   recurrenceRule: z.enum(CHECKLIST_RECURRENCE_RULES).default('daily_open'),
   dueTimeLocal: z.string().regex(hhmmRegex).default('07:30'),
   requiresAcknowledgment: z.boolean().default(true),
   requiresManagerReview: z.boolean().default(true),
   sopBodyEn: z.string().trim().min(3).max(4000),
-  sopBodyKm: z.string().trim().max(4000).nullable().optional(),
+  sopBodyKh: z.string().trim().max(4000).nullable().optional(),
   items: z.array(checklistTemplateItemInputSchema).min(1).max(60)
 });
 
 export const publishChecklistVersionSchema = z.object({
   sopBodyEn: z.string().trim().min(3).max(4000),
-  sopBodyKm: z.string().trim().max(4000).nullable().optional(),
+  sopBodyKh: z.string().trim().max(4000).nullable().optional(),
   items: z.array(checklistTemplateItemInputSchema).min(1).max(60)
 });
 
@@ -1841,7 +1876,7 @@ export const generateDueChecklistsSchema = z.object({
 export const updateChecklistTemplateSchema = z.object({
   branchId: z.string().uuid().nullable().optional(),
   title: z.string().trim().min(2).max(140).optional(),
-  titleKm: z.string().trim().max(180).nullable().optional(),
+  titleKh: z.string().trim().max(180).nullable().optional(),
   checklistType: z.enum(CHECKLIST_TYPES).optional(),
   recurrenceRule: z.enum(CHECKLIST_RECURRENCE_RULES).optional(),
   dueTimeLocal: z.string().regex(hhmmRegex).optional(),
@@ -2115,7 +2150,9 @@ export const driverStatusAdvanceSchema = z.object({
 
 export const verifyDeliveryPinSchema = z.object({
   pinCode: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit customer delivery PIN.'),
-  note: z.string().trim().max(300).optional()
+  note: z.string().trim().max(300).optional(),
+  codCollectedConfirmed: z.boolean().optional(),
+  codCollectedAmountCents: z.number().int().min(0).max(100_000_000).optional()
 });
 
 export const reissueDeliveryPinSchema = z.object({
@@ -2206,6 +2243,58 @@ export const createDriverExpenseSchema = z.object({
   expenseDate: calendarDateSchema,
   description: z.string().trim().min(3).max(300),
   receiptImageDataUrl: productImagePathSchema.nullable().optional()
+});
+
+export const upsertMenuDiscountSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(3)
+    .max(40)
+    .regex(/^[A-Z0-9_-]+$/i)
+    .transform((v) => v.toUpperCase())
+    .nullable()
+    .optional(),
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(400).optional().default(''),
+  discountType: z.enum(DISCOUNT_TYPES),
+  scopeType: z.enum(DISCOUNT_SCOPE_TYPES),
+  targetCategoryIds: z.array(z.string().uuid()).max(50).optional().default([]),
+  targetProductIds: z.array(z.string().uuid()).max(200).optional().default([]),
+  branchIds: z.array(z.string().uuid()).max(100).nullable().optional(),
+  valueBps: z.number().int().min(0).max(10000).optional().default(0),
+  valueCents: z.number().int().min(0).max(10_000_000).optional().default(0),
+  buyQuantity: z.number().int().min(1).max(20).nullable().optional(),
+  getQuantity: z.number().int().min(1).max(20).nullable().optional(),
+  getDiscountBps: z.number().int().min(1).max(10000).nullable().optional(),
+  minOrderCents: z.number().int().min(0).max(10_000_000).optional().default(0),
+  maxDiscountCents: z.number().int().min(0).max(10_000_000).nullable().optional(),
+  priority: z.number().int().min(0).max(1000).optional().default(100),
+  isStackable: z.boolean().optional().default(false),
+  isActive: z.boolean().optional().default(true),
+  startsAt: z.string().datetime().nullable().optional(),
+  endsAt: z.string().datetime().nullable().optional(),
+  daysOfWeek: z.array(z.number().int().min(0).max(6)).max(7).nullable().optional(),
+  dailyStartTime: daypartTimeSchema.nullable().optional(),
+  dailyEndTime: daypartTimeSchema.nullable().optional(),
+  maxRedemptions: z.number().int().min(1).max(1_000_000).nullable().optional(),
+  maxPerCustomer: z.number().int().min(1).max(1000).nullable().optional()
+});
+
+export const confirmCodOrderSchema = z.object({
+  orderId: z.string().uuid(),
+  note: z.string().trim().max(240).optional()
+});
+
+export const verifyCodHandoverSchema = z.object({
+  receivedAmountCents: z.number().int().min(0).max(100_000_000),
+  registerSessionId: z.string().uuid().optional(),
+  markDiscrepancy: z.boolean().optional().default(false),
+  note: z.string().trim().max(300).optional()
+});
+
+export const redeemDriverOnboardSchema = z.object({
+  token: z.string().trim().min(16).max(256)
 });
 
 export const reviewDriverExpenseSchema = z.object({

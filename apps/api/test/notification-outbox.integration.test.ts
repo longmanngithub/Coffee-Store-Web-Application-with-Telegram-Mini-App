@@ -149,7 +149,7 @@ describeIfDb('Durable PostgreSQL Notification Outbox & Bounded Worker', () => {
 
   async function createTestOrderFixture(opts?: {
     allowsWriteToPm?: boolean;
-    locale?: 'en' | 'km';
+    locale?: 'en' | 'kh';
     withEmail?: boolean;
   }) {
     const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -232,8 +232,8 @@ describeIfDb('Durable PostgreSQL Notification Outbox & Bounded Worker', () => {
   });
 
   it('deduplicates repeated enqueues, respects allowsWriteToPm consent, and localizes Khmer notifications', async () => {
-    const consented = await createTestOrderFixture({ allowsWriteToPm: true, locale: 'km', withEmail: true });
-    const unconsented = await createTestOrderFixture({ allowsWriteToPm: false, locale: 'km', withEmail: false });
+    const consented = await createTestOrderFixture({ allowsWriteToPm: true, locale: 'kh', withEmail: true });
+    const unconsented = await createTestOrderFixture({ allowsWriteToPm: false, locale: 'kh', withEmail: false });
 
     await db.transaction(async (tx) => {
       await enqueueOrderStatusNotifications(tx, {
@@ -261,7 +261,7 @@ describeIfDb('Durable PostgreSQL Notification Outbox & Bounded Worker', () => {
       .from(notificationDeliveries)
       .where(eq(notificationDeliveries.orderId, consented.order.id));
     expect(consentedJobs).toHaveLength(2);
-    expect(consentedJobs.every((j) => j.locale === 'km' && j.status === 'pending')).toBe(true);
+    expect(consentedJobs.every((j) => j.locale === 'kh' && j.status === 'pending')).toBe(true);
 
     const [unconsentedJob] = await db
       .select()

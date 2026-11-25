@@ -1,47 +1,61 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CalendarClock,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Coffee,
+  Copy,
   Image as ImageIcon,
   Layers,
+  Lock,
+  Pencil,
   Plus,
-  Sparkles,
   Tag,
-  Trash2
+  Trash2,
+  Unlock
 } from 'lucide-react';
 import { useState } from 'react';
 import {
   formatUsdCents,
   hasPermission,
-  type CmsPublishStatus,
   type MediaAssetDto,
   type MediaFolder,
+  type OptionGroupDto,
   type PickupLocationDto,
-  type ProductBundleDto,
-  type StorefrontCollectionDto
+  type ProductBundleDto
 } from '@coffee/shared';
 import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { Button } from '../../design-system/Button.js';
-import { ErrorBanner } from '../../design-system/Feedback.js';
+import { CustomDateTimePicker } from '../../design-system/DateTimeField.js';
+import { DrinkImage } from '../../design-system/DrinkImage.js';
+import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { Checkbox } from '../../design-system/FormControls.js';
+import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { ImageUploadField } from './ImageUploadField.js';
 import { useStaffAuth } from './StaffAuthContext.js';
+import { StaffDiscountManagerPanel, type DiscountCategoryRef } from './StaffDiscountManagerPanel.js';
 
 export interface StaffCommerceProductRef {
   id: string;
   slug: string;
   name: string;
+  imagePath?: string | null;
   basePriceCents: number;
   isAvailable?: boolean;
   isArchived?: boolean;
   categoryName?: string;
+  optionGroups?: OptionGroupDto[];
 }
 
 interface BundleSlotItemDraft {
   productId: string;
   isDefault: boolean;
   surchargeCents: number;
+  defaultOptionValueIds: string[];
+  unlockedOptionGroupIds: string[];
 }
 
 interface BundleSlotDraft {
@@ -103,6 +117,7 @@ export function CommerceCombosAndCollectionsPanel({
     queryFn: () => api.staffBundles.list(),
     enabled: canManageCatalog
   });
+  const [bundleModalOpen, setBundleModalOpen] = useState(false);
   const [editingBundleId, setEditingBundleId] = useState<string | null>(null);
   const [bundleName, setBundleName] = useState('');
   const [bundleSlug, setBundleSlug] = useState('');
@@ -116,31 +131,48 @@ export function CommerceCombosAndCollectionsPanel({
     const activePool = pool.length > 0 ? pool : selectableProducts;
     const firstProd = activePool[0];
     const secondProd = activePool[1] ?? activePool[0];
+    const seedDefaults = (p?: StaffCommerceProductRef) =>
+      (p?.optionGroups ?? [])
+        .map((g) => g.defaultOptionValueId ?? g.values[0]?.id)
+        .filter((v): v is string => Boolean(v));
     return [
       {
         slotCode: 'drink_slot',
         slotName: 'Choose Drink',
-        items: firstProd ? [{ productId: firstProd.id, isDefault: true, surchargeCents: 0 }] : []
+        items: firstProd
+          ? [
+              {
+                productId: firstProd.id,
+                isDefault: true,
+                surchargeCents: 0,
+                defaultOptionValueIds: seedDefaults(firstProd),
+                unlockedOptionGroupIds: []
+              }
+            ]
+          : []
       },
       ...(secondProd && secondProd.id !== firstProd?.id
         ? [
             {
               slotCode: 'pairing_slot',
               slotName: 'Choose Pairing',
-              items: [{ productId: secondProd.id, isDefault: true, surchargeCents: 0 }]
+              items: [
+                {
+                  productId: secondProd.id,
+                  isDefault: true,
+                  surchargeCents: 0,
+                  defaultOptionValueIds: seedDefaults(secondProd),
+                  unlockedOptionGroupIds: []
+                }
+              ]
             }
           ]
         : [])
     ];
   });
   const [bundleError, setBundleError] = useState<string | null>(null);
-  const [bundleProdFilter, setBundleProdFilter] = useState('');
-
-  const filteredBundleProducts = bundleProdFilter.trim()
-    ? selectableProducts.filter((p) =>
-        `${p.name} ${p.categoryName ?? ''}`.toLowerCase().includes(bundleProdFilter.trim().toLowerCase())
-      )
-    : selectableProducts;
+  const [expandedSlotItemKey, setExpandedSlotItemKey] = useState<string | null>(null);
+  const [surchargeDrafts, setSurchargeDrafts] = useState<Record<string, string>>({});
 
   function initNewBundleForm() {
     setEditingBundleId(null);
@@ -152,27 +184,55 @@ export function CommerceCombosAndCollectionsPanel({
     setBundleType('configurable');
     setBundleActive(true);
     setBundleError(null);
-    setBundleProdFilter('');
+    setExpandedSlotItemKey(null);
+    setSurchargeDrafts({});
     const pool = selectableProducts.filter((p) => p.isAvailable !== false);
     const activePool = pool.length > 0 ? pool : selectableProducts;
     const firstProd = activePool[0];
     const secondProd = activePool[1] ?? activePool[0];
+    const seedDefaults = (p?: StaffCommerceProductRef) =>
+      (p?.optionGroups ?? [])
+        .map((g) => g.defaultOptionValueId ?? g.values[0]?.id)
+        .filter((v): v is string => Boolean(v));
     setBundleSlots([
       {
         slotCode: 'drink_slot',
         slotName: 'Choose Drink',
-        items: firstProd ? [{ productId: firstProd.id, isDefault: true, surchargeCents: 0 }] : []
+        items: firstProd
+          ? [
+              {
+                productId: firstProd.id,
+                isDefault: true,
+                surchargeCents: 0,
+                defaultOptionValueIds: seedDefaults(firstProd),
+                unlockedOptionGroupIds: []
+              }
+            ]
+          : []
       },
       ...(secondProd && secondProd.id !== firstProd?.id
         ? [
             {
               slotCode: 'pairing_slot',
               slotName: 'Choose Pairing',
-              items: [{ productId: secondProd.id, isDefault: true, surchargeCents: 0 }]
+              items: [
+                {
+                  productId: secondProd.id,
+                  isDefault: true,
+                  surchargeCents: 0,
+                  defaultOptionValueIds: seedDefaults(secondProd),
+                  unlockedOptionGroupIds: []
+                }
+              ]
             }
           ]
         : [])
     ]);
+  }
+
+  function openNewBundleModal() {
+    initNewBundleForm();
+    setBundleModalOpen(true);
   }
 
   function loadBundleForEdit(b: ProductBundleDto) {
@@ -185,6 +245,8 @@ export function CommerceCombosAndCollectionsPanel({
     setBundleType(b.bundleType);
     setBundleActive(b.isActive);
     setBundleError(null);
+    setExpandedSlotItemKey(null);
+    setSurchargeDrafts({});
     setBundleSlots(
       b.slots.map((s) => ({
         slotCode: s.slotCode,
@@ -192,10 +254,13 @@ export function CommerceCombosAndCollectionsPanel({
         items: s.items.map((it) => ({
           productId: it.productId,
           isDefault: it.isDefault,
-          surchargeCents: it.surchargeCents
+          surchargeCents: it.surchargeCents,
+          defaultOptionValueIds: it.defaultOptionValueIds ?? [],
+          unlockedOptionGroupIds: it.unlockedOptionGroupIds ?? []
         }))
       }))
     );
+    setBundleModalOpen(true);
   }
 
   const saveBundleMutation = useMutation({
@@ -225,7 +290,9 @@ export function CommerceCombosAndCollectionsPanel({
             productId: it.productId,
             isDefault: it.isDefault || iIdx === 0,
             surchargeCents: Math.max(0, Math.round(it.surchargeCents)),
-            allowModifiers: true,
+            allowModifiers: (it.unlockedOptionGroupIds?.length ?? 0) > 0,
+            defaultOptionValueIds: it.defaultOptionValueIds ?? [],
+            unlockedOptionGroupIds: it.unlockedOptionGroupIds ?? [],
             sortOrder: iIdx
           }))
         }))
@@ -236,12 +303,17 @@ export function CommerceCombosAndCollectionsPanel({
     },
     onSuccess: () => {
       showToast(editingBundleId ? 'Combo bundle updated' : 'Combo bundle published');
+      setBundleModalOpen(false);
       initNewBundleForm();
       void qc.invalidateQueries({ queryKey: ['staff-bundles'] });
       void qc.invalidateQueries({ queryKey: ['bundles'] });
+      void qc.invalidateQueries({ queryKey: ['menu'] });
+      void qc.invalidateQueries({ queryKey: ['storefront'] });
     },
     onError: (err) => {
-      setBundleError(err instanceof ApiClientError || err instanceof Error ? err.message : 'Unable to save bundle.');
+      const msg = err instanceof ApiClientError || err instanceof Error ? err.message : 'Unable to save bundle.';
+      setBundleError(msg);
+      showToast(msg, 'error');
     }
   });
 
@@ -257,277 +329,105 @@ export function CommerceCombosAndCollectionsPanel({
     }
   });
 
-  // -------------------- Featured Collections --------------------
-  const collectionsQuery = useQuery({
-    queryKey: ['staff-storefront-collections'],
-    queryFn: () => api.staffStorefront.listCollections(),
-    enabled: canManagePromos
-  });
-  const [cmsError, setCmsError] = useState<string | null>(null);
-  const [editingColId, setEditingColId] = useState<string | null>(null);
-  const [colSlug, setColSlug] = useState('');
-  const [colTitle, setColTitle] = useState('');
-  const [colSubtitle, setColSubtitle] = useState('');
-  const [colHeroImagePath, setColHeroImagePath] = useState('');
-  const [colStatus, setColStatus] = useState<CmsPublishStatus>('published');
-  const [colProductIds, setColProductIds] = useState<string[]>([]);
-  const [colProdFilter, setColProdFilter] = useState('');
-
-  const filteredCollectionProducts = colProdFilter.trim()
-    ? selectableProducts.filter((p) =>
-        `${p.name} ${p.categoryName ?? ''}`.toLowerCase().includes(colProdFilter.trim().toLowerCase())
-      )
-    : selectableProducts;
-
-  function resetCollectionForm() {
-    setEditingColId(null);
-    setColSlug('');
-    setColTitle('');
-    setColSubtitle('');
-    setColHeroImagePath('');
-    setColStatus('published');
-    setColProductIds([]);
-    setCmsError(null);
-  }
-
-  function loadCollectionForEdit(col: StorefrontCollectionDto) {
-    setEditingColId(col.id);
-    setColSlug(col.slug);
-    setColTitle(col.title);
-    setColSubtitle(col.subtitle ?? '');
-    setColHeroImagePath(col.heroImagePath ?? '');
-    setColStatus(col.status);
-    setColProductIds(col.productIds);
-    setCmsError(null);
-  }
-
-  const saveCollectionMutation = useMutation({
-    mutationFn: async () => {
-      const payload = {
-        slug: colSlug.trim() || slugifyInput(colTitle) || `collection-${Date.now()}`,
-        title: colTitle.trim(),
-        subtitle: colSubtitle.trim() || null,
-        heroImagePath: colHeroImagePath.trim() || null,
-        status: colStatus,
-        productIds: colProductIds
-      };
-      return editingColId
-        ? api.staffStorefront.updateCollection(editingColId, payload)
-        : api.staffStorefront.createCollection(payload);
-    },
-    onSuccess: () => {
-      showToast(editingColId ? 'Collection updated' : 'Collection published');
-      resetCollectionForm();
-      void qc.invalidateQueries({ queryKey: ['staff-storefront-collections'] });
-      void qc.invalidateQueries({ queryKey: ['storefront'] });
-    },
-    onError: (err) => {
-      setCmsError(err instanceof ApiClientError || err instanceof Error ? err.message : 'Unable to save collection.');
-    }
-  });
-
   if (!canManageCatalog && !canManagePromos) return null;
 
+  const bundlesList = bundlesQuery.data?.bundles ?? [];
+
   return (
-    <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-      {/* Featured Collection Banners */}
-      {canManagePromos ? (
-        <section className="surface-card space-y-4 rounded-3xl p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4.5 w-4.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
-              <div>
-                <h2 className="text-[1.0625rem] font-bold">Featured Collection Banners</h2>
-                <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                  Curated drink &amp; pastry banner cards displayed on the storefront.
-                </p>
-              </div>
-            </div>
-            {editingColId ? (
-              <Button size="sm" variant="secondary" onClick={resetCollectionForm}>
-                New Collection
-              </Button>
-            ) : null}
-          </div>
-
-          {cmsError ? <ErrorBanner message={cmsError} /> : null}
-
-          <div className="max-h-40 space-y-2 overflow-y-auto pr-1">
-            {(collectionsQuery.data?.collections ?? []).map((col) => (
-              <div
-                key={col.id}
-                className="flex items-center justify-between rounded-2xl border px-3.5 py-2.5 text-sm"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-              >
-                <div className="min-w-0">
-                  <span className="font-semibold">{col.title}</span>{' '}
-                  <span className="text-xs opacity-70">
-                    ({col.productIds.length} items · {col.status})
-                  </span>
-                </div>
-                <Button variant="secondary" size="sm" onClick={() => loadCollectionForEdit(col)}>
-                  Edit
-                </Button>
-              </div>
-            ))}
-          </div>
-
-          <form
-            className="space-y-3 rounded-2xl border p-4"
-            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-            onSubmit={(e) => {
-              e.preventDefault();
-              setCmsError(null);
-              saveCollectionMutation.mutate();
-            }}
-          >
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-medium">Collection Title</label>
-                <input
-                  required
-                  value={colTitle}
-                  onChange={(e) => {
-                    setColTitle(e.target.value);
-                    if (!editingColId) setColSlug(slugifyInput(e.target.value));
-                  }}
-                  placeholder="Barista Picks"
-                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium">Slug</label>
-                <input
-                  required
-                  value={colSlug}
-                  onChange={(e) => setColSlug(e.target.value)}
-                  placeholder="barista-picks"
-                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium">Subtitle</label>
-                <input
-                  value={colSubtitle}
-                  onChange={(e) => setColSubtitle(e.target.value)}
-                  placeholder="Signature drinks roasted in Kampot"
-                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium">Publish Status</label>
-                <AnimatedSelect
-                  size="sm"
-                  aria-label="Collection publish status"
-                  value={colStatus}
-                  onChange={(v) => setColStatus(v as CmsPublishStatus)}
-                  options={[
-                    { value: 'published', label: 'Published' },
-                    { value: 'draft', label: 'Draft' }
-                  ]}
-                />
-              </div>
-            </div>
-
-            <ImageUploadField
-              value={colHeroImagePath}
-              drinkName={colTitle || 'Collection Banner'}
-              onChange={setColHeroImagePath}
-            />
-
-            <div className="space-y-2">
-              <input
-                type="search"
-                value={colProdFilter}
-                onChange={(e) => setColProdFilter(e.target.value)}
-                placeholder="Filter menu items…"
-                className="w-full rounded-lg border px-2.5 py-1.5 text-xs sm:max-w-xs"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-              />
-              <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1">
-                {filteredCollectionProducts.map((prod) => {
-                  const selected = colProductIds.includes(prod.id);
-                  return (
-                    <button
-                      key={prod.id}
-                      type="button"
-                      onClick={() =>
-                        setColProductIds((prev) =>
-                          selected ? prev.filter((id) => id !== prod.id) : [...prev, prod.id]
-                        )
-                      }
-                      className="rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer"
-                      style={{
-                        borderColor: selected ? 'var(--accent-primary)' : 'var(--border-subtle)',
-                        backgroundColor: selected ? 'var(--accent-tint)' : 'var(--bg-surface)',
-                        color: selected ? 'var(--accent-primary)' : 'var(--text-primary)'
-                      }}
-                    >
-                      {prod.name}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex justify-end">
-              <Button type="submit" loading={saveCollectionMutation.isPending}>
-                {editingColId ? 'Save Collection' : 'Publish Collection'}
-              </Button>
-            </div>
-          </form>
-        </section>
-      ) : null}
-
-      {/* Combo Deal Banners */}
+    <div className="space-y-6">
       {canManageCatalog ? (
-        <section className="surface-card space-y-4 rounded-3xl p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Layers className="h-4.5 w-4.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+        <section className="surface-card space-y-5 rounded-3xl p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Layers className="h-5 w-5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
               <div>
-                <h2 className="text-[1.0625rem] font-bold">Combo Deal Banners</h2>
+                <h2 className="text-[1.0625rem] font-bold">Combo Deals Carousel ({bundlesList.length})</h2>
                 <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                  Configurable drink + pairing combo banners across branches.
+                  Predefined drink &amp; pastry pairings with barista presets and locked or unlocked modifiers.
                 </p>
               </div>
             </div>
-            {editingBundleId ? (
-              <Button size="sm" variant="secondary" onClick={initNewBundleForm}>
-                New Combo
-              </Button>
-            ) : null}
+            <Button size="sm" onClick={openNewBundleModal}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>New Combo Deal</span>
+            </Button>
           </div>
 
-          {bundleError ? <ErrorBanner message={bundleError} /> : null}
-
-          <div className="max-h-40 space-y-2 overflow-y-auto pr-1">
-            {(bundlesQuery.data?.bundles ?? []).length === 0 ? (
-              <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                No combos published yet. Create one below.
-              </p>
-            ) : (
-              (bundlesQuery.data?.bundles ?? []).map((b) => (
+          {bundlesList.length === 0 ? (
+            <EmptyState
+              title="No combos published yet"
+              message="Click New Combo Deal to build a curated drink & pastry pairing for the storefront carousel."
+            />
+          ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {bundlesList.map((b) => (
                 <div
                   key={b.id}
-                  className="flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5"
+                  className="flex flex-col justify-between gap-3 rounded-2xl border p-4"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                 >
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold">
-                      {b.name} · {formatUsdCents(b.bundlePriceCents)}
-                    </p>
-                    <p className="truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      {b.slots.map((s) => `${s.slotName} (${s.items.length})`).join(' + ')} ·{' '}
-                      {b.isActive ? 'Active' : 'Hidden'}
-                    </p>
+                  <div className="flex items-start gap-3.5">
+                    <div
+                      className="h-16 w-24 shrink-0 overflow-hidden rounded-xl border"
+                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                    >
+                      {b.imagePath ? (
+                        <img
+                          src={b.imagePath}
+                          alt={b.name}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full items-center justify-center text-[0.6875rem] font-bold opacity-60">
+                          COMBO
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="truncate text-[0.9375rem] font-bold">{b.name}</p>
+                        <span
+                          className="shrink-0 text-[0.9375rem] font-extrabold tabular-nums"
+                          style={{ color: 'var(--price-accent)' }}
+                        >
+                          {formatUsdCents(b.bundlePriceCents)}
+                        </span>
+                      </div>
+                      <p className="line-clamp-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {b.description}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[0.6875rem]">
+                        <span
+                          className="rounded-full px-2 py-0.5 font-semibold"
+                          style={{
+                            backgroundColor: b.isActive
+                              ? 'var(--signal-ready-bg)'
+                              : 'var(--bg-subtle)',
+                            color: b.isActive ? 'var(--signal-ready)' : 'var(--text-secondary)'
+                          }}
+                        >
+                          {b.isActive ? 'Active' : 'Hidden'}
+                        </span>
+                        {b.slots.map((s) => (
+                          <span
+                            key={s.id}
+                            className="rounded-full px-2 py-0.5 font-medium"
+                            style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                          >
+                            {s.slotName} ({s.items.length})
+                          </span>
+                        ))}
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+
+                  <div
+                    className="flex items-center justify-end gap-2 border-t pt-2.5"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
                     <Button variant="secondary" size="sm" onClick={() => loadBundleForEdit(b)}>
-                      Edit
+                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Edit</span>
                     </Button>
                     <Button
                       variant="secondary"
@@ -540,209 +440,636 @@ export function CommerceCombosAndCollectionsPanel({
                     </Button>
                   </div>
                 </div>
-              ))
-            )}
-          </div>
-
-          <form
-            className="space-y-4 rounded-2xl border p-4"
-            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-            onSubmit={(e) => {
-              e.preventDefault();
-              setBundleError(null);
-              saveBundleMutation.mutate();
-            }}
-          >
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor="combo-name" className="mb-1 block text-xs font-medium">
-                  Combo Name
-                </label>
-                <input
-                  id="combo-name"
-                  required
-                  value={bundleName}
-                  onChange={(e) => {
-                    setBundleName(e.target.value);
-                    if (!editingBundleId) setBundleSlug(slugifyInput(e.target.value));
-                  }}
-                  placeholder="Kampot Morning Pairing"
-                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                />
-              </div>
-              <div>
-                <label htmlFor="combo-slug" className="mb-1 block text-xs font-medium">
-                  Combo Slug
-                </label>
-                <input
-                  id="combo-slug"
-                  required
-                  value={bundleSlug}
-                  onChange={(e) => setBundleSlug(e.target.value)}
-                  placeholder="kampot-morning-pairing"
-                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                />
-              </div>
-              <div>
-                <label htmlFor="combo-price" className="mb-1 block text-xs font-medium">
-                  Bundle Price (USD)
-                </label>
-                <input
-                  id="combo-price"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  required
-                  value={bundleDollars}
-                  onChange={(e) => setBundleDollars(e.target.value)}
-                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                />
-              </div>
-              <div>
-                <label htmlFor="combo-desc" className="mb-1 block text-xs font-medium">
-                  Short Description
-                </label>
-                <input
-                  id="combo-desc"
-                  value={bundleDesc}
-                  onChange={(e) => setBundleDesc(e.target.value)}
-                  placeholder="Paired drink & pastry value bundle."
-                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                />
-              </div>
+              ))}
             </div>
+          )}
 
-            <ImageUploadField
-              value={bundleImagePath}
-              drinkName={bundleName || 'Combo Banner'}
-              onChange={setBundleImagePath}
-            />
+          <ModalDialog
+            open={bundleModalOpen}
+            onOpenChange={(open) => {
+              setBundleModalOpen(open);
+              if (!open) initNewBundleForm();
+            }}
+            title={editingBundleId ? `Edit Combo Deal · ${bundleName || 'Bundle'}` : 'New Combo Deal'}
+            description="Design the storefront banner strip, pick slot items cleanly, and configure optional customizations."
+            maxWidthClass="max-w-3xl"
+          >
+            {(() => {
+              const previewPriceCents = Math.max(
+                0,
+                Math.round((Number.parseFloat(bundleDollars || '0') || 0) * 100)
+              );
+              const defaultValueSumCents = bundleSlots.reduce((sum, slot) => {
+                const defItem = slot.items.find((i) => i.isDefault) ?? slot.items[0];
+                if (!defItem) return sum;
+                const prod = selectableProducts.find((p) => p.id === defItem.productId);
+                return sum + (prod ? prod.basePriceCents + defItem.surchargeCents : 0);
+              }, 0);
+              const previewSavingsCents = Math.max(0, defaultValueSumCents - previewPriceCents);
 
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wide">Combo Slots</span>
-                <div className="flex items-center gap-3">
-                  <input
-                    type="search"
-                    value={bundleProdFilter}
-                    onChange={(e) => setBundleProdFilter(e.target.value)}
-                    placeholder="Filter drinks & pastries…"
-                    className="rounded-lg border px-2.5 py-1 text-xs"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setBundleSlots((prev) => {
-                        const pool = selectableProducts.filter((p) => p.isAvailable !== false);
-                        const defaultProd = (pool.length > 0 ? pool : selectableProducts)[0];
-                        return [
-                          ...prev,
-                          {
-                            slotCode: `slot_${prev.length + 1}`,
-                            slotName: `Slot ${prev.length + 1}`,
-                            items: defaultProd
-                              ? [{ productId: defaultProd.id, isDefault: true, surchargeCents: 0 }]
-                              : []
-                          }
-                        ];
-                      })
-                    }
-                    className="text-xs font-semibold underline cursor-pointer"
-                  >
-                    + Add Slot
-                  </button>
-                </div>
-              </div>
-              {bundleSlots.map((slot, sIdx) => (
-                <div
-                  key={`${slot.slotCode}-${sIdx}`}
-                  className="space-y-2 rounded-xl border p-3"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+              return (
+                <form
+                  className="space-y-5"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    setBundleError(null);
+                    saveBundleMutation.mutate();
+                  }}
                 >
-                  <div className="flex items-center gap-2">
-                    <input
-                      value={slot.slotName}
-                      onChange={(e) =>
-                        setBundleSlots((prev) =>
-                          prev.map((s, idx) => (idx === sIdx ? { ...s, slotName: e.target.value } : s))
-                        )
-                      }
-                      placeholder="Slot Name (e.g. Choose Drink)"
-                      className="flex-1 rounded-lg border px-2.5 py-1.5 text-sm"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                  {bundleError ? <ErrorBanner message={bundleError} /> : null}
+
+                  {/* Live Storefront Banner Preview */}
+                  <div
+                    className="relative aspect-[16/7] max-h-44 w-full overflow-hidden rounded-2xl border shadow-sm"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    {bundleImagePath ? (
+                      <>
+                        <img
+                          src={bundleImagePath}
+                          alt={bundleName || 'Combo preview'}
+                          className="h-full w-full object-cover"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0"
+                          style={{
+                            background:
+                              'linear-gradient(95deg, rgba(16,11,8,0.84) 0%, rgba(16,11,8,0.54) 48%, rgba(16,11,8,0.08) 100%)'
+                          }}
+                        />
+                      </>
+                    ) : (
+                      <div
+                        className="h-full w-full"
+                        style={{
+                          background: 'linear-gradient(135deg, #2D1B12 0%, #4A2E1E 60%, #63402B 100%)'
+                        }}
+                      />
+                    )}
+
+                    <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-full bg-black/55 px-2.5 py-0.5 text-[0.6875rem] font-semibold text-white backdrop-blur-sm">
+                        Combo · {formatUsdCents(previewPriceCents)}
+                        {previewSavingsCents > 0 ? ` · Save ${formatUsdCents(previewSavingsCents)}` : ''}
+                      </span>
+                    </div>
+                    <div className="pointer-events-none absolute right-3 top-3 hidden items-center gap-1 rounded-full bg-black/45 px-2.5 py-0.5 text-[0.6875rem] font-semibold text-white/90 backdrop-blur-sm sm:inline-flex">
+                      <Coffee className="h-3 w-3" aria-hidden="true" />
+                      <span>Carousel Preview</span>
+                    </div>
+                    <div
+                      className="pointer-events-none absolute bottom-11 left-3 right-3 max-w-sm"
+                      style={{ color: '#FAF4EC' }}
+                    >
+                      <div className="font-display text-base font-bold leading-snug drop-shadow-sm sm:text-lg">
+                        {bundleName.trim() || 'Kampot Morning Pairing'}
+                      </div>
+                      {bundleDesc.trim() ? (
+                        <p className="mt-0.5 line-clamp-1 text-xs opacity-85">{bundleDesc}</p>
+                      ) : null}
+                    </div>
+                    <span className="pointer-events-none absolute bottom-3 left-3 inline-flex items-center gap-1 rounded-full bg-[#F5EBDC] px-3.5 py-1 text-xs font-semibold text-[#3B2314] shadow">
+                      <span>Order Combo</span>
+                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </span>
+                  </div>
+
+                  {/* Combo Basics & Full-Width Banner Upload */}
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label htmlFor="combo-name" className="mb-1 block text-xs font-semibold">
+                          Combo Name
+                        </label>
+                        <input
+                          id="combo-name"
+                          required
+                          value={bundleName}
+                          onChange={(e) => {
+                            setBundleName(e.target.value);
+                            if (!editingBundleId) setBundleSlug(slugifyInput(e.target.value));
+                          }}
+                          placeholder="Kampot Morning Pairing"
+                          className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+                          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="combo-slug" className="mb-1 block text-xs font-semibold">
+                          URL Slug
+                        </label>
+                        <input
+                          id="combo-slug"
+                          required
+                          value={bundleSlug}
+                          onChange={(e) => setBundleSlug(e.target.value)}
+                          placeholder="kampot-morning-pairing"
+                          className="min-h-[40px] w-full rounded-xl border px-3 font-mono text-xs"
+                          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="combo-price" className="mb-1 block text-xs font-semibold">
+                          Bundle Price (USD)
+                        </label>
+                        <input
+                          id="combo-price"
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          required
+                          value={bundleDollars}
+                          onChange={(e) => setBundleDollars(e.target.value)}
+                          className="min-h-[40px] w-full rounded-xl border px-3 text-sm font-bold tabular-nums"
+                          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="combo-desc" className="mb-1 block text-xs font-semibold">
+                          Short Description
+                        </label>
+                        <input
+                          id="combo-desc"
+                          value={bundleDesc}
+                          onChange={(e) => setBundleDesc(e.target.value)}
+                          placeholder="Paired drink & pastry value bundle."
+                          className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+                          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                        />
+                      </div>
+                    </div>
+
+                    <ImageUploadField
+                      label="Combo Banner Photo"
+                      aspectMode="banner"
+                      value={bundleImagePath}
+                      drinkName={bundleName || 'Combo Banner'}
+                      onChange={setBundleImagePath}
                     />
-                    {bundleSlots.length > 1 ? (
+                  </div>
+
+                  {/* Structured Combo Slots Builder */}
+                  <div className="space-y-3 border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                          Combo Slots &amp; Included Items ({bundleSlots.length})
+                        </span>
+                        <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                          Pick items per slot with search, set defaults/surcharges, and keep presets locked or allow customer customization.
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          setBundleSlots((prev) => {
+                            const pool = selectableProducts.filter((p) => p.isAvailable !== false);
+                            const defaultProd = (pool.length > 0 ? pool : selectableProducts)[0];
+                            return [
+                              ...prev,
+                              {
+                                slotCode: `slot_${prev.length + 1}`,
+                                slotName: `Slot ${prev.length + 1}`,
+                                items: defaultProd
+                                  ? [
+                                      {
+                                        productId: defaultProd.id,
+                                        isDefault: true,
+                                        surchargeCents: 0,
+                                        defaultOptionValueIds: (defaultProd.optionGroups ?? [])
+                                          .map((g) => g.defaultOptionValueId ?? g.values[0]?.id)
+                                          .filter((v): v is string => Boolean(v)),
+                                        unlockedOptionGroupIds: []
+                                      }
+                                    ]
+                                  : []
+                              }
+                            ];
+                          })
+                        }
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Add Slot</span>
+                      </Button>
+                    </div>
+
+                    <div className="space-y-3">
+                      {bundleSlots.map((slot, sIdx) => {
+                        const existingIds = new Set(slot.items.map((it) => it.productId));
+                        const availableToAdd = selectableProducts.filter((p) => !existingIds.has(p.id));
+
+                        return (
+                          <div
+                            key={`${slot.slotCode}-${sIdx}`}
+                            className="space-y-3 rounded-2xl border p-4"
+                            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold"
+                                style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent, #ffffff)' }}
+                              >
+                                {sIdx + 1}
+                              </span>
+                              <input
+                                value={slot.slotName}
+                                onChange={(e) =>
+                                  setBundleSlots((prev) =>
+                                    prev.map((s, idx) => (idx === sIdx ? { ...s, slotName: e.target.value } : s))
+                                  )
+                                }
+                                placeholder="Slot Name (e.g. Choose Drink)"
+                                aria-label={`Slot ${sIdx + 1} name`}
+                                className="min-h-[38px] flex-1 rounded-xl border px-3 text-sm font-semibold"
+                                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                              />
+                              <div className="w-full sm:w-64">
+                                <AnimatedSelect
+                                  size="sm"
+                                  searchable
+                                  value=""
+                                  placeholder={
+                                    availableToAdd.length === 0
+                                      ? 'All items added'
+                                      : '+ Add item to slot…'
+                                  }
+                                  disabled={availableToAdd.length === 0}
+                                  aria-label={`Add item to ${slot.slotName || `Slot ${sIdx + 1}`}`}
+                                  onChange={(prodId) => {
+                                    const prod = selectableProducts.find((p) => p.id === prodId);
+                                    if (!prod) return;
+                                    setBundleSlots((prev) =>
+                                      prev.map((s, idx) =>
+                                        idx !== sIdx
+                                          ? s
+                                          : {
+                                              ...s,
+                                              items: [
+                                                ...s.items,
+                                                {
+                                                  productId: prod.id,
+                                                  isDefault: s.items.length === 0,
+                                                  surchargeCents: 0,
+                                                  defaultOptionValueIds: (prod.optionGroups ?? [])
+                                                    .map((g) => g.defaultOptionValueId ?? g.values[0]?.id)
+                                                    .filter((v): v is string => Boolean(v)),
+                                                  unlockedOptionGroupIds: []
+                                                }
+                                              ]
+                                            }
+                                      )
+                                    );
+                                  }}
+                                  options={availableToAdd.map((p) => ({
+                                    value: p.id,
+                                    label: `${p.name} (${formatUsdCents(p.basePriceCents)})`,
+                                    description: p.categoryName
+                                  }))}
+                                />
+                              </div>
+                              {bundleSlots.length > 1 ? (
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() =>
+                                    setBundleSlots((prev) => prev.filter((_, idx) => idx !== sIdx))
+                                  }
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Remove Slot</span>
+                                </Button>
+                              ) : null}
+                            </div>
+
+                            {slot.items.length === 0 ? (
+                              <p className="rounded-xl border border-dashed p-3 text-center text-xs" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                                Use “+ Add item to slot…” above to include drinks or pastries here.
+                              </p>
+                            ) : (
+                              <div className="space-y-2">
+                                {slot.items.map((item) => {
+                                  const prodRef = selectableProducts.find((p) => p.id === item.productId);
+                                  const optionGroups = prodRef?.optionGroups ?? [];
+                                  const itemKey = `${sIdx}:${item.productId}`;
+                                  const isExpanded = expandedSlotItemKey === itemKey;
+                                  const unlockedCount = item.unlockedOptionGroupIds.length;
+
+                                  return (
+                                    <div
+                                      key={item.productId}
+                                      className="rounded-xl border p-3 space-y-2.5"
+                                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                                        <div className="flex min-w-0 items-center gap-2.5">
+                                          <DrinkImage
+                                            src={prodRef?.imagePath ?? null}
+                                            alt={prodRef?.name ?? 'Combo item'}
+                                            className="h-10 w-10 shrink-0 rounded-xl"
+                                            compact
+                                          />
+                                          <div className="min-w-0">
+                                            <div className="truncate text-sm font-bold">
+                                              {prodRef?.name ?? 'Unknown Item'}
+                                            </div>
+                                            <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                                              {prodRef?.categoryName ? `${prodRef.categoryName} · ` : ''}
+                                              Base {formatUsdCents(prodRef?.basePriceCents ?? 0)}
+                                            </div>
+                                          </div>
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setBundleSlots((prev) =>
+                                                prev.map((sl, slIdx) =>
+                                                  slIdx !== sIdx
+                                                    ? sl
+                                                    : {
+                                                        ...sl,
+                                                        items: sl.items.map((it) => ({
+                                                          ...it,
+                                                          isDefault: it.productId === item.productId
+                                                        }))
+                                                      }
+                                                )
+                                              )
+                                            }
+                                            className="inline-flex min-h-[32px] items-center gap-1 rounded-full border px-2.5 text-xs font-semibold cursor-pointer"
+                                            style={{
+                                              borderColor: item.isDefault
+                                                ? 'var(--accent-primary)'
+                                                : 'var(--border-subtle)',
+                                              backgroundColor: item.isDefault
+                                                ? 'var(--accent-tint)'
+                                                : 'var(--bg-canvas)',
+                                              color: item.isDefault
+                                                ? 'var(--accent-primary)'
+                                                : 'var(--text-secondary)'
+                                            }}
+                                          >
+                                            {item.isDefault ? <Check className="h-3 w-3" aria-hidden="true" /> : null}
+                                            <span>{item.isDefault ? 'Default' : 'Set Default'}</span>
+                                          </button>
+
+                                          <label className="inline-flex items-center gap-1 rounded-xl border px-2 py-1 text-xs" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}>
+                                            <span style={{ color: 'var(--text-secondary)' }}>+$</span>
+                                            <input
+                                              type="number"
+                                              step="0.01"
+                                              min="0"
+                                              aria-label={`${prodRef?.name ?? 'Item'} surcharge USD`}
+                                              value={
+                                                surchargeDrafts[itemKey] ??
+                                                (item.surchargeCents / 100).toFixed(2)
+                                              }
+                                              onChange={(e) => {
+                                                const raw = e.target.value;
+                                                setSurchargeDrafts((prev) => ({
+                                                  ...prev,
+                                                  [itemKey]: raw
+                                                }));
+                                                const parsed = Number.parseFloat(raw);
+                                                const cents = Number.isFinite(parsed)
+                                                  ? Math.max(0, Math.round(parsed * 100))
+                                                  : 0;
+                                                setBundleSlots((prev) =>
+                                                  prev.map((sl, slIdx) =>
+                                                    slIdx !== sIdx
+                                                      ? sl
+                                                      : {
+                                                          ...sl,
+                                                          items: sl.items.map((it) =>
+                                                            it.productId === item.productId
+                                                              ? { ...it, surchargeCents: cents }
+                                                              : it
+                                                          )
+                                                        }
+                                                  )
+                                                );
+                                              }}
+                                              onBlur={() => {
+                                                setSurchargeDrafts((prev) => {
+                                                  if (!(itemKey in prev)) return prev;
+                                                  const next = { ...prev };
+                                                  delete next[itemKey];
+                                                  return next;
+                                                });
+                                              }}
+                                              className="w-14 bg-transparent text-right font-semibold tabular-nums focus:outline-none"
+                                            />
+                                          </label>
+
+                                          {optionGroups.length > 0 ? (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setExpandedSlotItemKey(isExpanded ? null : itemKey)
+                                              }
+                                              className="inline-flex min-h-[32px] items-center gap-1 rounded-full border px-2.5 text-xs font-semibold cursor-pointer"
+                                              style={{
+                                                borderColor:
+                                                  unlockedCount > 0 ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                                                backgroundColor:
+                                                  unlockedCount > 0 ? 'var(--accent-tint)' : 'var(--bg-canvas)',
+                                                color:
+                                                  unlockedCount > 0 ? 'var(--accent-primary)' : 'var(--text-secondary)'
+                                              }}
+                                            >
+                                              {unlockedCount > 0 ? (
+                                                <Unlock className="h-3 w-3" aria-hidden="true" />
+                                              ) : (
+                                                <Lock className="h-3 w-3" aria-hidden="true" />
+                                              )}
+                                              <span>
+                                                {unlockedCount > 0
+                                                  ? `${unlockedCount}/${optionGroups.length} Unlocked`
+                                                  : 'All Locked'}
+                                              </span>
+                                              <ChevronDown
+                                                className={`h-3 w-3 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                                                aria-hidden="true"
+                                              />
+                                            </button>
+                                          ) : null}
+
+                                          <button
+                                            type="button"
+                                            aria-label={`Remove ${prodRef?.name ?? 'item'} from slot`}
+                                            onClick={() =>
+                                              setBundleSlots((prev) =>
+                                                prev.map((sl, slIdx) => {
+                                                  if (slIdx !== sIdx) return sl;
+                                                  const nextItems = sl.items.filter(
+                                                    (i) => i.productId !== item.productId
+                                                  );
+                                                  if (nextItems[0] && !nextItems.some((i) => i.isDefault)) {
+                                                    nextItems[0] = { ...nextItems[0], isDefault: true };
+                                                  }
+                                                  return { ...sl, items: nextItems };
+                                                })
+                                              )
+                                            }
+                                            className="inline-flex h-8 w-8 items-center justify-center rounded-full border cursor-pointer"
+                                            style={{ borderColor: 'var(--border-subtle)', color: 'var(--signal-danger)' }}
+                                          >
+                                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                          </button>
+                                        </div>
+                                      </div>
+
+                                      {/* Expandable Barista Preset & Lock Controls */}
+                                      {isExpanded && optionGroups.length > 0 ? (
+                                        <div
+                                          className="space-y-1.5 border-t pt-2.5"
+                                          style={{ borderColor: 'var(--border-subtle)' }}
+                                        >
+                                          {optionGroups.map((grp) => {
+                                            const isUnlocked = item.unlockedOptionGroupIds.includes(grp.id);
+                                            const currentDefaultId =
+                                              item.defaultOptionValueIds.find((vid) =>
+                                                grp.values.some((v) => v.id === vid)
+                                              ) ??
+                                              grp.defaultOptionValueId ??
+                                              grp.values[0]?.id ??
+                                              '';
+                                            return (
+                                              <div
+                                                key={grp.id}
+                                                className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs"
+                                                style={{ backgroundColor: 'var(--bg-subtle)' }}
+                                              >
+                                                <span className="font-semibold">{grp.name}</span>
+                                                <div className="flex items-center gap-2">
+                                                  <div className="min-w-[140px]">
+                                                    <AnimatedSelect
+                                                      size="sm"
+                                                      aria-label={`${prodRef?.name ?? 'Item'} ${grp.name} preset`}
+                                                      value={currentDefaultId}
+                                                      onChange={(chosenId) => {
+                                                        setBundleSlots((prev) =>
+                                                          prev.map((sl, slIdx) =>
+                                                            slIdx !== sIdx
+                                                              ? sl
+                                                              : {
+                                                                  ...sl,
+                                                                  items: sl.items.map((it) => {
+                                                                    if (it.productId !== item.productId) return it;
+                                                                    const grpValIds = new Set(grp.values.map((v) => v.id));
+                                                                    const cleaned = it.defaultOptionValueIds.filter(
+                                                                      (id) => !grpValIds.has(id)
+                                                                    );
+                                                                    return {
+                                                                      ...it,
+                                                                      defaultOptionValueIds: chosenId
+                                                                        ? [...cleaned, chosenId]
+                                                                        : cleaned
+                                                                    };
+                                                                  })
+                                                                }
+                                                          )
+                                                        );
+                                                      }}
+                                                      options={grp.values.map((val) => ({
+                                                        value: val.id,
+                                                        label: val.label
+                                                      }))}
+                                                    />
+                                                  </div>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      setBundleSlots((prev) =>
+                                                        prev.map((sl, slIdx) =>
+                                                          slIdx !== sIdx
+                                                            ? sl
+                                                            : {
+                                                                ...sl,
+                                                                items: sl.items.map((it) => {
+                                                                  if (it.productId !== item.productId) return it;
+                                                                  const nextUnlocked = isUnlocked
+                                                                    ? it.unlockedOptionGroupIds.filter((id) => id !== grp.id)
+                                                                    : [...it.unlockedOptionGroupIds, grp.id];
+                                                                  return { ...it, unlockedOptionGroupIds: nextUnlocked };
+                                                                })
+                                                              }
+                                                        )
+                                                      )
+                                                    }
+                                                    className="inline-flex min-h-[28px] items-center gap-1 rounded-full border px-2.5 text-[0.6875rem] font-semibold cursor-pointer"
+                                                    style={{
+                                                      borderColor: isUnlocked
+                                                        ? 'var(--accent-primary)'
+                                                        : 'var(--border-subtle)',
+                                                      backgroundColor: isUnlocked
+                                                        ? 'var(--accent-tint)'
+                                                        : 'var(--bg-surface)',
+                                                      color: isUnlocked
+                                                        ? 'var(--accent-primary)'
+                                                        : 'var(--text-secondary)'
+                                                    }}
+                                                  >
+                                                    {isUnlocked ? (
+                                                      <>
+                                                        <Unlock className="h-3 w-3" aria-hidden="true" />
+                                                        <span>Unlocked</span>
+                                                      </>
+                                                    ) : (
+                                                      <>
+                                                        <Lock className="h-3 w-3" aria-hidden="true" />
+                                                        <span>Locked</span>
+                                                      </>
+                                                    )}
+                                                  </button>
+                                                </div>
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      ) : null}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <Checkbox
+                      checked={bundleActive}
+                      onChange={setBundleActive}
+                      label="Published & active on storefront"
+                    />
+                    <div className="flex gap-2">
                       <Button
                         type="button"
                         variant="secondary"
-                        size="sm"
-                        onClick={() =>
-                          setBundleSlots((prev) => prev.filter((_, idx) => idx !== sIdx))
-                        }
+                        onClick={() => {
+                          setBundleModalOpen(false);
+                          initNewBundleForm();
+                        }}
                       >
-                        Remove Slot
+                        Cancel
                       </Button>
-                    ) : null}
+                      <Button type="submit" loading={saveBundleMutation.isPending}>
+                        {editingBundleId ? 'Save Combo Changes' : 'Publish Combo'}
+                      </Button>
+                    </div>
                   </div>
-                  <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1">
-                    {filteredBundleProducts.map((prod) => {
-                      const picked = slot.items.some((it) => it.productId === prod.id);
-                      return (
-                        <button
-                          key={prod.id}
-                          type="button"
-                          onClick={() =>
-                            setBundleSlots((prev) =>
-                              prev.map((s, idx) => {
-                                if (idx !== sIdx) return s;
-                                if (picked) {
-                                  const nextItems = s.items.filter((i) => i.productId !== prod.id);
-                                  if (nextItems[0]) nextItems[0].isDefault = true;
-                                  return { ...s, items: nextItems };
-                                }
-                                return {
-                                  ...s,
-                                  items: [
-                                    ...s.items,
-                                    { productId: prod.id, isDefault: s.items.length === 0, surchargeCents: 0 }
-                                  ]
-                                };
-                              })
-                            )
-                          }
-                          className="rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer"
-                          style={{
-                            borderColor: picked ? 'var(--accent-primary)' : 'var(--border-subtle)',
-                            backgroundColor: picked ? 'var(--accent-tint)' : 'var(--bg-canvas)',
-                            color: picked ? 'var(--accent-primary)' : 'var(--text-primary)'
-                          }}
-                        >
-                          {prod.name}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <Checkbox
-                checked={bundleActive}
-                onChange={setBundleActive}
-                label="Published & active on storefront"
-              />
-              <Button type="submit" loading={saveBundleMutation.isPending}>
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                <span>{editingBundleId ? 'Save Combo Changes' : 'Publish Combo'}</span>
-              </Button>
-            </div>
-          </form>
+                </form>
+              );
+            })()}
+          </ModalDialog>
         </section>
       ) : null}
     </div>
@@ -752,9 +1079,11 @@ export function CommerceCombosAndCollectionsPanel({
 /** Inline Scheduled Prices & Promo Codes panel for Menu & Pricing › Pricing & Promos sub-tab. */
 export function CommercePricingAndPromosPanel({
   products,
+  categories = [],
   locations
 }: {
   products: StaffCommerceProductRef[];
+  categories?: DiscountCategoryRef[];
   locations: PickupLocationDto[];
 }) {
   const { staff } = useStaffAuth();
@@ -854,7 +1183,12 @@ export function CommercePricingAndPromosPanel({
   if (!canManagePromos) return null;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
+      <StaffDiscountManagerPanel
+        products={products}
+        categories={categories}
+        locations={locations}
+      />
       {pricingError ? <ErrorBanner message={pricingError} /> : null}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         {/* Promo / Adjustment Codes */}
@@ -1039,24 +1373,18 @@ export function CommercePricingAndPromosPanel({
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium">Starts At</label>
-              <input
-                type="datetime-local"
-                required
+              <CustomDateTimePicker
+                aria-label="Starts At"
                 value={schedStartsAt}
-                onChange={(e) => setSchedStartsAt(e.target.value)}
-                className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                onChange={setSchedStartsAt}
               />
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium">Ends At</label>
-              <input
-                type="datetime-local"
-                required
+              <CustomDateTimePicker
+                aria-label="Ends At"
                 value={schedEndsAt}
-                onChange={(e) => setSchedEndsAt(e.target.value)}
-                className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                onChange={setSchedEndsAt}
               />
             </div>
             <div className="flex justify-end sm:col-span-2">
@@ -1113,6 +1441,8 @@ export function CommerceMediaLibraryPanel() {
     queryFn: () => api.staffMedia.list(),
     enabled: canManageCatalog
   });
+  const [mediaModalOpen, setMediaModalOpen] = useState(false);
+  const [folderFilter, setFolderFilter] = useState<'all' | MediaFolder>('all');
   const [mediaTitle, setMediaTitle] = useState('');
   const [mediaAlt, setMediaAlt] = useState('');
   const [mediaFolder, setMediaFolder] = useState<MediaFolder>('drinks');
@@ -1142,6 +1472,7 @@ export function CommerceMediaLibraryPanel() {
       setMediaAlt('');
       setMediaImagePath(null);
       setReplacingAsset(null);
+      setMediaModalOpen(false);
       setMediaError(null);
       void qc.invalidateQueries({ queryKey: ['staff-media'] });
     },
@@ -1163,122 +1494,118 @@ export function CommerceMediaLibraryPanel() {
 
   if (!canManageCatalog) return null;
 
+  const assets = mediaQuery.data?.assets ?? [];
+  const filteredAssets =
+    folderFilter === 'all' ? assets : assets.filter((a) => a.folder === folderFilter);
+
   return (
-    <section className="surface-card space-y-4 rounded-3xl p-5">
-      <div className="flex items-center gap-2">
-        <ImageIcon className="h-4.5 w-4.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
-        <div>
-          <h2 className="text-[1.0625rem] font-bold">Digital Asset &amp; Media Library</h2>
-          <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-            Upload optimized WebP images or replace existing storefront assets safely.
-          </p>
+    <section className="surface-card space-y-5 rounded-3xl p-5 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <ImageIcon className="h-5 w-5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+          <div>
+            <h2 className="text-[1.0625rem] font-bold">Visual Media Library ({assets.length})</h2>
+            <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+              Centralized WebP imagery for drinks, foods, ingredients, and storefront banners.
+            </p>
+          </div>
         </div>
+        <Button
+          size="sm"
+          onClick={() => {
+            setReplacingAsset(null);
+            setMediaTitle('');
+            setMediaAlt('');
+            setMediaImagePath(null);
+            setMediaError(null);
+            setMediaModalOpen(true);
+          }}
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          <span>Upload Image</span>
+        </Button>
+      </div>
+
+      <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1">
+        {(
+          [
+            { id: 'all', label: 'All Assets' },
+            { id: 'drinks', label: 'Drinks' },
+            { id: 'foods', label: 'Foods' },
+            { id: 'ingredients', label: 'Ingredients' },
+            { id: 'banners', label: 'Banners' },
+            { id: 'logos', label: 'Logos' },
+            { id: 'gallery', label: 'Gallery' }
+          ] as const
+        ).map((f) => {
+          const active = folderFilter === f.id;
+          return (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setFolderFilter(f.id)}
+              className="min-h-[34px] shrink-0 rounded-full border px-3 text-[0.75rem] font-semibold transition-colors cursor-pointer"
+              style={{
+                borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                backgroundColor: active ? 'var(--accent-tint)' : 'var(--bg-canvas)',
+                color: active ? 'var(--accent-primary)' : 'var(--text-secondary)'
+              }}
+            >
+              {f.label}
+            </button>
+          );
+        })}
       </div>
 
       {mediaError ? <ErrorBanner message={mediaError} /> : null}
 
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        <form
-          className="grid gap-3 rounded-2xl border p-4 sm:grid-cols-2 xl:col-span-6"
-          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-          onSubmit={(e) => {
-            e.preventDefault();
-            setMediaError(null);
-            saveMediaMutation.mutate();
-          }}
-        >
-          <div>
-            <label className="mb-1 block text-xs font-medium">Asset Title</label>
-            <input
-              required={!replacingAsset}
-              disabled={Boolean(replacingAsset)}
-              value={replacingAsset ? replacingAsset.title : mediaTitle}
-              onChange={(e) => setMediaTitle(e.target.value)}
-              placeholder="Kampot Iced Latte Hero"
-              className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium">Folder</label>
-            <AnimatedSelect
-              size="sm"
-              aria-label="Media folder"
-              value={mediaFolder}
-              disabled={Boolean(replacingAsset)}
-              onChange={(v) => setMediaFolder(v as MediaFolder)}
-              options={[
-                { value: 'drinks', label: 'Drinks' },
-                { value: 'foods', label: 'Foods' },
-                { value: 'banners', label: 'Banners' },
-                { value: 'logos', label: 'Logos' },
-                { value: 'gallery', label: 'Gallery' }
-              ]}
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="mb-1 block text-xs font-medium">Alt Text</label>
-            <input
-              required
-              value={mediaAlt}
-              onChange={(e) => setMediaAlt(e.target.value)}
-              placeholder="Fresh espresso over ice in Kampot"
-              className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <ImageUploadField
-              value={mediaImagePath ?? ''}
-              drinkName={mediaTitle || 'Media Asset'}
-              onChange={(next) => setMediaImagePath(next || null)}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-2 sm:col-span-2">
-            {replacingAsset ? (
-              <button
-                type="button"
-                onClick={() => setReplacingAsset(null)}
-                className="text-xs font-semibold underline cursor-pointer"
-              >
-                Cancel replacement
-              </button>
-            ) : (
-              <span />
-            )}
-            <Button type="submit" loading={saveMediaMutation.isPending}>
-              {replacingAsset ? 'Replace Asset' : 'Upload to Library'}
-            </Button>
-          </div>
-        </form>
-
-        <div className="max-h-96 space-y-2 overflow-y-auto pr-1 xl:col-span-6">
-          {(mediaQuery.data?.assets ?? []).map((asset) => (
+      {filteredAssets.length === 0 ? (
+        <EmptyState
+          title="No images in this folder"
+          message="Upload optimized images to reuse across drinks, ingredients, or banners."
+        />
+      ) : (
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+          {filteredAssets.map((asset) => (
             <div
               key={asset.id}
-              className="flex items-center justify-between gap-3 rounded-2xl border p-3"
+              className="flex flex-col justify-between gap-3 rounded-2xl border p-3"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
             >
-              <div className="flex min-w-0 items-center gap-3">
+              <div className="flex items-center gap-3">
                 <img
                   src={asset.variants.thumb ?? asset.originalUrl}
                   alt={asset.altText}
-                  className="h-12 w-12 rounded-lg object-cover"
+                  className="h-16 w-16 shrink-0 rounded-xl border object-cover"
+                  style={{ borderColor: 'var(--border-subtle)' }}
                 />
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold">{asset.title}</p>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-bold">{asset.title}</p>
                   <p className="truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
                     {asset.folder} · {asset.referenceCount ?? 0} references
                   </p>
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex items-center justify-end gap-1.5 border-t pt-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(asset.originalUrl).catch(() => {});
+                    showToast('Copied image URL');
+                  }}
+                >
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Copy URL</span>
+                </Button>
                 <Button
                   variant="secondary"
                   size="sm"
                   onClick={() => {
                     setReplacingAsset(asset);
                     setMediaAlt(asset.altText);
+                    setMediaImagePath(null);
+                    setMediaModalOpen(true);
                   }}
                 >
                   Replace
@@ -1294,7 +1621,85 @@ export function CommerceMediaLibraryPanel() {
             </div>
           ))}
         </div>
-      </div>
+      )}
+
+      <ModalDialog
+        open={mediaModalOpen}
+        onOpenChange={setMediaModalOpen}
+        title={replacingAsset ? `Replace Asset · ${replacingAsset.title}` : 'Upload Media Asset'}
+        description="Images are automatically resized and converted to fast WebP."
+        maxWidthClass="max-w-lg"
+      >
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setMediaError(null);
+            saveMediaMutation.mutate();
+          }}
+        >
+          {mediaError ? <ErrorBanner message={mediaError} /> : null}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block space-y-1 text-xs font-semibold">
+              <span>Asset Title</span>
+              <input
+                required={!replacingAsset}
+                disabled={Boolean(replacingAsset)}
+                value={replacingAsset ? replacingAsset.title : mediaTitle}
+                onChange={(e) => setMediaTitle(e.target.value)}
+                placeholder="Kampot Iced Latte Hero"
+                className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+              />
+            </label>
+            <div className="space-y-1">
+              <span className="block text-xs font-semibold">Folder</span>
+              <AnimatedSelect
+                size="sm"
+                aria-label="Media folder"
+                value={mediaFolder}
+                disabled={Boolean(replacingAsset)}
+                onChange={(v) => setMediaFolder(v as MediaFolder)}
+                options={[
+                  { value: 'drinks', label: 'Drinks' },
+                  { value: 'foods', label: 'Foods' },
+                  { value: 'ingredients', label: 'Ingredients' },
+                  { value: 'banners', label: 'Banners' },
+                  { value: 'logos', label: 'Logos' },
+                  { value: 'gallery', label: 'Gallery' }
+                ]}
+              />
+            </div>
+          </div>
+
+          <label className="block space-y-1 text-xs font-semibold">
+            <span>Alt Text</span>
+            <input
+              required
+              value={mediaAlt}
+              onChange={(e) => setMediaAlt(e.target.value)}
+              placeholder="Fresh espresso over ice in Kampot"
+              className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+            />
+          </label>
+
+          <ImageUploadField
+            value={mediaImagePath ?? ''}
+            drinkName={mediaTitle || 'Media Asset'}
+            onChange={(next) => setMediaImagePath(next || null)}
+          />
+
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setMediaModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={saveMediaMutation.isPending}>
+              {replacingAsset ? 'Replace Asset' : 'Upload to Library'}
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
     </section>
   );
 }

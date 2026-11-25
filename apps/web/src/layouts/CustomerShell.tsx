@@ -191,7 +191,7 @@ export function CustomerShell() {
                 color: 'var(--text-primary)'
               }}
             >
-              {locale === 'en' ? 'ខ្មែរ' : 'EN'}
+              {locale === 'en' ? 'KH · ខ្មែរ' : 'EN'}
             </button>
             {store ? <StoreOpenBadge isOpen={store.isOpen} /> : null}
           </div>
@@ -203,7 +203,7 @@ export function CustomerShell() {
         className={
           isFullBleedRoute
             ? 'relative w-full min-w-0 max-w-full flex-1 overflow-hidden'
-            : 'mx-auto w-full min-w-0 max-w-6xl flex-1 px-4 pb-[calc(7.5rem+var(--safe-bottom))] pt-5 sm:px-6 md:pb-14'
+            : 'mx-auto w-full min-w-0 max-w-6xl flex-1 overflow-x-clip px-4 pb-[calc(7.5rem+var(--safe-bottom))] pt-5 sm:px-6 md:pb-14'
         }
       >
         {authError ? (

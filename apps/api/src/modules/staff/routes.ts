@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, notInArray, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   ALLOWED_STAFF_ORDER_TRANSITIONS,
@@ -45,6 +45,11 @@ import {
 import type { EmailSender } from '../../lib/email.js';
 import { badRequest, conflict, forbidden, notFound, unauthorized } from '../../lib/errors.js';
 import { MemoryRateLimitStore, type SharedRateLimitStore } from '../../lib/rateLimitStore.js';
+import {
+  isInlineImageProxyUrl,
+  resolveAvatarImagePath,
+  toCacheableImageUrl
+} from '../../lib/storage.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
@@ -613,6 +618,10 @@ export function registerStaffRoutes(
     if (!scoped) return;
     const body = parseBody(verifyPickupCodeSchema, request.body);
 
+    if (body.branchId && !canAccessBranch(scoped.access, body.branchId)) {
+      throw forbidden('BRANCH_ACCESS_DENIED', 'You do not have access to this branch.');
+    }
+
     const allowedBranchIds =
       scoped.access.branchScopeMode === 'selected_branches'
         ? scoped.access.allowedBranchIds
@@ -1103,10 +1112,13 @@ export function registerStaffRoutes(
     const memberships = await db
       .select({
         membership: merchantMemberships,
-        role: merchantRoles
+        role: merchantRoles,
+        authUserImage: authUsers.image,
+        authUserUpdatedAt: authUsers.updatedAt
       })
       .from(merchantMemberships)
       .leftJoin(merchantRoles, eq(merchantRoles.id, merchantMemberships.roleId))
+      .leftJoin(authUsers, eq(authUsers.id, merchantMemberships.authUserId))
       .where(eq(merchantMemberships.merchantId, scoped.merchant.merchantId))
       .orderBy(asc(merchantMemberships.createdAt));
 
@@ -1119,10 +1131,17 @@ export function registerStaffRoutes(
             .where(inArray(membershipBranchScopes.membershipId, membershipIds))
         : [];
 
-    const users: StaffUserDto[] = memberships.map(({ membership, role }) => ({
-      id: membership.authUserId ?? membership.id,
-      email: membership.email,
-      displayName: membership.displayName,
+    const users: StaffUserDto[] = memberships.map(
+      ({ membership, role, authUserImage, authUserUpdatedAt }) => ({
+        id: membership.authUserId ?? membership.id,
+        email: membership.email,
+        displayName: membership.displayName,
+        avatarUrl: toCacheableImageUrl(
+          authUserImage ?? null,
+          'staff-avatar',
+          membership.authUserId ?? membership.id,
+          authUserUpdatedAt ?? membership.updatedAt
+        ),
       role: (role?.roleKey === 'merchant_owner' || role?.roleKey === 'branch_manager'
         ? 'admin'
         : 'staff') as StaffRole,
@@ -1196,6 +1215,14 @@ export function registerStaffRoutes(
       .limit(1);
 
     const passwordHash = await hashBetterAuthPassword(betterAuth, body.password);
+    const resolvedAvatarUrl =
+      body.avatarUrl !== undefined
+        ? await resolveAvatarImagePath(env, {
+            userId: existingUser?.id ?? body.email,
+            avatarUrl: body.avatarUrl,
+            skipUpload: env.NODE_ENV === 'test'
+          })
+        : undefined;
     const now = new Date();
 
     const result = await db.transaction(async (tx) => {
@@ -1206,6 +1233,7 @@ export function registerStaffRoutes(
           id: userId,
           email: body.email,
           name: body.displayName,
+          ...(resolvedAvatarUrl !== undefined ? { image: resolvedAvatarUrl } : {}),
           role: body.role,
           emailVerified: true,
           banned: !body.isActive,
@@ -1223,10 +1251,14 @@ export function registerStaffRoutes(
           createdAt: now,
           updatedAt: now
         });
-      } else if (existingUser?.role === 'customer') {
+      } else if (existingUser?.role === 'customer' || resolvedAvatarUrl !== undefined) {
         await tx
           .update(authUsers)
-          .set({ role: body.role, updatedAt: now })
+          .set({
+            ...(existingUser?.role === 'customer' ? { role: body.role } : {}),
+            ...(resolvedAvatarUrl !== undefined ? { image: resolvedAvatarUrl } : {}),
+            updatedAt: now
+          })
           .where(eq(authUsers.id, userId));
       }
 
@@ -1271,6 +1303,12 @@ export function registerStaffRoutes(
         id: result.userId,
         email: body.email,
         displayName: body.displayName,
+        avatarUrl: toCacheableImageUrl(
+          resolvedAvatarUrl ?? existingUser?.image ?? null,
+          'staff-avatar',
+          result.userId,
+          result.membership.updatedAt
+        ),
         role: body.role,
         isActive: body.isActive,
         createdAt: result.membership.createdAt.toISOString(),
@@ -1346,6 +1384,14 @@ export function registerStaffRoutes(
       const passwordHash = body.password
         ? await hashBetterAuthPassword(betterAuth, body.password)
         : undefined;
+      const resolvedAvatarUrl =
+        body.avatarUrl !== undefined && !isInlineImageProxyUrl(body.avatarUrl)
+          ? await resolveAvatarImagePath(env, {
+              userId,
+              avatarUrl: body.avatarUrl,
+              skipUpload: env.NODE_ENV === 'test'
+            })
+          : undefined;
       const now = new Date();
 
       const updated = await db.transaction(async (tx) => {
@@ -1381,6 +1427,7 @@ export function registerStaffRoutes(
           .update(authUsers)
           .set({
             ...(body.displayName !== undefined ? { name: body.displayName } : {}),
+            ...(resolvedAvatarUrl !== undefined ? { image: resolvedAvatarUrl } : {}),
             ...(body.role !== undefined ? { role: body.role } : {}),
             ...(body.isActive !== undefined
               ? {
@@ -1440,6 +1487,12 @@ export function registerStaffRoutes(
           id: updated.updatedUser.id,
           email: updated.updatedMembership.email,
           displayName: updated.updatedMembership.displayName,
+          avatarUrl: toCacheableImageUrl(
+            updated.updatedUser.image ?? null,
+            'staff-avatar',
+            updated.updatedUser.id,
+            updated.updatedUser.updatedAt
+          ),
           role: updated.updatedUser.role as StaffRole,
           isActive: updated.updatedMembership.isActive,
           createdAt: updated.updatedMembership.createdAt.toISOString(),
@@ -1502,10 +1555,17 @@ export function registerStaffRoutes(
     });
     if (!scoped) return;
 
+    const branchScopedFilter =
+      scoped.access.branchScopeMode === 'selected_branches'
+        ? scoped.access.allowedBranchIds.length > 0
+          ? or(isNull(auditLogs.branchId), inArray(auditLogs.branchId, scoped.access.allowedBranchIds))
+          : isNull(auditLogs.branchId)
+        : undefined;
+
     const rows = await db
       .select()
       .from(auditLogs)
-      .where(eq(auditLogs.merchantId, scoped.merchant.merchantId))
+      .where(and(eq(auditLogs.merchantId, scoped.merchant.merchantId), branchScopedFilter))
       .orderBy(desc(auditLogs.createdAt))
       .limit(100);
 

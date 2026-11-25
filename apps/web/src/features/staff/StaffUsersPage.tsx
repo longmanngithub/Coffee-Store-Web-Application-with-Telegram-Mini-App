@@ -1,7 +1,5 @@
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import {
-  ChevronLeft,
-  ChevronRight,
   Globe,
   Link2,
   MailCheck,
@@ -11,7 +9,7 @@ import {
   Users,
   X
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   formatUsdCents,
   type AdminCustomerDto,
@@ -20,6 +18,7 @@ import {
 } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
+import { UserAvatar as BaseUserAvatar } from '../../design-system/MediaPlaceholders.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { StaffUserDetailSkeleton, StaffUsersSkeleton } from '../../design-system/PageSkeletons.js';
 import { OrderStatusBadge } from '../../design-system/StatusBadge.js';
@@ -41,13 +40,6 @@ const AUTH_METHOD_LABELS: Record<AuthMethodType, string> = {
   facebook: 'Facebook',
   telegram: 'Telegram'
 };
-
-function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '?';
-  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
-  return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
-}
 
 function formatDateShort(iso: string | null): string {
   if (!iso) return '—';
@@ -99,27 +91,7 @@ function AuthMethodBadges({ methods }: { methods: AuthMethodType[] }) {
 }
 
 function UserAvatar({ user }: { user: AdminCustomerDto }) {
-  if (user.image) {
-    return (
-      <img
-        src={user.image}
-        alt={user.displayName}
-        className="h-9 w-9 shrink-0 rounded-full object-cover"
-      />
-    );
-  }
-  return (
-    <div
-      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[0.75rem] font-bold"
-      style={{
-        backgroundColor: 'var(--accent-tint)',
-        color: 'var(--accent-primary)'
-      }}
-      aria-hidden="true"
-    >
-      {getInitials(user.displayName)}
-    </div>
-  );
+  return <BaseUserAvatar name={user.displayName || user.email || 'User'} src={user.image} size="sm" />;
 }
 
 function SummaryCard({
@@ -164,28 +136,35 @@ export function StaffUsersPage() {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [platform, setPlatform] = useState<AdminCustomerPlatformFilter>('all');
-  const [offset, setOffset] = useState(0);
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null);
+  const sentinelRef = useCallback((node: HTMLDivElement | null) => {
+    setSentinelNode(node);
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedSearch(searchInput.trim());
-      setOffset(0);
     }, 250);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
   const isAdmin = staff?.role === 'admin';
 
-  const usersQuery = useQuery({
-    queryKey: ['staff-customers', debouncedSearch, platform, offset],
-    queryFn: () =>
+  const usersQuery = useInfiniteQuery({
+    queryKey: ['staff-customers', debouncedSearch, platform],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
       api.staffCustomers.list({
         search: debouncedSearch,
         platform,
         limit: PAGE_LIMIT,
-        offset
+        offset: pageParam
       }),
+    getNextPageParam: (lastPage, _allPages, lastOffset) => {
+      const nextOffset = lastOffset + PAGE_LIMIT;
+      return nextOffset < lastPage.total ? nextOffset : undefined;
+    },
     enabled: isAdmin
   });
 
@@ -194,6 +173,23 @@ export function StaffUsersPage() {
     queryFn: () => api.staffCustomers.get(selectedUserId!),
     enabled: isAdmin && Boolean(selectedUserId)
   });
+
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = usersQuery;
+  useEffect(() => {
+    if (!hasNextPage || isFetchingNextPage || !sentinelNode || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void fetchNextPage();
+        }
+      },
+      { rootMargin: '280px 0px' }
+    );
+    observer.observe(sentinelNode);
+    return () => observer.disconnect();
+  }, [hasNextPage, isFetchingNextPage, sentinelNode, fetchNextPage]);
 
   if (!isAdmin) {
     return (
@@ -204,16 +200,27 @@ export function StaffUsersPage() {
     );
   }
 
-  const summary = usersQuery.data?.summary ?? {
+  const firstPage = usersQuery.data?.pages[0];
+  const summary = firstPage?.summary ?? {
     totalCustomers: 0,
     webCount: 0,
     telegramCount: 0,
     linkedCount: 0
   };
-  const users = usersQuery.data?.users ?? [];
-  const total = usersQuery.data?.total ?? 0;
-  const rangeStart = total === 0 ? 0 : offset + 1;
-  const rangeEnd = Math.min(offset + users.length, total);
+  const users = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: AdminCustomerDto[] = [];
+    for (const page of usersQuery.data?.pages ?? []) {
+      for (const user of page.users) {
+        if (!seen.has(user.id)) {
+          seen.add(user.id);
+          combined.push(user);
+        }
+      }
+    }
+    return combined;
+  }, [usersQuery.data?.pages]);
+  const total = firstPage?.total ?? 0;
 
   return (
     <div className="w-full space-y-6">
@@ -274,7 +281,7 @@ export function StaffUsersPage() {
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="Search by name, email, or @telegram…"
-            className="min-h-[42px] w-full rounded-xl border pl-10 pr-9 text-[0.9375rem]"
+            className="min-h-[42px] w-full rounded-full border pl-10 pr-9 text-[0.9375rem]"
             style={{
               backgroundColor: 'var(--bg-canvas)',
               borderColor: 'var(--border-subtle)',
@@ -286,7 +293,7 @@ export function StaffUsersPage() {
               type="button"
               aria-label="Clear search"
               onClick={() => setSearchInput('')}
-              className="absolute right-2.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+              className="absolute right-2.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -308,7 +315,6 @@ export function StaffUsersPage() {
                 aria-pressed={active}
                 onClick={() => {
                   setPlatform(f.value);
-                  setOffset(0);
                 }}
                 className="min-h-[34px] rounded-full px-3.5 text-[0.8125rem] font-semibold transition-colors cursor-pointer"
                 style={{
@@ -485,30 +491,21 @@ export function StaffUsersPage() {
             ))}
           </div>
 
-          {/* Pagination */}
-          <div className="flex flex-wrap items-center justify-between gap-3 text-[0.8125rem]">
+          {/* Lazy Load / Infinite Scroll Sentinel */}
+          <div className="flex flex-col items-center justify-between gap-2 py-2 text-[0.8125rem] sm:flex-row">
             <span style={{ color: 'var(--text-secondary)' }}>
-              Showing {rangeStart}–{rangeEnd} of {total} users
+              Loaded {users.length} of {total} users
             </span>
-            {total > PAGE_LIMIT ? (
-              <div className="flex items-center gap-2">
+            {usersQuery.hasNextPage ? (
+              <div ref={sentinelRef}>
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={offset === 0}
-                  onClick={() => setOffset(Math.max(0, offset - PAGE_LIMIT))}
+                  loading={usersQuery.isFetchingNextPage}
+                  loadingLabel="Loading…"
+                  onClick={() => void usersQuery.fetchNextPage()}
                 >
-                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-                  <span>Previous</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={offset + PAGE_LIMIT >= total}
-                  onClick={() => setOffset(offset + PAGE_LIMIT)}
-                >
-                  <span>Next</span>
-                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                  Load more ({Math.max(0, total - users.length)} remaining)
                 </Button>
               </div>
             ) : null}
@@ -621,9 +618,10 @@ export function StaffUsersPage() {
               </div>
 
               {detailQuery.data.orders.length === 0 ? (
-                <p className="py-4 text-center text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-                  No pickup orders placed by this user yet.
-                </p>
+                <EmptyState
+                  title="No orders placed yet"
+                  message="Completed and active pickup or delivery orders from this customer will appear here."
+                />
               ) : (
                 <div className="space-y-2.5">
                   {detailQuery.data.orders.map((order) => (
