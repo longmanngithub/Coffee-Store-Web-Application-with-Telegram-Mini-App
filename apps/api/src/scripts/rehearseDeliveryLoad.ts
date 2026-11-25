@@ -10,9 +10,9 @@ import {
   driverLatestLocations,
   driverProfiles,
   driverTrackingDevices
-} from '../db/domain8DeliverySchema.js';
+} from '../db/deliveryLogisticsSchema.js';
 import { KAMPOT_MERCHANT_ID } from '../db/merchantsSchema.js';
-import { merchantMemberships, merchantRoles } from '../db/domain1Schema.js';
+import { merchantMemberships, merchantRoles } from '../db/platformTenancySchema.js';
 import { customers, orders, pickupLocations } from '../db/schema.js';
 import { hashTrackingDeviceSecret } from '../modules/delivery/driverOpsService.js';
 

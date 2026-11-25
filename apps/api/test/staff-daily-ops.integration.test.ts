@@ -36,9 +36,9 @@ import type {
 import { buildApp } from '../src/app.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import { createDb, type AppDb } from '../src/db/client.js';
-import { notificationDeliveries } from '../src/db/domain1Schema.js';
-import { posRegisterSessions } from '../src/db/domain3Schema.js';
-import { staffTimePunches } from '../src/db/domain6Schema.js';
+import { notificationDeliveries } from '../src/db/platformTenancySchema.js';
+import { posRegisterSessions } from '../src/db/operationsPosSchema.js';
+import { staffTimePunches } from '../src/db/staffOpsSchema.js';
 import { KAMPOT_MERCHANT_ID } from '../src/db/merchantsSchema.js';
 import { MIGRATIONS_DIR, runMigrations } from '../src/db/migrate.js';
 import { customers, orders, payments, pickupLocations } from '../src/db/schema.js';

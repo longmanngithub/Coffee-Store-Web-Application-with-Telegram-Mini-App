@@ -46,7 +46,7 @@ describe('Email/Password Auth Security', () => {
     expect(parsed.emailVerified).toBeUndefined();
   });
 
-  it('locks out email+IP after 5 consecutive failed logins and clears on success', () => {
+  it('locks out email+IP after 5 consecutive failed logins and clears on success', async () => {
     const guard = new AuthRateLimitGuard({
       maxFailedLogins: 5,
       lockoutWindowMs: 15 * 60_000,
@@ -55,53 +55,53 @@ describe('Email/Password Auth Security', () => {
     const now = 1_700_000_000_000;
 
     for (let i = 0; i < 4; i++) {
-      guard.recordLoginFailure('maya@example.com', '1.2.3.4', now + i * 1000);
-      expect(guard.checkLoginLockout('maya@example.com', '1.2.3.4', now + i * 1000).locked).toBe(false);
+      await guard.recordLoginFailure('maya@example.com', '1.2.3.4', now + i * 1000);
+      expect((await guard.checkLoginLockout('maya@example.com', '1.2.3.4', now + i * 1000)).locked).toBe(false);
     }
 
-    guard.recordLoginFailure('maya@example.com', '1.2.3.4', now + 5000);
-    const locked = guard.checkLoginLockout('maya@example.com', '1.2.3.4', now + 6000);
+    await guard.recordLoginFailure('maya@example.com', '1.2.3.4', now + 5000);
+    const locked = await guard.checkLoginLockout('maya@example.com', '1.2.3.4', now + 6000);
     expect(locked.locked).toBe(true);
     if (locked.locked) {
       expect(locked.retryAfterSeconds).toBeGreaterThan(0);
     }
 
     // Different email on same IP is not locked out
-    expect(guard.checkLoginLockout('other@example.com', '1.2.3.4', now + 6000).locked).toBe(false);
+    expect((await guard.checkLoginLockout('other@example.com', '1.2.3.4', now + 6000)).locked).toBe(false);
 
     // Clearing resets lockout
-    guard.clearLoginFailures('maya@example.com', '1.2.3.4');
-    expect(guard.checkLoginLockout('maya@example.com', '1.2.3.4', now + 7000).locked).toBe(false);
+    await guard.clearLoginFailures('maya@example.com', '1.2.3.4');
+    expect((await guard.checkLoginLockout('maya@example.com', '1.2.3.4', now + 7000)).locked).toBe(false);
   });
 
-  it('enforces per-IP burst rate limits on sign-up and sign-in endpoints', () => {
+  it('enforces per-IP burst rate limits on sign-up and sign-in endpoints', async () => {
     const guard = new AuthRateLimitGuard({
       signUpLimitPerWindow: 2,
       signUpWindowMs: 60_000
     });
     const now = 1_700_000_000_000;
 
-    expect(guard.checkEndpointRateLimit('sign-up', '9.8.7.6', now).allowed).toBe(true);
-    expect(guard.checkEndpointRateLimit('sign-up', '9.8.7.6', now + 100).allowed).toBe(true);
-    const blocked = guard.checkEndpointRateLimit('sign-up', '9.8.7.6', now + 200);
+    expect((await guard.checkEndpointRateLimit('sign-up', '9.8.7.6', now)).allowed).toBe(true);
+    expect((await guard.checkEndpointRateLimit('sign-up', '9.8.7.6', now + 100)).allowed).toBe(true);
+    const blocked = await guard.checkEndpointRateLimit('sign-up', '9.8.7.6', now + 200);
     expect(blocked.allowed).toBe(false);
 
     // Resets after window passes
-    expect(guard.checkEndpointRateLimit('sign-up', '9.8.7.6', now + 61_000).allowed).toBe(true);
+    expect((await guard.checkEndpointRateLimit('sign-up', '9.8.7.6', now + 61_000)).allowed).toBe(true);
   });
 
-  it('prevents Telegram widget hash replay within TTL and rate limits link redemption', () => {
+  it('prevents Telegram widget hash replay within TTL and rate limits link redemption', async () => {
     const guard = new AuthRateLimitGuard();
     const now = 1_700_000_000_000;
     const hash = 'a'.repeat(64);
 
-    expect(guard.consumeOneTimeHash(hash, 300, now)).toBe(true);
-    expect(guard.consumeOneTimeHash(hash, 300, now + 10_000)).toBe(false);
-    expect(guard.consumeOneTimeHash(hash, 300, now + 301_000)).toBe(true);
+    expect(await guard.consumeOneTimeHash(hash, 300, now)).toBe(true);
+    expect(await guard.consumeOneTimeHash(hash, 300, now + 10_000)).toBe(false);
+    expect(await guard.consumeOneTimeHash(hash, 300, now + 301_000)).toBe(true);
 
     for (let i = 0; i < 5; i++) {
-      expect(guard.checkEndpointRateLimit('link-redeem', 'user-1', now + i * 100).allowed).toBe(true);
+      expect((await guard.checkEndpointRateLimit('link-redeem', 'user-1', now + i * 100)).allowed).toBe(true);
     }
-    expect(guard.checkEndpointRateLimit('link-redeem', 'user-1', now + 600).allowed).toBe(false);
+    expect((await guard.checkEndpointRateLimit('link-redeem', 'user-1', now + 600)).allowed).toBe(false);
   });
 });

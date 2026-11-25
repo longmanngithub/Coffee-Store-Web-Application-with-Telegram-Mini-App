@@ -13,7 +13,7 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { reconcileDomain1State, ensureMerchantSystemRoles } from '../../db/backfillDomain1.js';
+import { reconcileDomain1State, ensureMerchantSystemRoles } from '../../db/backfillPlatformTenancy.js';
 import {
   auditLogs,
   merchantApplications,
@@ -21,7 +21,7 @@ import {
   merchantMemberships,
   merchantSubscriptions,
   saasPlans
-} from '../../db/domain1Schema.js';
+} from '../../db/platformTenancySchema.js';
 import { merchants } from '../../db/merchantsSchema.js';
 import {
   authAccounts,

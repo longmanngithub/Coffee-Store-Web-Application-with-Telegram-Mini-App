@@ -8,6 +8,7 @@ import {
   type TemperatureMode
 } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
+import { Checkbox } from '../../design-system/FormControls.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError, type StaffMenuResponse } from '../../lib/apiClient.js';
 
@@ -402,23 +403,20 @@ export function OptionCatalogEditor({
               <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                 <div className="flex min-w-0 flex-1 items-center gap-2.5">
                   {mode === 'drink' && onChangeGroupConfig ? (
-                    <label className="inline-flex min-h-[44px] items-center gap-2.5 text-[0.9375rem] font-bold cursor-pointer sm:min-h-[36px]">
-                      <input
-                        type="checkbox"
-                        checked={enabled}
-                        disabled={locked}
-                        className="h-5 w-5 accent-[#007A3D]"
-                        onChange={() =>
-                          onChangeGroupConfig(grp.id, {
-                            ...cfg,
-                            enabled: !cfg.enabled,
-                            defaultOptionValueId:
-                              cfg.defaultOptionValueId ?? getRealWorldDefaultValueId(grp)
-                          })
-                        }
-                      />
-                      <span className="truncate">{grp.name}</span>
-                    </label>
+                    <Checkbox
+                      checked={enabled}
+                      disabled={locked}
+                      label={<span className="font-bold">{grp.name}</span>}
+                      onChange={() =>
+                        onChangeGroupConfig(grp.id, {
+                          ...cfg,
+                          enabled: !cfg.enabled,
+                          defaultOptionValueId:
+                            cfg.defaultOptionValueId ?? getRealWorldDefaultValueId(grp)
+                        })
+                      }
+                      className="items-center"
+                    />
                   ) : (
                     <span className="text-[0.9375rem] font-bold">{grp.name}</span>
                   )}

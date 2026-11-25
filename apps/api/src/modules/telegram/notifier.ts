@@ -1,4 +1,5 @@
 import { formatUsdCents } from '@coffee/shared';
+import { NotificationProviderError } from '../notifications/providerErrors.js';
 
 export type NotifiableOrderStatus =
   | 'paid'
@@ -48,6 +49,7 @@ export interface OrderNotificationPayload {
   items?: OrderNotificationItem[];
   cancelReason?: string | null;
   appBaseUrl?: string;
+  throwOnError?: boolean;
 }
 
 export interface TelegramNotificationResult {
@@ -65,6 +67,7 @@ export interface OrderIssueAlertPayload {
   pickupAddress?: string | null;
   message: string;
   appBaseUrl?: string;
+  throwOnError?: boolean;
 }
 
 export interface TelegramNotifier {
@@ -379,16 +382,43 @@ export class DefaultTelegramNotifier implements TelegramNotifier {
           { status: res.status, description: body?.description, orderNumber: payload.orderNumber },
           'Telegram sendMessage returned non-OK status'
         );
+        if (payload.throwOnError) {
+          const isTransient = res.status === 429 || res.status >= 500;
+          throw new NotificationProviderError(
+            body?.description || `Telegram sendMessage failed (${res.status})`,
+            {
+              transient: isTransient,
+              statusCode: res.status,
+              providerCode: `TELEGRAM_${res.status}`
+            }
+          );
+        }
         return { messageId: null };
       }
 
       const messageId = typeof body.result?.message_id === 'number' ? body.result.message_id : null;
       return { messageId };
     } catch (err) {
+      if (err instanceof NotificationProviderError) {
+        throw err;
+      }
       this.logger.warn(
         { err, orderNumber: payload.orderNumber },
         'Telegram sendMessage failed (ignored best-effort)'
       );
+      if (payload.throwOnError) {
+        const isTimeout =
+          err instanceof Error &&
+          (err.name === 'AbortError' || err.name === 'TimeoutError' || /timeout|aborted/i.test(err.message));
+        throw new NotificationProviderError(
+          err instanceof Error ? err.message : 'Telegram sendMessage network error',
+          {
+            transient: true,
+            ambiguousTimeout: isTimeout,
+            providerCode: isTimeout ? 'TELEGRAM_TIMEOUT' : 'TELEGRAM_NETWORK'
+          }
+        );
+      }
       return { messageId: null };
     }
   }
@@ -454,12 +484,39 @@ export class DefaultTelegramNotifier implements TelegramNotifier {
           },
           'Telegram editMessageText returned non-OK status'
         );
+        if (payload.throwOnError) {
+          const isTransient = res.status === 429 || res.status >= 500;
+          throw new NotificationProviderError(
+            description || `Telegram editMessageText failed (${res.status})`,
+            {
+              transient: isTransient,
+              statusCode: res.status,
+              providerCode: `TELEGRAM_${res.status}`
+            }
+          );
+        }
         return { messageId: payload.existingMessageId };
       } catch (err) {
+        if (err instanceof NotificationProviderError) {
+          throw err;
+        }
         this.logger.warn(
           { err, orderNumber: payload.orderNumber, existingMessageId: payload.existingMessageId },
           'Telegram editMessageText failed (ignored best-effort)'
         );
+        if (payload.throwOnError) {
+          const isTimeout =
+            err instanceof Error &&
+            (err.name === 'AbortError' || err.name === 'TimeoutError' || /timeout|aborted/i.test(err.message));
+          throw new NotificationProviderError(
+            err instanceof Error ? err.message : 'Telegram editMessageText network error',
+            {
+              transient: true,
+              ambiguousTimeout: isTimeout,
+              providerCode: isTimeout ? 'TELEGRAM_TIMEOUT' : 'TELEGRAM_NETWORK'
+            }
+          );
+        }
         return { messageId: payload.existingMessageId };
       }
     }
@@ -505,7 +562,8 @@ export class DefaultTelegramNotifier implements TelegramNotifier {
         telegramUserId: payload.telegramUserId,
         allowsWriteToPm: payload.allowsWriteToPm,
         orderNumber: payload.orderNumber,
-        status: 'paid'
+        status: 'paid',
+        throwOnError: payload.throwOnError
       },
       lines.join('\n'),
       replyMarkup

@@ -1,13 +1,91 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Building2, Download, KeyRound, Monitor, Trash2 } from 'lucide-react';
-import { useState } from 'react';
-import { Link } from 'react-router';
+import {
+  Download,
+  Globe,
+  KeyRound,
+  Laptop,
+  Smartphone,
+  Terminal,
+  Trash2
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
 import type { CustomerDto, MarketingConsentStatus, MfaSetupDto } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 
-export function Domain1AccountPanels({
+function parseDeviceSummary(userAgent: string | null | undefined): {
+  label: string;
+  kind: 'mobile' | 'desktop' | 'cli' | 'browser';
+} {
+  const ua = (userAgent ?? '').trim();
+  if (!ua) return { label: 'Unknown Browser', kind: 'browser' };
+
+  if (/^(curl|httpie|postman|insomnia|undici|node-fetch)/i.test(ua)) {
+    const client = ua.split(/[\/\s]/)[0] ?? 'CLI';
+    return { label: `${client} Client`, kind: 'cli' };
+  }
+
+  let os = '';
+  let kind: 'mobile' | 'desktop' | 'cli' | 'browser' = 'desktop';
+  if (/iPhone/i.test(ua)) {
+    os = 'iPhone';
+    kind = 'mobile';
+  } else if (/iPad/i.test(ua)) {
+    os = 'iPad';
+    kind = 'mobile';
+  } else if (/Android/i.test(ua)) {
+    os = 'Android';
+    kind = 'mobile';
+  } else if (/Mac OS X|Macintosh/i.test(ua)) {
+    os = 'Mac';
+  } else if (/Windows/i.test(ua)) {
+    os = 'Windows';
+  } else if (/Linux/i.test(ua)) {
+    os = 'Linux';
+  }
+
+  let browser = 'Browser';
+  if (/HeadlessChrome/i.test(ua)) browser = 'Chrome (Headless)';
+  else if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/Chrome\//i.test(ua)) browser = 'Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua)) browser = 'Safari';
+  else if (/Telegram/i.test(ua)) {
+    browser = 'Telegram';
+    kind = 'mobile';
+  }
+
+  return {
+    label: os ? `${browser} on ${os}` : browser,
+    kind
+  };
+}
+
+function SessionDeviceIcon({ kind }: { kind: 'mobile' | 'desktop' | 'cli' | 'browser' }) {
+  const Icon =
+    kind === 'mobile'
+      ? Smartphone
+      : kind === 'cli'
+        ? Terminal
+        : kind === 'desktop'
+          ? Laptop
+          : Globe;
+  return (
+    <span
+      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+      style={{
+        backgroundColor: 'var(--bg-subtle)',
+        color: 'var(--text-secondary)'
+      }}
+      aria-hidden="true"
+    >
+      <Icon className="h-5 w-5" />
+    </span>
+  );
+}
+
+export function AccountSecurityAndPrivacyPanels({
   customer,
   onRefreshCustomer
 }: {
@@ -58,11 +136,16 @@ export function Domain1AccountPanels({
     }
   });
 
-  const revokeSessionMutation = useMutation({
-    mutationFn: (sessionId: string) => api.auth.revokeSession(sessionId),
-    onSuccess: () => {
-      showToast('Session revoked.', 'neutral');
+  const revokeSessionsMutation = useMutation({
+    mutationFn: async (sessionIds: string[]) => {
+      await Promise.all(sessionIds.map((id) => api.auth.revokeSession(id)));
+    },
+    onSuccess: (_res, sessionIds) => {
+      showToast(sessionIds.length > 1 ? `Revoked ${sessionIds.length} sessions.` : 'Session revoked.', 'neutral');
       void queryClient.invalidateQueries({ queryKey: ['auth-sessions'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to revoke session(s).', 'error');
     }
   });
 
@@ -108,43 +191,54 @@ export function Domain1AccountPanels({
   });
 
   const consentStatus = privacyQuery.data?.marketingConsentStatus ?? customer.marketingConsentStatus ?? 'not_asked';
-  const kampotMemberships = (customer.merchantMemberships ?? []).filter(
-    (m) => m.merchantSlug === 'kampot-coffee'
-  );
+
+  const groupedSessions = useMemo(() => {
+    const raw = sessionsQuery.data?.sessions ?? [];
+    const current = raw.filter((s) => s.isCurrent);
+    const others = raw.filter((s) => !s.isCurrent);
+
+    const groups = new Map<
+      string,
+      {
+        key: string;
+        label: string;
+        kind: 'mobile' | 'desktop' | 'cli' | 'browser';
+        ipAddress: string | null;
+        latestCreatedAt: string;
+        sessionIds: string[];
+      }
+    >();
+
+    for (const s of others) {
+      const device = parseDeviceSummary(s.userAgent);
+      const groupKey = `${device.label}|${s.ipAddress ?? ''}`;
+      const existing = groups.get(groupKey);
+      if (existing) {
+        existing.sessionIds.push(s.id);
+        if (s.createdAt > existing.latestCreatedAt) {
+          existing.latestCreatedAt = s.createdAt;
+        }
+      } else {
+        groups.set(groupKey, {
+          key: groupKey,
+          label: device.label,
+          kind: device.kind,
+          ipAddress: s.ipAddress,
+          latestCreatedAt: s.createdAt,
+          sessionIds: [s.id]
+        });
+      }
+    }
+
+    return {
+      current,
+      otherGroups: Array.from(groups.values()),
+      totalOtherCount: others.length
+    };
+  }, [sessionsQuery.data?.sessions]);
 
   return (
     <div className="space-y-6">
-      {/* Kampot Coffee Staff Access */}
-      {kampotMemberships.length > 0 ? (
-        <section aria-label="Kampot Coffee staff access" className="space-y-2">
-          <div className="px-1 text-[0.75rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-            Kampot Coffee Staff Access
-          </div>
-          <div className="surface-card rounded-2xl p-4 space-y-2.5">
-            {kampotMemberships.map((m) => (
-              <div
-                key={m.membershipId}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <div>
-                  <div className="flex items-center gap-1.5 text-[0.875rem] font-semibold">
-                    <Building2 className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
-                    <span>{m.merchantName}</span>
-                  </div>
-                  <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                    Role: {m.roleName} · Scope: {m.branchScopeMode === 'all_branches' ? 'All branches' : `${m.branchIds.length} branch(es)`}
-                  </div>
-                </div>
-                <Link to="/staff/orders">
-                  <Button size="sm" variant="secondary">Staff Portal</Button>
-                </Link>
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
       {/* Two-Factor Authentication (TOTP MFA) */}
       {customer.hasWebAccount ? (
         <section aria-label="Two-factor authentication" className="space-y-2">
@@ -214,38 +308,106 @@ export function Domain1AccountPanels({
 
       {/* Active Sessions */}
       <section aria-label="Active sessions" className="space-y-2">
-        <div className="px-1 text-[0.75rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-          Active Sessions &amp; Devices
-        </div>
-        <div className="surface-card rounded-2xl p-4 space-y-2">
-          {(sessionsQuery.data?.sessions ?? []).map((s) => (
-            <div
-              key={s.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[0.8125rem]"
-              style={{ borderColor: 'var(--border-subtle)' }}
+        <div className="flex items-center justify-between gap-2 px-1">
+          <div className="text-[0.75rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+            Active Sessions &amp; Devices
+          </div>
+          {groupedSessions.totalOtherCount > 1 ? (
+            <button
+              type="button"
+              disabled={revokeSessionsMutation.isPending}
+              onClick={() =>
+                revokeSessionsMutation.mutate(
+                  groupedSessions.otherGroups.flatMap((g) => g.sessionIds)
+                )
+              }
+              className="text-[0.75rem] font-semibold hover:underline cursor-pointer disabled:opacity-50"
+              style={{ color: 'var(--signal-danger)' }}
             >
-              <div className="flex items-center gap-2">
-                <Monitor className="h-4 w-4" style={{ color: 'var(--text-secondary)' }} />
-                <div>
-                  <div className="font-semibold">
-                    {s.userAgent || 'Browser'} {s.isCurrent ? '(Current)' : ''}
-                  </div>
-                  <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                    Created {new Date(s.createdAt).toLocaleDateString()} · {s.ipAddress ?? 'IP private'}
+              Sign out other devices ({groupedSessions.totalOtherCount})
+            </button>
+          ) : null}
+        </div>
+        <div
+          className="surface-card overflow-hidden rounded-2xl divide-y"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          {groupedSessions.current.map((s) => {
+            const device = parseDeviceSummary(s.userAgent);
+            return (
+              <div
+                key={s.id}
+                className="flex items-center justify-between gap-3 px-4 py-3.5 text-[0.8125rem]"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <SessionDeviceIcon kind={device.kind} />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate font-semibold">{device.label}</span>
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--signal-ready-bg)',
+                          color: 'var(--signal-ready)'
+                        }}
+                      >
+                        This Device
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                      Signed in {new Date(s.createdAt).toLocaleDateString()} · {s.ipAddress ?? 'IP private'}
+                    </div>
                   </div>
                 </div>
               </div>
-              {!s.isCurrent ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => revokeSessionMutation.mutate(s.id)}
-                >
-                  Revoke
-                </Button>
-              ) : null}
+            );
+          })}
+
+          {groupedSessions.otherGroups.map((grp) => (
+            <div
+              key={grp.key}
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-[0.8125rem]"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                <SessionDeviceIcon kind={grp.kind} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate font-semibold">{grp.label}</span>
+                    {grp.sessionIds.length > 1 ? (
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold tabular-nums"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          color: 'var(--text-secondary)'
+                        }}
+                      >
+                        {grp.sessionIds.length} sessions
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                    Latest {new Date(grp.latestCreatedAt).toLocaleDateString()} · {grp.ipAddress ?? 'IP private'}
+                  </div>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={revokeSessionsMutation.isPending}
+                onClick={() => revokeSessionsMutation.mutate(grp.sessionIds)}
+              >
+                {grp.sessionIds.length > 1 ? `Revoke All (${grp.sessionIds.length})` : 'Revoke'}
+              </Button>
             </div>
           ))}
+
+          {groupedSessions.current.length === 0 && groupedSessions.otherGroups.length === 0 ? (
+            <div className="px-4 py-4 text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+              No active sessions recorded yet.
+            </div>
+          ) : null}
         </div>
       </section>
 

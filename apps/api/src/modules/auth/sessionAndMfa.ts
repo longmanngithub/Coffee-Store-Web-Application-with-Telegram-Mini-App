@@ -16,12 +16,13 @@ import {
   authRateLimits,
   emailOtpTokens,
   userMfaConfigs
-} from '../../db/domain1Schema.js';
+} from '../../db/platformTenancySchema.js';
 import { authSessions, authUsers, customers, sessions } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import type { EmailSender } from '../../lib/email.js';
 import { generateSessionToken, hashToken } from '../../lib/crypto.js';
 import { badRequest, unauthorized } from '../../lib/errors.js';
+import type { SharedRateLimitStore } from '../../lib/rateLimitStore.js';
 import { parseBody } from '../../lib/validation.js';
 import {
   createAuthMiddleware,
@@ -30,6 +31,7 @@ import {
 import { listUserMerchantMemberships } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { ensureMerchantCustomerRecord, requireActiveMerchant } from '../tenancy/resolver.js';
+import { rateLimitedError, rateLimitStoreUnavailableError } from './security.js';
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
@@ -188,9 +190,14 @@ export function registerDomain1AuthRoutes(
   db: AppDb,
   env: AppEnv,
   betterAuth: BetterAuthInstance,
-  emailSender?: EmailSender
+  emailSender?: EmailSender,
+  options: { enableRateLimit?: boolean; rateLimitStore?: SharedRateLimitStore } = {}
 ): void {
   const { authenticateCustomer } = createAuthMiddleware(db, env, betterAuth);
+  const rateLimitStore = options.rateLimitStore;
+  const authRateLimitEnabled = options.enableRateLimit !== false;
+  const failClosedOnStoreError =
+    env.NODE_ENV === 'production' || rateLimitStore?.backend === 'redis';
 
   // Guest checkout session creation (per-merchant customer link + 24h web cookie)
   fastify.post('/api/auth/guest', async (request, reply) => {
@@ -255,15 +262,39 @@ export function registerDomain1AuthRoutes(
   // Email 6-digit OTP send (login / recovery)
   fastify.post('/api/auth/otp/send', async (request, reply) => {
     const body = parseBody(emailOtpSendSchema, request.body);
-    const rate = await checkDbRateLimit(db, `otp-send:${body.email}`, 5, 10 * 60_000);
-    if (!rate.allowed) {
-      reply.header('Retry-After', String(rate.retryAfterSeconds));
-      return reply.code(429).send({
-        error: {
-          code: 'RATE_LIMITED',
-          message: 'Too many OTP requests. Please wait before trying again.'
+    if (authRateLimitEnabled) {
+      let rate: { allowed: boolean; retryAfterSeconds: number };
+      if (rateLimitStore) {
+        try {
+          const hit = await rateLimitStore.incrementWindow(
+            'auth-otp-send',
+            body.email.toLowerCase(),
+            10 * 60_000
+          );
+          rate =
+            hit.current > 5
+              ? { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil(hit.ttlMs / 1000)) }
+              : { allowed: true, retryAfterSeconds: 0 };
+        } catch (err) {
+          rateLimitStore.recordStoreError('auth:otp-send', err);
+          if (failClosedOnStoreError) {
+            throw rateLimitStoreUnavailableError();
+          }
+          rate = { allowed: true, retryAfterSeconds: 0 };
         }
-      });
+      } else {
+        rate = await checkDbRateLimit(db, `otp-send:${body.email}`, 5, 10 * 60_000);
+      }
+
+      if (!rate.allowed) {
+        reply.header('Retry-After', String(rate.retryAfterSeconds));
+        return reply.code(429).send({
+          error: {
+            code: 'RATE_LIMITED',
+            message: 'Too many OTP requests. Please wait before trying again.'
+          }
+        });
+      }
     }
 
     const code = String(crypto.randomInt(100000, 1000000));
@@ -302,6 +333,28 @@ export function registerDomain1AuthRoutes(
     if (!merchant) return;
     const body = parseBody(emailOtpVerifySchema, request.body);
 
+    if (authRateLimitEnabled && rateLimitStore) {
+      const clientIp = request.ip || 'unknown';
+      try {
+        const hit = await rateLimitStore.incrementWindow(
+          'auth-otp-verify',
+          `${body.email.toLowerCase()}|${clientIp}`,
+          10 * 60_000
+        );
+        if (hit.current > 15) {
+          const retryAfterSeconds = Math.max(1, Math.ceil(hit.ttlMs / 1000));
+          reply.header('Retry-After', String(retryAfterSeconds));
+          throw rateLimitedError(retryAfterSeconds, 'Too many OTP verification attempts.');
+        }
+      } catch (err) {
+        if (err instanceof Error && 'statusCode' in err) throw err;
+        rateLimitStore.recordStoreError('auth:otp-verify', err);
+        if (failClosedOnStoreError) {
+          throw rateLimitStoreUnavailableError();
+        }
+      }
+    }
+
     const now = new Date();
     const [tokenRow] = await db
       .select()
@@ -329,10 +382,15 @@ export function registerDomain1AuthRoutes(
       throw unauthorized('OTP_INVALID_OR_EXPIRED', 'Verification code is invalid or has expired.');
     }
 
-    await db
+    const [consumedToken] = await db
       .update(emailOtpTokens)
       .set({ consumedAt: now })
-      .where(eq(emailOtpTokens.id, tokenRow.id));
+      .where(and(eq(emailOtpTokens.id, tokenRow.id), isNull(emailOtpTokens.consumedAt)))
+      .returning({ id: emailOtpTokens.id });
+
+    if (!consumedToken) {
+      throw unauthorized('OTP_INVALID_OR_EXPIRED', 'Verification code is invalid or has expired.');
+    }
 
     let [user] = await db
       .select()

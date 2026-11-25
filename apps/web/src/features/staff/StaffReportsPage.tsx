@@ -25,6 +25,7 @@ import {
   type ReportingTabKey,
   type SalesAndPaymentsReportDto
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
@@ -205,7 +206,7 @@ export function StaffReportsPage() {
 
   if (availableTabs.length === 0) {
     return (
-      <div className="mx-auto w-full max-w-6xl space-y-6">
+      <div className="w-full space-y-6">
         <ErrorBanner
           title="Reporting access restricted"
           message="Your role lacks reporting permissions (reports.revenue.read, orders.read, catalog.read, or operational permissions)."
@@ -248,7 +249,7 @@ export function StaffReportsPage() {
     null;
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
+    <div className="w-full space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -376,26 +377,20 @@ export function StaffReportsPage() {
           >
             {t('reports.filter.branch')}
           </label>
-          <select
+          <AnimatedSelect
             id="reports-branch-select"
+            size="sm"
+            searchable
+            aria-label={t('reports.filter.branch')}
             value={effectiveBranchId ?? ''}
-            onChange={(e) => setSelectedBranchId(e.target.value)}
-            className="min-h-[36px] rounded-xl border px-3 text-[0.8125rem] font-medium"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-primary)'
-            }}
-          >
-            {staff?.branchScopeMode !== 'selected_branches' ? (
-              <option value="">{t('reports.filter.all_branches')}</option>
-            ) : null}
-            {accessibleBranches.map((loc) => (
-              <option key={loc.id} value={loc.id}>
-                {loc.name}
-              </option>
-            ))}
-          </select>
+            onChange={setSelectedBranchId}
+            options={[
+              ...(staff?.branchScopeMode !== 'selected_branches'
+                ? [{ value: '', label: t('reports.filter.all_branches') }]
+                : []),
+              ...accessibleBranches.map((loc) => ({ value: loc.id, label: loc.name }))
+            ]}
+          />
         </div>
 
         <div className="flex flex-col gap-1">

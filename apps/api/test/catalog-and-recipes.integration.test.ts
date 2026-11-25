@@ -19,7 +19,7 @@ import type {
 import { buildApp } from '../src/app.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import { createDb, type AppDb } from '../src/db/client.js';
-import { merchantCustomDomains } from '../src/db/domain2Schema.js';
+import { merchantCustomDomains } from '../src/db/catalogRecipesSchema.js';
 import { KAMPOT_MERCHANT_ID, merchants } from '../src/db/merchantsSchema.js';
 import { MIGRATIONS_DIR, runMigrations } from '../src/db/migrate.js';
 import { seedDatabase } from '../src/db/seed.js';

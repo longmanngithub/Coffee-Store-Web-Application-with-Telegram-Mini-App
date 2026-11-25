@@ -458,16 +458,41 @@ describe('Domain 4 Staff Inventory, Procurement & Equipment UI', () => {
     });
     vi.spyOn(api.staffInventory, 'listWaste').mockResolvedValue({ wasteRecords: mockWaste });
     vi.spyOn(api.staffInventory, 'usageAndYieldReport').mockResolvedValue({ report: mockUsageReport });
-    vi.spyOn(api.staffEquipment, 'getOverview').mockResolvedValue({ overview: mockEquipmentOverview });
-    const simSpy = vi.spyOn(api.staffEquipment, 'simulate').mockResolvedValue({
-      scenario: 'outage',
-      processingOutcome: 'applied',
-      idempotentReplay: false,
-      overview: mockEquipmentOverview
-    });
-    const overrideSpy = vi.spyOn(api.staffEquipment, 'setManualOverride').mockResolvedValue({
-      overview: mockEquipmentOverview
-    });
+    vi.spyOn(api.staffMenu, 'list').mockResolvedValue({
+      categories: [{ id: 'cat-1', slug: 'espresso', name: 'Espresso', sortOrder: 1 }],
+      products: [
+        {
+          id: 'prod-latte',
+          categoryId: 'cat-1',
+          categoryName: 'Espresso',
+          slug: 'iced-latte',
+          name: 'Iced Latte',
+          description: 'Espresso & steamed milk',
+          imagePath: null,
+          basePriceCents: 450,
+          temperatureMode: 'iced_only',
+          isAvailable: true,
+          isArchived: false,
+          sortOrder: 1,
+          requiredEquipmentCodes: [],
+          optionGroups: [],
+          recipeItems: [
+            {
+              ingredientCode: 'espresso_beans',
+              ingredientName: 'Kampot Espresso Beans',
+              unit: 'g',
+              quantityPerUnit: 18,
+              sortOrder: 0
+            }
+          ]
+        }
+      ],
+      optionGroups: [],
+      locations: []
+    } as never);
+    const updateProductSpy = vi
+      .spyOn(api.staffMenu, 'updateProduct')
+      .mockResolvedValue({ product: {} as never });
 
     const user = userEvent.setup();
     render(wrapUi(<StaffInventoryPage />));
@@ -500,26 +525,14 @@ describe('Domain 4 Staff Inventory, Procurement & Equipment UI', () => {
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     expect(approveCountSpy).toHaveBeenCalledWith('cnt-1', { decision: 'approve' });
 
-    // Equipment & Telemetry tab
-    await user.click(screen.getByRole('tab', { name: /Equipment & Telemetry/i }));
-    expect(
-      await screen.findByText(/Telemetry Simulator Mode — Live Hardware Unverified/i)
-    ).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /Simulate outage/i }));
-    expect(simSpy).toHaveBeenCalledWith({
-      branchId: branchAId,
-      equipmentCode: 'espresso_machine',
-      scenario: 'outage'
-    });
-    await user.click(screen.getByRole('button', { name: /Force Operational/i }));
-    expect(overrideSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        branchId: branchAId,
-        equipmentCode: 'espresso_machine',
-        manualOverrideActive: true,
-        isOperational: true
-      })
-    );
+    // Equipment & Telemetry removed; verify Recipes & Availability tab works
+    expect(screen.queryByRole('tab', { name: /Equipment & Telemetry/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /Recipes & Availability/i }));
+    expect(await screen.findByText(/Iced Latte/i)).toBeInTheDocument();
+    expect(screen.getByText(/espresso_beans/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Edit Recipe/i }));
+    await user.click(screen.getByRole('button', { name: /Save Recipe/i }));
+    expect(updateProductSpy).toHaveBeenCalledTimes(1);
   });
 
   it('shows equipment telemetry source and quick inventory link on StaffAvailabilityPage', async () => {
@@ -560,9 +573,10 @@ describe('Domain 4 Staff Inventory, Procurement & Equipment UI', () => {
     render(wrapUi(<StaffAvailabilityPage />));
 
     const branchSelect = await screen.findByLabelText('Branch scope');
-    await user.selectOptions(branchSelect, branchAId);
+    await user.click(branchSelect);
+    await user.click(await screen.findByRole('option', { name: /Kampot Coffee — BKK1 Flagship/i }));
 
-    expect(await screen.findByText(/Open Inventory & Equipment Console/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Open Inventory & Stock Console/i)).toBeInTheDocument();
     expect(screen.getByText(/Source: simulator/i)).toBeInTheDocument();
   });
 

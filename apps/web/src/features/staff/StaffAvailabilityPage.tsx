@@ -16,6 +16,7 @@ import { SoldOutBadge } from '../../design-system/StatusBadge.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfiniteScroll.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import { useOptionalStaffBranch } from './StaffBranchContext.js';
 import {
   broadcastInventoryAndAvailabilityChange,
   invalidateInventoryAndAvailabilityQueries,
@@ -43,11 +44,17 @@ export function StaffAvailabilityPage() {
   const qc = useQueryClient();
   const { showToast } = useToast();
 
+  const staffBranch = useOptionalStaffBranch();
+  const accessibleBranches = staffBranch?.branches ?? [];
+  const workspaceBranchId = staffBranch?.activeBranchId ?? '';
+  const isBranchLocked = staffBranch?.isLocked ?? false;
   const [selectedBranchId, setSelectedBranchId] = useState<string>('all');
   const [filterMode, setFilterMode] = useState<'all' | 'sold_out'>('all');
   const [searchTerm, setSearchTerm] = useState('');
 
-  const activeBranchParam = selectedBranchId === 'all' ? undefined : selectedBranchId;
+  const effectiveBranchId = isBranchLocked ? workspaceBranchId : selectedBranchId;
+  const activeBranchParam =
+    effectiveBranchId === 'all' || !effectiveBranchId ? undefined : effectiveBranchId;
   useInventoryLiveSync(true, activeBranchParam);
 
   const staffMenuQuery = useQuery({
@@ -254,7 +261,7 @@ export function StaffAvailabilityPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
+    <div className="w-full space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -274,11 +281,12 @@ export function StaffAvailabilityPage() {
             <div className="w-full sm:w-56">
               <SelectField
                 aria-label="Branch scope"
-                value={selectedBranchId}
+                disabled={isBranchLocked}
+                value={effectiveBranchId}
                 onChange={(e) => setSelectedBranchId(e.target.value)}
               >
-                <option value="all">All Branches (Global Menu)</option>
-                {locations.map((loc) => (
+                {!isBranchLocked ? <option value="all">All Branches (Global Menu)</option> : null}
+                {(isBranchLocked ? accessibleBranches : locations).map((loc) => (
                   <option key={loc.id} value={loc.id}>
                     {loc.name}
                   </option>
@@ -682,7 +690,7 @@ function PilotAvailabilityPanel({ branchId }: { branchId: string }) {
               color: 'var(--text-primary)'
             }}
           >
-            Open Inventory & Equipment Console
+            Open Inventory &amp; Stock Console
           </Link>
           <button
             type="button"

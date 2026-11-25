@@ -1,18 +1,21 @@
+import * as Dialog from '@radix-ui/react-dialog';
 import * as maplibregl from 'maplibre-gl';
 import {
+  AlertTriangle,
   Bookmark,
   Check,
+  ChevronDown,
+  ChevronUp,
   Crosshair,
   MapPin,
-  Plus,
   Trash2,
-  AlertTriangle
+  X
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { CustomerDeliveryAddressDto } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
-import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { Checkbox } from '../../design-system/FormControls.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { useI18n } from '../../lib/i18n.js';
 import { ensureMapLibreWorker, OPENFREEMAP_STYLE_URL } from '../map/openFreeMap.js';
@@ -82,7 +85,12 @@ export function DeliveryAddressPickerModal({
   const [locError, setLocError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const [mapContainer, setMapContainer] = useState<HTMLDivElement | null>(null);
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const [sheetDragOffsetY, setSheetDragOffsetY] = useState(0);
+  const [isDraggingSheet, setIsDraggingSheet] = useState(false);
+  const dragStartYRef = useRef<number | null>(null);
+  const didSwipeRef = useRef(false);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markerRef = useRef<maplibregl.Marker | null>(null);
 
@@ -94,6 +102,7 @@ export function DeliveryAddressPickerModal({
 
   useEffect(() => {
     if (!open) return;
+    setDetailsExpanded(false);
     if (initialValue) {
       setSavedAddressId(initialValue.savedAddressId);
       setLabel(initialValue.label || 'Home');
@@ -120,8 +129,8 @@ export function DeliveryAddressPickerModal({
   }, [open, initialValue, defaultPhone, defaultRecipientName]);
 
   useEffect(() => {
-    if (!open || !mapContainerRef.current) return;
-    const container = mapContainerRef.current;
+    if (!open || !mapContainer) return;
+    const container = mapContainer;
 
     const startLat = latitude ?? PHNOM_PENH_DEFAULT.lat;
     const startLng = longitude ?? PHNOM_PENH_DEFAULT.lng;
@@ -135,6 +144,10 @@ export function DeliveryAddressPickerModal({
         center: [startLng, startLat],
         zoom: 15,
         attributionControl: { compact: true }
+      });
+
+      map.on('load', () => {
+        map?.resize();
       });
 
       const marker = new maplibregl.Marker({
@@ -177,7 +190,7 @@ export function DeliveryAddressPickerModal({
     } catch {
       return undefined;
     }
-  }, [open]);
+  }, [open, mapContainer]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -272,6 +285,7 @@ export function DeliveryAddressPickerModal({
 
   function handleConfirmClick() {
     if (addressLine.trim().length < 3) {
+      setDetailsExpanded(true);
       setFormError(
         locale === 'km'
           ? 'សូមបញ្ចូលអាសយដ្ឋានដឹកជញ្ជូនយ៉ាងតិច ៣ តួអក្សរ។'
@@ -303,236 +317,416 @@ export function DeliveryAddressPickerModal({
   const savedList = addressesQuery.data ?? [];
   const hasPin = latitude !== null && longitude !== null;
 
+  useEffect(() => {
+    if (!open || !mapRef.current) return;
+    const tId = window.setTimeout(() => mapRef.current?.resize(), 220);
+    return () => window.clearTimeout(tId);
+  }, [open]);
+
+  function beginSheetDrag(clientY: number) {
+    dragStartYRef.current = clientY;
+    didSwipeRef.current = false;
+    setIsDraggingSheet(true);
+  }
+
+  function updateSheetDrag(clientY: number) {
+    if (dragStartYRef.current === null) return;
+    const deltaY = clientY - dragStartYRef.current;
+    if (Math.abs(deltaY) > 6) {
+      didSwipeRef.current = true;
+    }
+    const clamped = detailsExpanded
+      ? Math.max(-20, Math.min(200, deltaY))
+      : Math.max(-160, Math.min(24, deltaY));
+    setSheetDragOffsetY(clamped);
+  }
+
+  function finishSheetDrag(clientY?: number) {
+    if (dragStartYRef.current === null) return;
+    const deltaY = clientY !== undefined ? clientY - dragStartYRef.current : sheetDragOffsetY;
+    dragStartYRef.current = null;
+    setIsDraggingSheet(false);
+    setSheetDragOffsetY(0);
+    if (deltaY <= -36) {
+      setDetailsExpanded(true);
+    } else if (deltaY >= 36) {
+      setDetailsExpanded(false);
+    }
+  }
+
   return (
-    <ModalDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title={t('delivery.select_address')}
-      description={
-        locale === 'km'
-          ? 'ជ្រើសរើសទីតាំងលើផែនទី ឬបញ្ចូលអាសយដ្ឋានដោយផ្ទាល់សម្រាប់សេវាដឹកជញ្ជូន Kampot Coffee។'
-          : 'Drop a map pin or enter a typed address. Map pins verify zone coverage and straight-line delivery fees.'
-      }
-    >
-      <div className="space-y-4">
-        {/* Saved Addresses */}
-        {savedList.length > 0 ? (
-          <div className="space-y-2">
-            <div className="flex items-center gap-1.5 text-[0.75rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-              <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t('delivery.saved_addresses')}</span>
-            </div>
-            <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
-              {savedList.map((addr) => {
-                const selected = savedAddressId === addr.id;
-                return (
-                  <div
-                    key={addr.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border p-2.5"
-                    style={{
-                      backgroundColor: selected ? 'var(--accent-tint)' : 'var(--bg-canvas)',
-                      borderColor: selected ? 'var(--accent-primary)' : 'var(--border-subtle)'
-                    }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => applySavedAddress(addr)}
-                      className="min-h-[44px] flex-1 text-left cursor-pointer"
-                    >
-                      <div className="flex items-center gap-1.5 text-[0.875rem] font-bold">
-                        <span>{addr.label}</span>
-                        {selected ? (
-                          <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
-                        ) : null}
-                      </div>
-                      <div className="truncate text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                        {addr.addressLine}
-                        {addr.landmark ? ` · ${addr.landmark}` : ''}
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => deleteAddressMutation.mutate(addr.id)}
-                      aria-label={`Delete ${addr.label}`}
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg hover:opacity-80 cursor-pointer"
-                      style={{ color: 'var(--signal-danger)' }}
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="modal-overlay-blur fixed inset-0 z-40 bg-black/50" />
+        <Dialog.Content
+          className="fixed inset-0 z-50 h-dvh w-screen overflow-hidden outline-none md:inset-auto md:left-1/2 md:top-1/2 md:h-[min(88dvh,780px)] md:w-[min(96vw,960px)] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-3xl md:border md:shadow-2xl"
+          style={{
+            backgroundColor: 'var(--bg-canvas)',
+            borderColor: 'var(--border-subtle)'
+          }}
+        >
+          <Dialog.Description className="sr-only">
+            {locale === 'km'
+              ? 'ជ្រើសរើសទីតាំងលើផែនទី ឬបញ្ចូលអាសយដ្ឋានដោយផ្ទាល់សម្រាប់សេវាដឹកជញ្ជូន Kampot Coffee។'
+              : 'Drop a map pin or enter a typed address. Map pins verify zone coverage and straight-line delivery fees.'}
+          </Dialog.Description>
 
-        {/* Interactive OpenFreeMap Pin Picker */}
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[0.8125rem] font-semibold">
-              {hasPin
-                ? `Pinned: ${latitude!.toFixed(5)}, ${longitude!.toFixed(5)}`
-                : 'No map pin set (typed fallback)'}
-            </span>
-            <div className="flex items-center gap-2">
-              {hasPin ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLatitude(null);
-                    setLongitude(null);
-                    setSavedAddressId(null);
-                    markerRef.current?.remove();
-                  }}
-                  className="min-h-[44px] rounded-full border px-3 text-[0.75rem] font-semibold cursor-pointer"
-                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
-                >
-                  Clear Pin
-                </button>
-              ) : null}
-              <button
-                type="button"
-                disabled={locating}
-                onClick={handleLocateMe}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-3.5 text-[0.75rem] font-semibold cursor-pointer"
-                style={{ backgroundColor: 'var(--accent-tint)', color: 'var(--accent-primary)' }}
-              >
-                <Crosshair className={`h-3.5 w-3.5 ${locating ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span>{locating ? 'Locating…' : 'Use My Location'}</span>
-              </button>
-            </div>
-          </div>
-
-          <div
-            ref={mapContainerRef}
-            className="relative h-56 w-full overflow-hidden rounded-2xl border"
-            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-            aria-label="Phnom Penh delivery dropoff pin map"
-          />
-
-          {!hasPin ? (
+          {/* Static Full-Bleed Map Canvas (stays fixed in size behind overlay sheet) */}
+          <div className="absolute inset-0 h-full w-full">
             <div
-              role="status"
-              className="flex items-start gap-2 rounded-xl border p-2.5 text-[0.75rem]"
+              ref={setMapContainer}
+              className="h-full w-full"
+              style={{ backgroundColor: 'var(--bg-subtle)' }}
+              aria-label="Phnom Penh delivery dropoff pin map"
+            />
+          </div>
+
+          {/* Floating Top Apple Maps-style HUD Bar */}
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 z-20 p-3 sm:p-4"
+            style={{ paddingTop: 'calc(0.75rem + var(--safe-top))' }}
+          >
+            <div
+              className="pointer-events-auto flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3 py-2 backdrop-blur-xl shadow-lg"
               style={{
-                borderColor: 'var(--signal-preparing)',
-                backgroundColor: 'var(--bg-subtle)',
-                color: 'var(--signal-preparing)'
+                backgroundColor: 'color-mix(in srgb, var(--bg-surface) 88%, transparent)',
+                borderColor: 'var(--border-subtle)'
               }}
             >
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{t('delivery.pin_required_notice')}</span>
+              <div className="flex min-w-0 items-center gap-2">
+                <Dialog.Close asChild>
+                  <button
+                    type="button"
+                    aria-label="Close delivery map"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    <X className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                </Dialog.Close>
+                <div className="min-w-0">
+                  <Dialog.Title className="truncate font-display text-[0.9375rem] font-bold">
+                    {t('delivery.select_address')}
+                  </Dialog.Title>
+                  <div className="truncate text-[0.6875rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    {hasPin
+                      ? `Pin: ${latitude!.toFixed(5)}, ${longitude!.toFixed(5)} · Drag or tap map`
+                      : 'Tap anywhere on the map to drop your pin'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {hasPin ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLatitude(null);
+                      setLongitude(null);
+                      setSavedAddressId(null);
+                      markerRef.current?.remove();
+                    }}
+                    className="min-h-[38px] rounded-full border px-3 text-[0.75rem] font-semibold cursor-pointer"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-canvas)',
+                      color: 'var(--text-secondary)'
+                    }}
+                  >
+                    Clear Pin
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  disabled={locating}
+                  onClick={handleLocateMe}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-3.5 text-[0.75rem] font-semibold cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent-tint)', color: 'var(--accent-primary)' }}
+                >
+                  <Crosshair className={`h-3.5 w-3.5 ${locating ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>{locating ? 'Locating…' : 'Use My Location'}</span>
+                </button>
+              </div>
             </div>
-          ) : (
-            <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-              Tap or drag the orange pin to adjust your exact entrance.
-            </p>
-          )}
 
-          {locError ? (
-            <p className="text-[0.75rem]" style={{ color: 'var(--signal-danger)' }}>
-              {locError}
-            </p>
-          ) : null}
-        </div>
+            {/* Saved Addresses Quick Chips Bar */}
+            {savedList.length > 0 ? (
+              <div className="pointer-events-auto no-scrollbar mt-2.5 flex items-center gap-2 overflow-x-auto pb-1">
+                <span
+                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-[0.6875rem] font-bold uppercase tracking-wider backdrop-blur-xl"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--bg-surface) 88%, transparent)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)'
+                  }}
+                >
+                  <Bookmark className="h-3 w-3" aria-hidden="true" />
+                  <span>{t('delivery.saved_addresses')}</span>
+                </span>
+                {savedList.map((addr) => {
+                  const selected = savedAddressId === addr.id;
+                  return (
+                    <div
+                      key={addr.id}
+                      className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-full border pl-3 pr-1.5 backdrop-blur-xl shadow-sm"
+                      style={{
+                        backgroundColor: selected
+                          ? 'var(--accent-primary)'
+                          : 'color-mix(in srgb, var(--bg-surface) 90%, transparent)',
+                        borderColor: selected ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                        color: selected ? 'var(--on-accent)' : 'var(--text-primary)'
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => applySavedAddress(addr)}
+                        className="flex items-center gap-1.5 py-1 text-[0.75rem] font-bold cursor-pointer"
+                      >
+                        {selected ? <Check className="h-3 w-3 shrink-0" aria-hidden="true" /> : null}
+                        <span className="max-w-[160px] truncate">{addr.label}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteAddressMutation.mutate(addr.id)}
+                        aria-label={`Delete ${addr.label}`}
+                        className="flex h-7 w-7 items-center justify-center rounded-full opacity-75 hover:opacity-100 cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
 
-        {/* Typed Address Fallback & Instructions */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-[0.75rem] font-semibold">Address Label</label>
-            <input
-              type="text"
-              value={label}
-              onChange={(e) => {
-                setLabel(e.target.value);
-                setSavedAddressId(null);
-              }}
-              placeholder="Home, Office, Condo..."
-              className="w-full min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-            />
+            {!hasPin || locError ? (
+              <div className="pointer-events-auto mt-2 space-y-1.5">
+                {!hasPin ? (
+                  <div
+                    role="status"
+                    className="flex items-center gap-2 rounded-xl border px-3 py-2 text-[0.75rem] backdrop-blur-xl shadow-sm"
+                    style={{
+                      borderColor: 'var(--signal-preparing)',
+                      backgroundColor: 'color-mix(in srgb, var(--bg-surface) 92%, transparent)',
+                      color: 'var(--signal-preparing)'
+                    }}
+                  >
+                    <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{t('delivery.pin_required_notice')}</span>
+                  </div>
+                ) : null}
+                {locError ? (
+                  <div
+                    className="rounded-xl border px-3 py-2 text-[0.75rem] backdrop-blur-xl shadow-sm"
+                    style={{
+                      borderColor: 'var(--signal-danger)',
+                      backgroundColor: 'color-mix(in srgb, var(--bg-surface) 92%, transparent)',
+                      color: 'var(--signal-danger)'
+                    }}
+                  >
+                    {locError}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
-          <div>
-            <label className="mb-1 block text-[0.75rem] font-semibold">{t('delivery.landmark')}</label>
-            <input
-              type="text"
-              value={landmark}
-              onChange={(e) => {
-                setLandmark(e.target.value);
-                setSavedAddressId(null);
-              }}
-              placeholder="Near Brown Roastery / Red Gate"
-              className="w-full min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-            />
-          </div>
-        </div>
 
-        <div>
-          <label className="mb-1 block text-[0.75rem] font-semibold">
-            Street / Building / Room (Typed Address)
-          </label>
-          <input
-            type="text"
-            value={addressLine}
-            onChange={(e) => {
-              setAddressLine(e.target.value);
-              setSavedAddressId(null);
+          {/* Floating Swipeable Apple Bottom Sheet (overlays fixed map without resizing it) */}
+          <div
+            className="absolute inset-x-0 bottom-0 z-20 flex max-h-[82%] flex-col rounded-t-3xl border-t px-4 pt-2 shadow-2xl backdrop-blur-xl transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--bg-surface) 94%, transparent)',
+              borderColor: 'var(--border-subtle)',
+              paddingBottom: 'calc(0.95rem + var(--safe-bottom))',
+              transform: sheetDragOffsetY !== 0 ? `translateY(${sheetDragOffsetY}px)` : undefined,
+              transition: isDraggingSheet ? 'none' : undefined
             }}
-            placeholder="No. 42, Street 288, Boeng Keng Kang 1"
-            className="w-full min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-          />
-        </div>
-
-        <div>
-          <label className="mb-1 block text-[0.75rem] font-semibold">
-            {t('delivery.instructions')}
-          </label>
-          <textarea
-            rows={2}
-            value={deliveryInstructions}
-            onChange={(e) => {
-              setDeliveryInstructions(e.target.value);
-              setSavedAddressId(null);
-            }}
-            placeholder="Call on arrival, leave with security guard, gate code..."
-            className="w-full rounded-xl border p-3 text-[0.875rem]"
-            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-          />
-        </div>
-
-        {!savedAddressId ? (
-          <label className="flex min-h-[44px] items-center gap-2.5 text-[0.8125rem] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={saveForFuture}
-              onChange={(e) => setSaveForFuture(e.target.checked)}
-              className="h-4 w-4 accent-[#007A3D]"
-            />
-            <span>Save this delivery address to my account</span>
-          </label>
-        ) : null}
-
-        {formError ? (
-          <p className="text-[0.8125rem] font-medium" style={{ color: 'var(--signal-danger)' }}>
-            {formError}
-          </p>
-        ) : null}
-
-        <div className="flex flex-wrap justify-end gap-2 pt-1">
-          <Button variant="secondary" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button
-            loading={saveAddressMutation.isPending}
-            onClick={handleConfirmClick}
           >
-            <MapPin className="h-4 w-4" aria-hidden="true" />
-            <span>Confirm Delivery Location</span>
-          </Button>
-        </div>
-      </div>
-    </ModalDialog>
+            <button
+              type="button"
+              onTouchStart={(e) => {
+                if (e.touches[0]) beginSheetDrag(e.touches[0].clientY);
+              }}
+              onTouchMove={(e) => {
+                if (e.touches[0]) updateSheetDrag(e.touches[0].clientY);
+              }}
+              onTouchEnd={(e) => {
+                finishSheetDrag(e.changedTouches[0]?.clientY);
+              }}
+              onTouchCancel={() => finishSheetDrag()}
+              onPointerDown={(e) => {
+                if (e.pointerType === 'touch' || e.button !== 0) return;
+                beginSheetDrag(e.clientY);
+              }}
+              onPointerMove={(e) => {
+                if (e.pointerType === 'touch') return;
+                updateSheetDrag(e.clientY);
+              }}
+              onPointerUp={(e) => {
+                if (e.pointerType === 'touch') return;
+                finishSheetDrag(e.clientY);
+              }}
+              onPointerCancel={(e) => {
+                if (e.pointerType === 'touch') return;
+                finishSheetDrag();
+              }}
+              onClick={() => {
+                if (didSwipeRef.current) {
+                  didSwipeRef.current = false;
+                  return;
+                }
+                setDetailsExpanded((v) => !v);
+              }}
+              aria-expanded={detailsExpanded}
+              className="flex w-full touch-none select-none flex-col items-center gap-1.5 pb-2.5 cursor-grab active:cursor-grabbing"
+            >
+              <span
+                className="h-1.5 w-11 rounded-full transition-colors"
+                style={{ backgroundColor: 'var(--border-subtle)' }}
+                aria-hidden="true"
+              />
+              <div className="flex w-full items-center justify-between gap-2 text-left">
+                <div className="min-w-0">
+                  <div className="truncate text-[0.9375rem] font-bold">
+                    {addressLine.trim()
+                      ? `${label || 'Home'} · ${addressLine}`
+                      : 'Enter street, landmark & instructions'}
+                  </div>
+                  <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                    {detailsExpanded
+                      ? 'Swipe down or tap to minimize'
+                      : 'Swipe up or tap to edit address & delivery notes'}
+                  </div>
+                </div>
+                <span
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                  style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                >
+                  {detailsExpanded ? (
+                    <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </span>
+              </div>
+            </button>
+
+            <div
+              aria-hidden={!detailsExpanded}
+              className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                detailsExpanded
+                  ? 'grid-rows-[1fr] opacity-100'
+                  : 'pointer-events-none grid-rows-[0fr] opacity-0'
+              }`}
+            >
+              <div className="overflow-hidden">
+                <div
+                  className="max-h-[48dvh] space-y-3 overflow-y-auto border-t pb-3 pt-3"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[0.75rem] font-semibold">Address Label</label>
+                      <input
+                        type="text"
+                        tabIndex={detailsExpanded ? 0 : -1}
+                        value={label}
+                        onChange={(e) => {
+                          setLabel(e.target.value);
+                          setSavedAddressId(null);
+                        }}
+                        placeholder="Home, Office, Condo..."
+                        className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
+                        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[0.75rem] font-semibold">{t('delivery.landmark')}</label>
+                      <input
+                        type="text"
+                        tabIndex={detailsExpanded ? 0 : -1}
+                        value={landmark}
+                        onChange={(e) => {
+                          setLandmark(e.target.value);
+                          setSavedAddressId(null);
+                        }}
+                        placeholder="Near Brown Roastery / Red Gate"
+                        className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
+                        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[0.75rem] font-semibold">
+                      Street / Building / Room (Typed Address)
+                    </label>
+                    <input
+                      type="text"
+                      tabIndex={detailsExpanded ? 0 : -1}
+                      value={addressLine}
+                      onChange={(e) => {
+                        setAddressLine(e.target.value);
+                        setSavedAddressId(null);
+                      }}
+                      placeholder="No. 42, Street 288, Boeng Keng Kang 1"
+                      className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
+                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[0.75rem] font-semibold">
+                      {t('delivery.instructions')}
+                    </label>
+                    <textarea
+                      rows={2}
+                      tabIndex={detailsExpanded ? 0 : -1}
+                      value={deliveryInstructions}
+                      onChange={(e) => {
+                        setDeliveryInstructions(e.target.value);
+                        setSavedAddressId(null);
+                      }}
+                      placeholder="Call on arrival, leave with security guard, gate code..."
+                      className="w-full rounded-xl border p-3 text-[0.875rem]"
+                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                    />
+                  </div>
+
+                  {!savedAddressId ? (
+                    <Checkbox
+                      checked={saveForFuture}
+                      onChange={setSaveForFuture}
+                      label="Save this delivery address to my account"
+                      className="min-h-[40px] items-center"
+                    />
+                  ) : null}
+                </div>
+              </div>
+            </div>
+
+            {formError ? (
+              <p className="mb-2 text-[0.8125rem] font-medium" style={{ color: 'var(--signal-danger)' }}>
+                {formError}
+              </p>
+            ) : null}
+
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <Button variant="secondary" className="min-h-[46px]" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button
+                className="min-h-[46px] flex-1 sm:flex-initial"
+                loading={saveAddressMutation.isPending}
+                onClick={handleConfirmClick}
+              >
+                <MapPin className="h-4 w-4" aria-hidden="true" />
+                <span>Confirm Delivery Location</span>
+              </Button>
+            </div>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

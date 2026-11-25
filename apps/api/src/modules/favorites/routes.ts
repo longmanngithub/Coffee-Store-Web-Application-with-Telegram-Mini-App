@@ -6,7 +6,7 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { customerFavorites } from '../../db/domain2Schema.js';
+import { customerFavorites } from '../../db/catalogRecipesSchema.js';
 import { cartItemOptions, cartItems, carts, products } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { evaluateUnifiedProductAvailability } from '../../lib/availability.js';

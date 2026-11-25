@@ -18,13 +18,13 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { merchantMemberships, merchantRoles } from '../../db/domain1Schema.js';
+import { merchantMemberships, merchantRoles } from '../../db/platformTenancySchema.js';
 import {
   staffLeaveRequests,
   staffOpsPolicyConfigs,
   staffShiftSwapRequests,
   staffShifts
-} from '../../db/domain6Schema.js';
+} from '../../db/staffOpsSchema.js';
 import { pickupLocations } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import type { EmailSender } from '../../lib/email.js';

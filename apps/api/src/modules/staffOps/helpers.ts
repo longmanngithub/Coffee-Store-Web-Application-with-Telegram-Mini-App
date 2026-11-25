@@ -10,7 +10,7 @@ import {
   membershipBranchScopes,
   merchantMemberships,
   merchantRoles
-} from '../../db/domain1Schema.js';
+} from '../../db/platformTenancySchema.js';
 import {
   checklistTemplateVersions,
   checklistTemplates,
@@ -18,7 +18,7 @@ import {
   staffKioskCredentials,
   staffOpsPolicyConfigs,
   trainingModules
-} from '../../db/domain6Schema.js';
+} from '../../db/staffOpsSchema.js';
 import { KAMPOT_MERCHANT_ID } from '../../db/merchantsSchema.js';
 import { pickupLocations } from '../../db/schema.js';
 import { conflict, forbidden, notFound } from '../../lib/errors.js';

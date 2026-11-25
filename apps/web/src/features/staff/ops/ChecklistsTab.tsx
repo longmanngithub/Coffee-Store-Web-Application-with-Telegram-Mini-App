@@ -21,7 +21,9 @@ import {
   type ChecklistTemplateItemDef,
   type ChecklistType
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../../design-system/AnimatedSelect.js';
 import { EmptyState, SectionCard } from '../../../design-system/Feedback.js';
+import { Checkbox } from '../../../design-system/FormControls.js';
 import { ModalDialog } from '../../../design-system/ModalDialog.js';
 import { useToast } from '../../../design-system/ToastContext.js';
 import { api } from '../../../lib/apiClient.js';
@@ -515,20 +517,17 @@ export function ChecklistsTab({
       <SectionCard title="Daily Operating Checklists">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="Checklist template to start"
-              value={launchTplId}
-              onChange={(e) => setSelectedTplId(e.target.value)}
-              className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-            >
-              {templates.map((tpl) => (
-                <option key={tpl.id} value={tpl.id}>
-                  {locale === 'km' && tpl.titleKm ? tpl.titleKm : tpl.title} (v
-                  {tpl.latestVersion?.versionNumber ?? 1})
-                </option>
-              ))}
-            </select>
+            <div className="min-w-[240px]">
+              <AnimatedSelect
+                aria-label="Checklist template to start"
+                value={launchTplId}
+                onChange={setSelectedTplId}
+                options={templates.map((tpl) => ({
+                  value: tpl.id,
+                  label: `${locale === 'km' && tpl.titleKm ? tpl.titleKm : tpl.title} (v${tpl.latestVersion?.versionNumber ?? 1})`
+                }))}
+              />
+            </div>
             <button
               type="button"
               disabled={!activeBranchId || !launchTplId || launchRunMutation.isPending}
@@ -651,26 +650,22 @@ export function ChecklistsTab({
                       className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[0.8125rem]"
                       style={{ borderColor: 'var(--border-subtle)' }}
                     >
-                      <label className="inline-flex min-h-[44px] items-center gap-2.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={item.isCompleted}
-                          disabled={isLockedAfterCompleteOrReview}
-                          onChange={(e) =>
-                            toggleItemMutation.mutate({
-                              runId: run.id,
-                              itemKey: item.itemKey,
-                              isCompleted: e.target.checked
-                            })
-                          }
-                        />
-                        <span>
-                          {locale === 'km' && item.labelKmSnapshot
+                      <Checkbox
+                        checked={item.isCompleted}
+                        disabled={isLockedAfterCompleteOrReview}
+                        onChange={(checked) =>
+                          toggleItemMutation.mutate({
+                            runId: run.id,
+                            itemKey: item.itemKey,
+                            isCompleted: checked
+                          })
+                        }
+                        label={`${
+                          locale === 'km' && item.labelKmSnapshot
                             ? item.labelKmSnapshot
-                            : item.labelSnapshot}
-                          {item.requiresEvidence ? ' (Photo required)' : ''}
-                        </span>
-                      </label>
+                            : item.labelSnapshot
+                        }${item.requiresEvidence ? ' (Photo required)' : ''}`}
+                      />
                       <div className="flex items-center gap-2">
                         {item.evidenceUrl ? (
                           <PrivateEvidencePreview
@@ -846,39 +841,31 @@ export function ChecklistsTab({
                 <label htmlFor="tpl-type-select" className="mb-1 block text-[0.75rem] font-semibold">
                   Checklist type
                 </label>
-                <select
+                <AnimatedSelect
                   id="tpl-type-select"
                   aria-label="Checklist type"
                   value={tplType}
-                  onChange={(e) => setTplType(e.target.value as ChecklistType)}
-                  className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                >
-                  {CHECKLIST_TYPES.map((ct) => (
-                    <option key={ct} value={ct}>
-                      {ct.replace(/_/g, ' ')}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(v) => setTplType(v as ChecklistType)}
+                  options={CHECKLIST_TYPES.map((ct) => ({
+                    value: ct,
+                    label: ct.replace(/_/g, ' ')
+                  }))}
+                />
               </div>
               <div>
                 <label htmlFor="tpl-recurrence-select" className="mb-1 block text-[0.75rem] font-semibold">
                   Recurrence schedule
                 </label>
-                <select
+                <AnimatedSelect
                   id="tpl-recurrence-select"
                   aria-label="Recurrence schedule"
                   value={tplRecurrence}
-                  onChange={(e) => setTplRecurrence(e.target.value as ChecklistRecurrenceRule)}
-                  className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                >
-                  {CHECKLIST_RECURRENCE_RULES.map((rule) => (
-                    <option key={rule} value={rule}>
-                      {rule.replace(/_/g, ' ')}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(v) => setTplRecurrence(v as ChecklistRecurrenceRule)}
+                  options={CHECKLIST_RECURRENCE_RULES.map((rule) => ({
+                    value: rule,
+                    label: rule.replace(/_/g, ' ')
+                  }))}
+                />
               </div>
               <div>
                 <label htmlFor="tpl-due-time" className="mb-1 block text-[0.75rem] font-semibold">
@@ -894,23 +881,17 @@ export function ChecklistsTab({
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                 />
               </div>
-              <div className="flex flex-col justify-end gap-1 pb-1 text-[0.8125rem]">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={tplReqAck}
-                    onChange={(e) => setTplReqAck(e.target.checked)}
-                  />
-                  <span>Require SOP acknowledgment</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={tplReqReview}
-                    onChange={(e) => setTplReqReview(e.target.checked)}
-                  />
-                  <span>Require manager review</span>
-                </label>
+              <div className="flex flex-col justify-end gap-1.5 pb-1 text-[0.8125rem]">
+                <Checkbox
+                  checked={tplReqAck}
+                  onChange={setTplReqAck}
+                  label="Require SOP acknowledgment"
+                />
+                <Checkbox
+                  checked={tplReqReview}
+                  onChange={setTplReqReview}
+                  label="Require manager review"
+                />
               </div>
             </div>
 
@@ -985,16 +966,15 @@ export function ChecklistsTab({
                     className="min-h-[44px] rounded-xl border px-3 text-[0.875rem] sm:col-span-4"
                     style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                   />
-                  <label className="inline-flex min-h-[44px] items-center gap-1.5 text-[0.75rem] font-semibold cursor-pointer sm:col-span-2">
-                    <input
-                      type="checkbox"
+                  <div className="flex items-center sm:col-span-2">
+                    <Checkbox
                       checked={it.requiresEvidence}
-                      onChange={(e) =>
-                        updateBuilderItem(idx, { requiresEvidence: e.target.checked })
+                      onChange={(checked) =>
+                        updateBuilderItem(idx, { requiresEvidence: checked })
                       }
+                      label="Photo Req."
                     />
-                    <span>Photo Req.</span>
-                  </label>
+                  </div>
                   <button
                     type="button"
                     aria-label={`Remove item ${idx + 1}`}

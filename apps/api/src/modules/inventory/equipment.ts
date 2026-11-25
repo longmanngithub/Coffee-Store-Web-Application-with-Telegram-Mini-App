@@ -13,8 +13,8 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { branchEquipmentStatus } from '../../db/domain2Schema.js';
-import { equipmentTelemetryEvents } from '../../db/domain4Schema.js';
+import { branchEquipmentStatus } from '../../db/catalogRecipesSchema.js';
+import { equipmentTelemetryEvents } from '../../db/inventoryProcurementSchema.js';
 import { pickupLocations, products } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { conflict, notFound, unauthorized } from '../../lib/errors.js';

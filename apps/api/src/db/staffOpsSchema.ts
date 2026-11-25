@@ -50,9 +50,9 @@ import type {
   TrainingCategory
 } from '@coffee/shared';
 import { KAMPOT_MERCHANT_ID, merchants } from './merchantsSchema.js';
-import { merchantMemberships, notificationDeliveries } from './domain1Schema.js';
-import { mediaAssets } from './domain2Schema.js';
-import { posRegisterSessions } from './domain3Schema.js';
+import { merchantMemberships, notificationDeliveries } from './platformTenancySchema.js';
+import { mediaAssets } from './catalogRecipesSchema.js';
+import { posRegisterSessions } from './operationsPosSchema.js';
 import { orders, pickupLocations } from './schema.js';
 
 export const staffOpsPolicyConfigs = pgTable(

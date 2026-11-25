@@ -31,7 +31,7 @@ import {
   inventoryWasteRecords,
   orderInventoryAllocations,
   orderInventoryRequirements
-} from '../../db/domain4Schema.js';
+} from '../../db/inventoryProcurementSchema.js';
 import { categories, productRecipeItems, products } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';

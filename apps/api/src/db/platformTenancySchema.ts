@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   boolean,
   char,
@@ -318,15 +319,50 @@ export const notificationDeliveries = pgTable(
     locale: text('locale').notNull().default('en'),
     recipient: text('recipient'),
     payloadJson: jsonb('payload_json').$type<Record<string, unknown>>().notNull().default({}),
+    dedupeKey: text('dedupe_key'),
+    jobKind: text('job_kind').notNull().default('tracked_notification'),
+    category: text('category').notNull().default('transactional'),
+    eventSequence: integer('event_sequence'),
+    targetStatus: text('target_status'),
     status: text('status').notNull().default('pending'),
     attemptCount: integer('attempt_count').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
+    availableAt: timestamp('available_at', { withTimezone: true }).defaultNow().notNull(),
+    lockedAt: timestamp('locked_at', { withTimezone: true }),
+    lockedBy: text('locked_by'),
+    leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }),
+    providerMessageId: text('provider_message_id'),
+    providerStatus: text('provider_status'),
     lastError: text('last_error'),
     sentAt: timestamp('sent_at', { withTimezone: true }),
+    failedPermanentlyAt: timestamp('failed_permanently_at', { withTimezone: true }),
+    supersededById: uuid('superseded_by_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
   },
-  (t) => [index('notification_deliveries_merchant_idx').on(t.merchantId, t.status, t.createdAt)]
+  (t) => [
+    index('notification_deliveries_merchant_idx').on(t.merchantId, t.status, t.createdAt),
+    uniqueIndex('notification_deliveries_dedupe_key_uq').on(t.dedupeKey),
+    index('notification_deliveries_claimable_idx')
+      .on(t.availableAt, t.createdAt)
+      .where(sql`${t.status} IN ('pending', 'processing')`),
+    index('notification_deliveries_status_created_idx').on(t.status, t.createdAt),
+    index('notification_deliveries_order_channel_idx')
+      .on(t.orderId, t.channel, t.createdAt)
+      .where(sql`${t.orderId} IS NOT NULL`)
+  ]
 ).enableRLS();
+
+export const schedulerRuns = pgTable('scheduler_runs', {
+  jobName: text('job_name').primaryKey(),
+  lastStartedAt: timestamp('last_started_at', { withTimezone: true }),
+  lastFinishedAt: timestamp('last_finished_at', { withTimezone: true }),
+  lastStatus: text('last_status').notNull().default('never_run'),
+  lastDurationMs: integer('last_duration_ms'),
+  lastProcessedCount: integer('last_processed_count').notNull().default(0),
+  lastErrorCode: text('last_error_code'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
+}).enableRLS();
 
 export const auditLogs = pgTable(
   'audit_logs',

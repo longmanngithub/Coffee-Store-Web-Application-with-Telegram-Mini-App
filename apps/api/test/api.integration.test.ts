@@ -23,6 +23,7 @@ import { parseEnv, type AppEnv } from '../src/config/env.js';
 import { createDb, type AppDb } from '../src/db/client.js';
 import { runMigrations } from '../src/db/migrate.js';
 import { seedDatabase } from '../src/db/seed.js';
+import { drainNotificationOutbox } from '../src/modules/notifications/worker.js';
 import { AppError } from '../src/lib/errors.js';
 import type {
   EmailSender,
@@ -949,7 +950,8 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     ).json().cart as CartDto;
     expect(cartAfterPay.items).toHaveLength(0);
 
-    // Telegram received 'paid' DM notification once (creates single receipt message 9001)
+    // Telegram received 'paid' DM notification once after worker drains outbox (creates single receipt message 9001)
+    await drainNotificationOutbox(db, { telegramNotifier, emailSender });
     expect(telegramNotifier.sent).toHaveLength(1);
     expect(telegramNotifier.sent[0]).toMatchObject({
       telegramUserId: '555001',
@@ -1011,6 +1013,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     });
     expect(toPrep.statusCode).toBe(200);
     expect(toPrep.json().order.status).toBe('preparing');
+    await drainNotificationOutbox(db, { telegramNotifier, emailSender });
     expect(telegramNotifier.sent).toHaveLength(2);
     expect(telegramNotifier.sent[1]).toMatchObject({
       orderNumber: 'KC-1001',
@@ -1026,6 +1029,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     });
     expect(toReady.statusCode).toBe(200);
     expect(toReady.json().order.status).toBe('ready_for_pickup');
+    await drainNotificationOutbox(db, { telegramNotifier, emailSender });
     expect(telegramNotifier.sent).toHaveLength(3);
     expect(telegramNotifier.sent[2]).toMatchObject({
       orderNumber: 'KC-1001',
@@ -1043,6 +1047,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     expect(toDone.json().order.status).toBe('completed');
     expect(toDone.json().order.estimatedPrepMinutes).toBeNull();
     expect(toDone.json().order.estimatedReadyAt).toBeNull();
+    await drainNotificationOutbox(db, { telegramNotifier, emailSender });
     expect(telegramNotifier.sent).toHaveLength(4);
     expect(telegramNotifier.sent[3]).toMatchObject({
       orderNumber: 'KC-1001',
@@ -1280,6 +1285,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     });
     expect(staffCancel.statusCode).toBe(200);
     expect(staffCancel.json().order.status).toBe('canceled');
+    await drainNotificationOutbox(db, { telegramNotifier, emailSender });
     expect(telegramNotifier.sent.some((n) => n.orderNumber === order2.orderNumber && n.status === 'canceled')).toBe(true);
 
     // Admin staff user management & self-demotion protection + immediate session revocation on disable
@@ -1988,6 +1994,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       payload: paidEvt.payload
     });
 
+    await drainNotificationOutbox(db, { telegramNotifier, emailSender });
     expect(
       emailSender.orderStatusEmails.some(
         (e) => e.to === 'alerts@example.com' && e.orderNumber === alertOrder.orderNumber && e.status === 'paid'
@@ -2008,6 +2015,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     });
     expect(alertRes.statusCode).toBe(200);
     expect(alertRes.json().channels).toEqual({ telegramSent: false, emailSent: true });
+    await drainNotificationOutbox(db, { telegramNotifier, emailSender });
     expect(
       emailSender.orderIssueAlertEmails.some(
         (e) =>
@@ -2490,8 +2498,8 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     ).json().cart as CartDto;
     expect(cartAfterCutluy.items).toHaveLength(0);
 
-    // Wait briefly for setImmediate asynchronous receipt email dispatch
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    // Drain durable notification outbox and verify CutLuy receipt email
+    await drainNotificationOutbox(db, { telegramNotifier, emailSender });
     expect(
       emailSender.orderStatusEmails.filter(
         (e) => e.to === 'khqr@example.com' && e.orderNumber === order.orderNumber

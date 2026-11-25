@@ -14,12 +14,12 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { branchProductOverrides } from '../../db/domain1Schema.js';
+import { branchProductOverrides } from '../../db/platformTenancySchema.js';
 import {
   productBundleSlotItems,
   productBundleSlots,
   productBundles
-} from '../../db/domain2Schema.js';
+} from '../../db/catalogRecipesSchema.js';
 import {
   cartItemOptions,
   cartItems,

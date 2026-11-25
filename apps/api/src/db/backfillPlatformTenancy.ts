@@ -13,7 +13,7 @@ import {
   merchantRoles,
   merchantSubscriptions,
   saasPlans
-} from './domain1Schema.js';
+} from './platformTenancySchema.js';
 
 export const DEFAULT_ROLE_TEMPLATES: Array<{
   roleKey: string;

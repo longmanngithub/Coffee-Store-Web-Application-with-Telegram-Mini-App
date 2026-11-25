@@ -22,6 +22,18 @@ export function ModalDialog({
       <Dialog.Portal>
         <Dialog.Overlay className="no-print modal-overlay-blur modal-overlay-animated fixed inset-0 z-40 bg-black/45" />
         <Dialog.Content
+          onPointerDownOutside={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest?.('[data-animated-select-portal="true"]')) {
+              e.preventDefault();
+            }
+          }}
+          onFocusOutside={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest?.('[data-animated-select-portal="true"]')) {
+              e.preventDefault();
+            }
+          }}
           className={`modal-print-content modal-content-animated fixed inset-x-0 bottom-0 z-50 mx-auto w-full ${maxWidthClass} overflow-y-auto rounded-t-2xl border p-5 shadow-xl md:inset-0 md:m-auto md:h-fit md:w-[calc(100%-2rem)] md:rounded-2xl`}
           style={{
             backgroundColor: 'var(--bg-surface)',

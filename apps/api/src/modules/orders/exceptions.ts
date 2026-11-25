@@ -14,7 +14,7 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { paymentVerifications } from '../../db/domain1Schema.js';
+import { paymentVerifications } from '../../db/platformTenancySchema.js';
 import {
   branchCapacityConfigs,
   kdsOrderItemTickets,
@@ -23,7 +23,7 @@ import {
   orderRefunds,
   posCashMovements,
   posRegisterSessions
-} from '../../db/domain3Schema.js';
+} from '../../db/operationsPosSchema.js';
 import {
   orderItems,
   orders,
@@ -48,9 +48,9 @@ import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 import {
-  notifyAndPersistOrderReceipt,
-  notifyOrderIssueChannels
-} from '../telegram/orderReceipt.js';
+  enqueueOrderIssueAlertNotifications,
+  enqueueOrderStatusNotifications
+} from '../notifications/orderNotificationOutbox.js';
 
 function isManagerOrCorrectionAuthorized(access: ResolvedMerchantAccess): boolean {
   return evaluateOrderCancellationPolicy({
@@ -269,6 +269,14 @@ export async function executeStageGatedOrderCancellation(
       metadata: { stage: existing.status, reason, needsRefund }
     });
 
+    await enqueueOrderStatusNotifications(tx, {
+      merchantId: scoped.merchant.merchantId,
+      orderId,
+      status: 'canceled',
+      dedupeKey: `order:${orderId}:exception-cancel:v${existing.version + 1}`,
+      appBaseUrl: params.appBaseUrl
+    });
+
     return { idempotentReplay: false as const, approvalPending: false, needsRefund, existing };
   });
 
@@ -281,15 +289,6 @@ export async function executeStageGatedOrderCancellation(
     const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
     return { order: fullOrder, approvalPending: true, needsRefund: false };
   }
-
-  await notifyAndPersistOrderReceipt({
-    db,
-    telegramNotifier: params.telegramNotifier,
-    emailSender: params.emailSender,
-    appBaseUrl: params.appBaseUrl,
-    orderId,
-    status: 'canceled'
-  });
 
   const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
   params.realtimeHub?.publishOrderEvent({
@@ -436,15 +435,14 @@ export function registerOrderExceptionRoutes(
           targetId: orderId,
           metadata: { reason: body.reason, stage: existing.status }
         });
-      });
 
-      await notifyOrderIssueChannels({
-        db,
-        telegramNotifier,
-        emailSender,
-        appBaseUrl,
-        orderId,
-        message: `Update on order #${existing.orderNumber}: ${body.reason}`
+        await enqueueOrderIssueAlertNotifications(tx, {
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          message: `Update on order #${existing.orderNumber}: ${body.reason}`,
+          dedupeKey: `order:${orderId}:exception-modified:${now.toISOString()}`,
+          appBaseUrl
+        });
       });
 
       const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
@@ -737,6 +735,14 @@ export function registerOrderExceptionRoutes(
           now
         });
 
+        await enqueueOrderIssueAlertNotifications(tx, {
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          message: `Refund ${rf.refundNumber} processed for order #${existing.orderNumber}.`,
+          dedupeKey: `order:${orderId}:refund:${rf.id}`,
+          appBaseUrl
+        });
+
         return { refund: rf, order: existing, idempotentReplay: false as const };
       });
 
@@ -744,15 +750,6 @@ export function registerOrderExceptionRoutes(
         const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
         return { refund: txResult.refund, order: fullOrder, idempotentReplay: true };
       }
-
-      await notifyOrderIssueChannels({
-        db,
-        telegramNotifier,
-        emailSender,
-        appBaseUrl,
-        orderId,
-        message: `Refund ${txResult.refund.refundNumber} processed for order #${txResult.order.orderNumber}.`
-      });
 
       const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
       return { refund: txResult.refund, order: fullOrder, idempotentReplay: false };
@@ -865,21 +862,20 @@ export function registerOrderExceptionRoutes(
           }
         });
 
+        if (body.notifyActiveCustomers) {
+          for (const activeOrd of activeOrders) {
+            await enqueueOrderIssueAlertNotifications(tx, {
+              merchantId: scoped.merchant.merchantId,
+              orderId: activeOrd.id,
+              message: `Store update for ${branch.name}: ${body.reason}`,
+              dedupeKey: `order:${activeOrd.id}:disruption:${now.toISOString()}`,
+              appBaseUrl
+            });
+          }
+        }
+
         return activeOrders.map((o) => o.id);
       });
-
-      if (body.notifyActiveCustomers) {
-        for (const ordId of affectedOrderIds) {
-          await notifyOrderIssueChannels({
-            db,
-            telegramNotifier,
-            emailSender,
-            appBaseUrl,
-            orderId: ordId,
-            message: `Store update for ${branch.name}: ${body.reason}`
-          });
-        }
-      }
 
       return { ok: true, affectedOrdersCount: affectedOrderIds.length };
     }

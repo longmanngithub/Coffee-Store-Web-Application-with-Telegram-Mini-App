@@ -12,7 +12,7 @@ import { buildMerchantPath } from '../../lib/tenantPath.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 import { useOptionalPickupLocation } from '../map/PickupLocationContext.js';
 
-export function LoyaltyPage() {
+export function LoyaltyPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { locale, t } = useI18n();
   const { customer, isLoading: authLoading } = useCustomerAuth();
   const branchId = useOptionalPickupLocation()?.selectedLocation?.id;
@@ -23,7 +23,7 @@ export function LoyaltyPage() {
   const { showToast } = useToast();
 
   const [paymentMethodByPlan, setPaymentMethodByPlan] = useState<
-    Record<string, 'cash' | 'external_khqr' | 'cutluy_khqr'>
+    Record<string, 'cash' | 'cutluy_khqr'>
   >({});
   const [externalRefByPlan, setExternalRefByPlan] = useState<Record<string, string>>({});
   const [renewPassId, setRenewPassId] = useState<string | null>(null);
@@ -68,7 +68,7 @@ export function LoyaltyPage() {
     mutationFn: (input: {
       planId: string;
       renewedFromPassId?: string;
-      paymentMethod: 'cash' | 'external_khqr' | 'cutluy_khqr';
+      paymentMethod: 'cash' | 'cutluy_khqr';
       externalReference?: string;
     }) =>
       api.loyalty.createPassPurchase({
@@ -137,14 +137,25 @@ export function LoyaltyPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="font-display text-[1.625rem] font-semibold tracking-tight">
-            {t('loyalty.title')}
-          </h1>
-          <p className="mt-1 text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
-            {t('loyalty.subtitle')}
-          </p>
-        </div>
+        {!embedded ? (
+          <div>
+            <h1 className="font-display text-[1.625rem] font-semibold tracking-tight">
+              {t('loyalty.title')}
+            </h1>
+            <p className="mt-1 text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
+              {t('loyalty.subtitle')}
+            </p>
+          </div>
+        ) : (
+          <div>
+            <h2 className="font-display text-[1.25rem] font-semibold tracking-tight">
+              {t('loyalty.title')}
+            </h2>
+            <p className="mt-0.5 text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+              {t('loyalty.subtitle')}
+            </p>
+          </div>
+        )}
         {config ? (
           <span
             className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[0.75rem] font-semibold"
@@ -417,7 +428,7 @@ export function LoyaltyPage() {
 
               <div className="space-y-2 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
                 <div className="flex flex-wrap gap-1.5">
-                  {(['cash', 'external_khqr', 'cutluy_khqr'] as const).map((m) => {
+                  {(['cash', 'cutluy_khqr'] as const).map((m) => {
                     const active = (paymentMethodByPlan[plan.id] ?? 'cash') === m;
                     return (
                       <button
@@ -431,7 +442,7 @@ export function LoyaltyPage() {
                           color: active ? 'var(--on-accent)' : 'var(--text-primary)'
                         }}
                       >
-                        {m === 'cash' ? 'Cash' : m === 'external_khqr' ? 'External KHQR' : 'CutLuy KHQR'}
+                        {m === 'cash' ? 'Cash' : 'CutLuy KHQR'}
                       </button>
                     );
                   })}

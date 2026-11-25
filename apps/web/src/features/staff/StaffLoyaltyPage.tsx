@@ -2,7 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Award, CheckCircle2, Plus, RefreshCw, ShieldAlert, Ticket } from 'lucide-react';
 import { useState } from 'react';
 import { formatUsdCents } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { Button } from '../../design-system/Button.js';
+import { Checkbox } from '../../design-system/FormControls.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
@@ -19,7 +21,7 @@ export function StaffLoyaltyPage() {
   const [verifyRefs, setVerifyRefs] = useState<Record<string, string>>({});
   const [selectedBranches, setSelectedBranches] = useState<Record<string, string>>({});
   const [refundReasons, setRefundReasons] = useState<Record<string, string>>({});
-  const [refundMethods, setRefundMethods] = useState<Record<string, 'cash' | 'external_khqr' | 'cutluy_khqr'>>({});
+  const [refundMethods, setRefundMethods] = useState<Record<string, 'cash' | 'cutluy_khqr'>>({});
   const [refundRefs, setRefundRefs] = useState<Record<string, string>>({});
   const [refundExternalConfirmed, setRefundExternalConfirmed] = useState<Record<string, boolean>>({});
   const [refundIdemKeys, setRefundIdemKeys] = useState<Record<string, string>>({});
@@ -109,7 +111,7 @@ export function StaffLoyaltyPage() {
     mutationFn: (input: {
       purchaseId: string;
       reason: string;
-      refundMethod: 'cash' | 'external_khqr' | 'cutluy_khqr';
+      refundMethod: 'cash' | 'cutluy_khqr';
       externalReference?: string;
       confirmExternalRefundCompleted?: boolean;
       idempotencyKey?: string;
@@ -330,25 +332,18 @@ export function StaffLoyaltyPage() {
                     <span className="font-semibold" style={{ color: 'var(--signal-preparing)' }}>
                       {t('loyalty.assign_branch_required')}
                     </span>
-                    <select
-                      aria-label={`Assign branch for ${p.id}`}
-                      value={selectedBranches[p.id] ?? branches[0]?.id ?? ''}
-                      onChange={(e) =>
-                        setSelectedBranches((prev) => ({ ...prev, [p.id]: e.target.value }))
-                      }
-                      className="min-h-[34px] rounded-lg border px-2 text-[0.8125rem]"
-                      style={{
-                        backgroundColor: 'var(--bg-canvas)',
-                        borderColor: 'var(--border-subtle)',
-                        color: 'var(--text-primary)'
-                      }}
-                    >
-                      {branches.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="min-w-[200px]">
+                      <AnimatedSelect
+                        size="sm"
+                        searchable
+                        aria-label={`Assign branch for ${p.id}`}
+                        value={selectedBranches[p.id] ?? branches[0]?.id ?? ''}
+                        onChange={(val) =>
+                          setSelectedBranches((prev) => ({ ...prev, [p.id]: val }))
+                        }
+                        options={branches.map((b) => ({ value: b.id, label: b.name }))}
+                      />
+                    </div>
                     <Button
                       size="sm"
                       variant="secondary"
@@ -404,7 +399,9 @@ export function StaffLoyaltyPage() {
                     </Button>
                   </div>
                 ) : p.verificationStatus === 'staff_verified' ? (() => {
-                  const effectiveMethod = refundMethods[p.id] ?? p.paymentMethod;
+                  const effectiveMethod: 'cash' | 'cutluy_khqr' =
+                    refundMethods[p.id] ??
+                    (p.paymentMethod === 'cash' ? 'cash' : 'cutluy_khqr');
                   const isExternalRefund = effectiveMethod !== 'cash';
                   const refundRefVal = refundRefs[p.id] ?? '';
                   const isExtConfirmed = Boolean(refundExternalConfirmed[p.id]);
@@ -412,26 +409,23 @@ export function StaffLoyaltyPage() {
                   return (
                     <div className="space-y-2.5 rounded-xl border p-3" style={{ borderColor: 'var(--border-subtle)' }}>
                       <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          aria-label={`Refund method for ${p.id}`}
-                          value={effectiveMethod}
-                          onChange={(e) =>
-                            setRefundMethods((prev) => ({
-                              ...prev,
-                              [p.id]: e.target.value as 'cash' | 'external_khqr' | 'cutluy_khqr'
-                            }))
-                          }
-                          className="min-h-[38px] rounded-xl border px-2.5 text-[0.8125rem]"
-                          style={{
-                            backgroundColor: 'var(--bg-canvas)',
-                            borderColor: 'var(--border-subtle)',
-                            color: 'var(--text-primary)'
-                          }}
-                        >
-                          <option value="cash">Cash (Open Register Drawer)</option>
-                          <option value="external_khqr">External KHQR Refund</option>
-                          <option value="cutluy_khqr">CutLuy KHQR Refund</option>
-                        </select>
+                        <div className="min-w-[210px]">
+                          <AnimatedSelect
+                            size="sm"
+                            aria-label={`Refund method for ${p.id}`}
+                            value={effectiveMethod}
+                            onChange={(val) =>
+                              setRefundMethods((prev) => ({
+                                ...prev,
+                                [p.id]: val as 'cash' | 'cutluy_khqr'
+                              }))
+                            }
+                            options={[
+                              { value: 'cash', label: 'Cash (Open Register Drawer)' },
+                              { value: 'cutluy_khqr', label: 'CutLuy KHQR Refund' }
+                            ]}
+                          />
+                        </div>
                         <input
                           type="text"
                           value={refundReasons[p.id] ?? ''}
@@ -469,21 +463,16 @@ export function StaffLoyaltyPage() {
                               color: 'var(--text-primary)'
                             }}
                           />
-                          <label className="flex cursor-pointer items-center gap-2 text-[0.8125rem] font-medium">
-                            <input
-                              type="checkbox"
-                              checked={isExtConfirmed}
-                              onChange={(e) =>
-                                setRefundExternalConfirmed((prev) => ({
-                                  ...prev,
-                                  [p.id]: e.target.checked
-                                }))
-                              }
-                            />
-                            <span>
-                              I confirm the external {effectiveMethod === 'cutluy_khqr' ? 'CutLuy KHQR' : 'KHQR'} refund transfer is completed
-                            </span>
-                          </label>
+                          <Checkbox
+                            checked={isExtConfirmed}
+                            onChange={(checked) =>
+                              setRefundExternalConfirmed((prev) => ({
+                                ...prev,
+                                [p.id]: checked
+                              }))
+                            }
+                            label={`I confirm the external ${effectiveMethod === 'cutluy_khqr' ? 'CutLuy KHQR' : 'KHQR'} refund transfer is completed`}
+                          />
                           <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
                             Complete the external refund transfer first, enter its transaction reference, and confirm above before revoking the pass.
                           </p>

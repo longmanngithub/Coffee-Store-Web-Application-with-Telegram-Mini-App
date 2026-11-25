@@ -19,12 +19,13 @@ import type {
 import { buildApp } from '../src/app.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import { createDb, type AppDb } from '../src/db/client.js';
-import { orderPickupCredentials, posCashMovements } from '../src/db/domain3Schema.js';
+import { orderPickupCredentials, posCashMovements } from '../src/db/operationsPosSchema.js';
 import { KAMPOT_MERCHANT_ID } from '../src/db/merchantsSchema.js';
 import { MIGRATIONS_DIR, runMigrations } from '../src/db/migrate.js';
 import { orders, payments } from '../src/db/schema.js';
 import { seedDatabase } from '../src/db/seed.js';
 import { evaluateBranchCapacity } from '../src/modules/orders/operations.js';
+import { drainNotificationOutbox } from '../src/modules/notifications/worker.js';
 import type { EmailSender } from '../src/lib/email.js';
 import type {
   CreateCutluyPaymentInput,
@@ -1411,6 +1412,10 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         payload: { additionalMinutes: 25, reason: 'Customer stuck in rain', reissueCode: true }
       });
       expect(extRes.statusCode).toBe(200);
+      await drainNotificationOutbox(db, {
+        telegramNotifier: tgRecorder,
+        emailSender: emailRecorder
+      });
       expect(emailRecorder.sentAlerts.some((a) => a.orderNumber === orderB.orderNumber)).toBe(true);
 
       // No-show MUST be rejected before effective extended pickup deadline has elapsed

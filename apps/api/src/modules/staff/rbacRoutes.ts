@@ -18,7 +18,7 @@ import {
   membershipBranchScopes,
   merchantMemberships,
   merchantRoles
-} from '../../db/domain1Schema.js';
+} from '../../db/platformTenancySchema.js';
 import { authAccounts, authUsers } from '../../db/schema.js';
 import {
   hashBetterAuthPassword,

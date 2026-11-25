@@ -25,7 +25,7 @@ import {
   type PaymentVerificationStatus
 } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
-import { branchIngredientStocks } from '../../db/domain2Schema.js';
+import { branchIngredientStocks } from '../../db/catalogRecipesSchema.js';
 import {
   kdsOrderItemTickets,
   orderExceptions,
@@ -33,8 +33,8 @@ import {
   orderPickupCredentials,
   orderReceiptsInvoices,
   orderRefunds
-} from '../../db/domain3Schema.js';
-import { deliveryHandoffCredentials } from '../../db/domain8DeliverySchema.js';
+} from '../../db/operationsPosSchema.js';
+import { deliveryHandoffCredentials } from '../../db/deliveryLogisticsSchema.js';
 import { hydrateDeliveryAssignmentsByOrderIds } from '../delivery/dispatchService.js';
 import {
   authIdentities,

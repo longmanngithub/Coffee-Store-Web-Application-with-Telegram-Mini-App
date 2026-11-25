@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { StaffTimeEntryDto, TimePunchType } from '@coffee/shared';
+import { AnimatedSelect } from '../../../design-system/AnimatedSelect.js';
 import { useToast } from '../../../design-system/ToastContext.js';
 import { api } from '../../../lib/apiClient.js';
 import { useI18n } from '../../../lib/i18n.js';
@@ -489,18 +490,18 @@ export function BranchKioskPunchPanel({
         <label htmlFor="kiosk-punch-action" className="mb-1 block text-[0.8125rem] font-semibold">
           Punch Action
         </label>
-        <select
+        <AnimatedSelect
           id="kiosk-punch-action"
+          aria-label="Punch Action"
           value={kioskPunchType}
-          onChange={(e) => setKioskPunchType(e.target.value as TimePunchType)}
-          className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-        >
-          <option value="clock_in">{t('ops.clock_in')}</option>
-          <option value="break_start">{t('ops.start_break')}</option>
-          <option value="break_end">{t('ops.end_break')}</option>
-          <option value="clock_out">{t('ops.clock_out')}</option>
-        </select>
+          onChange={(v) => setKioskPunchType(v as TimePunchType)}
+          options={[
+            { value: 'clock_in', label: t('ops.clock_in') },
+            { value: 'break_start', label: t('ops.start_break') },
+            { value: 'break_end', label: t('ops.end_break') },
+            { value: 'clock_out', label: t('ops.clock_out') }
+          ]}
+        />
       </div>
 
       <div className="flex justify-end gap-2">

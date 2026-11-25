@@ -18,7 +18,9 @@ import {
   type SchedulingConflictShiftSummaryDto,
   type StaffShiftDto
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../../design-system/AnimatedSelect.js';
 import { SectionCard } from '../../../design-system/Feedback.js';
+import { Checkbox } from '../../../design-system/FormControls.js';
 import { ModalDialog } from '../../../design-system/ModalDialog.js';
 import { useToast } from '../../../design-system/ToastContext.js';
 import { ApiClientError, api } from '../../../lib/apiClient.js';
@@ -265,19 +267,17 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
               <label htmlFor="shift-staff-select" className="mb-1 block text-[0.75rem] font-semibold">
                 Staff Member
               </label>
-              <select
+              <AnimatedSelect
                 id="shift-staff-select"
+                searchable
+                aria-label="Staff Member"
                 value={effectiveMemberId}
-                onChange={(e) => setMembershipId(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-              >
-                {roster.map((m) => (
-                  <option key={m.membershipId} value={m.membershipId}>
-                    {m.displayName} ({m.roleKey})
-                  </option>
-                ))}
-              </select>
+                onChange={setMembershipId}
+                options={roster.map((m) => ({
+                  value: m.membershipId,
+                  label: `${m.displayName} (${m.roleKey})`
+                }))}
+              />
             </div>
             <div>
               <label htmlFor="shift-title-input" className="mb-1 block text-[0.75rem] font-semibold">
@@ -297,20 +297,19 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
               <label htmlFor="shift-station-select" className="mb-1 block text-[0.75rem] font-semibold">
                 Station
               </label>
-              <select
+              <AnimatedSelect
                 id="shift-station-select"
+                aria-label="Station"
                 value={stationCode}
-                onChange={(e) => setStationCode(e.target.value as KdsStationCode | '')}
-                className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-              >
-                <option value="">General Branch Floor</option>
-                {KDS_STATION_CODES.map((code) => (
-                  <option key={code} value={code}>
-                    {code.replace(/_/g, ' ')}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => setStationCode(v as KdsStationCode | '')}
+                options={[
+                  { value: '', label: 'General Branch Floor' },
+                  ...KDS_STATION_CODES.map((code) => ({
+                    value: code,
+                    label: code.replace(/_/g, ' ')
+                  }))
+                ]}
+              />
             </div>
             <div>
               <label htmlFor="shift-starts-input" className="mb-1 block text-[0.75rem] font-semibold">
@@ -341,14 +340,11 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
               />
             </div>
             <div className="flex items-end pb-2">
-              <label className="inline-flex min-h-[44px] items-center gap-2 text-[0.875rem] font-medium cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={publishNow}
-                  onChange={(e) => setPublishNow(e.target.checked)}
-                />
-                <span>Publish immediately</span>
-              </label>
+              <Checkbox
+                checked={publishNow}
+                onChange={setPublishNow}
+                label="Publish immediately"
+              />
             </div>
           </div>
 
@@ -678,20 +674,18 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
           </div>
 
           <div className="space-y-3">
-            <select
+            <AnimatedSelect
+              searchable
               aria-label="Staff member for kiosk PIN or QR"
               value={credMemberId || effectiveMemberId}
-              onChange={(e) => setCredMemberId(e.target.value)}
-              className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-            >
-              {roster.map((m) => (
-                <option key={m.membershipId} value={m.membershipId}>
-                  {m.displayName} {m.staffShortCode ? `[${m.staffShortCode}]` : ''} (PIN:{' '}
-                  {m.hasKioskPin ? 'Set' : 'Unset'})
-                </option>
-              ))}
-            </select>
+              onChange={setCredMemberId}
+              options={roster.map((m) => ({
+                value: m.membershipId,
+                label: `${m.displayName} ${m.staffShortCode ? `[${m.staffShortCode}]` : ''} (PIN: ${
+                  m.hasKioskPin ? 'Set' : 'Unset'
+                })`
+              }))}
+            />
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <input
                 type="text"
@@ -770,37 +764,33 @@ export function SchedulesTab({ activeBranchId }: { activeBranchId: string }) {
             <label htmlFor="edit-shift-member" className="mb-1 block text-[0.8125rem] font-semibold">
               Assignee
             </label>
-            <select
+            <AnimatedSelect
               id="edit-shift-member"
+              searchable
+              aria-label="Assignee"
               value={editMemberId}
-              onChange={(e) => setEditMemberId(e.target.value)}
-              className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-            >
-              {roster.map((m) => (
-                <option key={m.membershipId} value={m.membershipId}>
-                  {m.displayName} ({m.roleKey})
-                </option>
-              ))}
-            </select>
+              onChange={setEditMemberId}
+              options={roster.map((m) => ({
+                value: m.membershipId,
+                label: `${m.displayName} (${m.roleKey})`
+              }))}
+            />
           </div>
           <div>
             <label htmlFor="edit-shift-status" className="mb-1 block text-[0.8125rem] font-semibold">
               Shift Status
             </label>
-            <select
+            <AnimatedSelect
               id="edit-shift-status"
+              aria-label="Shift Status"
               value={editStatus}
-              onChange={(e) =>
-                setEditStatus(e.target.value as 'draft' | 'published' | 'canceled')
-              }
-              className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-            >
-              <option value="published">published</option>
-              <option value="draft">draft</option>
-              <option value="canceled">canceled</option>
-            </select>
+              onChange={(v) => setEditStatus(v as 'draft' | 'published' | 'canceled')}
+              options={[
+                { value: 'published', label: 'published' },
+                { value: 'draft', label: 'draft' },
+                { value: 'canceled', label: 'canceled' }
+              ]}
+            />
           </div>
           <div className="flex justify-end gap-2">
             <button

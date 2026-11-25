@@ -11,6 +11,7 @@ import {
   type SkillProficiencyLevel,
   type TrainingCategory
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../../design-system/AnimatedSelect.js';
 import { SectionCard } from '../../../design-system/Feedback.js';
 import { useToast } from '../../../design-system/ToastContext.js';
 import { api } from '../../../lib/apiClient.js';
@@ -196,19 +197,17 @@ export function TrainingTab({ activeBranchId }: { activeBranchId: string }) {
             <label htmlFor="tp-staff-select" className="mb-1 block text-[0.75rem] font-semibold">
               Staff Member
             </label>
-            <select
+            <AnimatedSelect
               id="tp-staff-select"
+              searchable
+              aria-label="Staff Member"
               value={targetMemberId}
-              onChange={(e) => setSelectedMemberId(e.target.value)}
-              className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-            >
-              {roster.map((m) => (
-                <option key={m.membershipId} value={m.membershipId}>
-                  {m.displayName} ({m.roleKey})
-                </option>
-              ))}
-            </select>
+              onChange={setSelectedMemberId}
+              options={roster.map((m) => ({
+                value: m.membershipId,
+                label: `${m.displayName} (${m.roleKey})`
+              }))}
+            />
           </div>
           {opContext ? (
             <div
@@ -252,19 +251,15 @@ export function TrainingTab({ activeBranchId }: { activeBranchId: string }) {
                 className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
                 style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
               />
-              <select
+              <AnimatedSelect
                 aria-label="Training category"
                 value={modCategory}
-                onChange={(e) => setModCategory(e.target.value as TrainingCategory)}
-                className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-              >
-                {TRAINING_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c.replace(/_/g, ' ')}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => setModCategory(v as TrainingCategory)}
+                options={TRAINING_CATEGORIES.map((c) => ({
+                  value: c,
+                  label: c.replace(/_/g, ' ')
+                }))}
+              />
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <input
@@ -302,19 +297,12 @@ export function TrainingTab({ activeBranchId }: { activeBranchId: string }) {
             }}
           >
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <select
+              <AnimatedSelect
                 aria-label="Module to assign"
                 value={effectiveModuleId}
-                onChange={(e) => setAssignModuleId(e.target.value)}
-                className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-              >
-                {modules.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.title}
-                  </option>
-                ))}
-              </select>
+                onChange={setAssignModuleId}
+                options={modules.map((m) => ({ value: m.id, label: m.title }))}
+              />
               <input
                 type="date"
                 aria-label="Certification expiry date"
@@ -406,19 +394,15 @@ export function TrainingTab({ activeBranchId }: { activeBranchId: string }) {
                 className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
                 style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
               />
-              <select
+              <AnimatedSelect
                 aria-label="Skill proficiency"
                 value={proficiency}
-                onChange={(e) => setProficiency(e.target.value as SkillProficiencyLevel)}
-                className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-              >
-                {SKILL_PROFICIENCY_LEVELS.map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {lvl.replace(/_/g, ' ')}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => setProficiency(v as SkillProficiencyLevel)}
+                options={SKILL_PROFICIENCY_LEVELS.map((lvl) => ({
+                  value: lvl,
+                  label: lvl.replace(/_/g, ' ')
+                }))}
+              />
             </div>
             <button
               type="submit"
@@ -481,34 +465,27 @@ export function TrainingTab({ activeBranchId }: { activeBranchId: string }) {
             }}
           >
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <select
+              <AnimatedSelect
                 aria-label="Evaluation type"
                 value={reviewType}
-                onChange={(e) => setReviewType(e.target.value as PerformanceReviewType)}
-                className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-              >
-                {PERFORMANCE_REVIEW_TYPES.map((rt) => (
-                  <option key={rt} value={rt}>
-                    {rt.replace(/_/g, ' ')}
-                  </option>
-                ))}
-              </select>
-              <select
+                onChange={(v) => setReviewType(v as PerformanceReviewType)}
+                options={PERFORMANCE_REVIEW_TYPES.map((rt) => ({
+                  value: rt,
+                  label: rt.replace(/_/g, ' ')
+                }))}
+              />
+              <AnimatedSelect
                 aria-label="Evaluation visibility"
                 value={visibility}
-                onChange={(e) => setVisibility(e.target.value as PerformanceReviewVisibility)}
-                className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-              >
-                {PERFORMANCE_REVIEW_VISIBILITIES.map((vis) => (
-                  <option key={vis} value={vis}>
-                    {vis === 'manager_only_confidential'
+                onChange={(v) => setVisibility(v as PerformanceReviewVisibility)}
+                options={PERFORMANCE_REVIEW_VISIBILITIES.map((vis) => ({
+                  value: vis,
+                  label:
+                    vis === 'manager_only_confidential'
                       ? 'Manager-Only Confidential'
-                      : 'Shared with Staff'}
-                  </option>
-                ))}
-              </select>
+                      : 'Shared with Staff'
+                }))}
+              />
             </div>
             <textarea
               rows={3}

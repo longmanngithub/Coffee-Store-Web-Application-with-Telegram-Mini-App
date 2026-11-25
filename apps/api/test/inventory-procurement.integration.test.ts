@@ -32,7 +32,7 @@ import {
   inventoryMovements,
   orderInventoryAllocations,
   orderInventoryRequirements
-} from '../src/db/domain4Schema.js';
+} from '../src/db/inventoryProcurementSchema.js';
 import { KAMPOT_MERCHANT_ID } from '../src/db/merchantsSchema.js';
 import { MIGRATIONS_DIR, runMigrations } from '../src/db/migrate.js';
 import { orders, payments } from '../src/db/schema.js';

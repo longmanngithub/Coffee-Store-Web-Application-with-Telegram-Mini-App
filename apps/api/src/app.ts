@@ -13,8 +13,14 @@ import type { AppDb } from './db/client.js';
 import { createBetterAuth } from './lib/auth.js';
 import { DefaultEmailSender, type EmailSender } from './lib/email.js';
 import { AppError } from './lib/errors.js';
+import {
+  createFastifyRateLimitStoreClass,
+  MemoryRateLimitStore,
+  RedisRateLimitStore,
+  type SharedRateLimitStore
+} from './lib/rateLimitStore.js';
 import { registerAuthRoutes } from './modules/auth/routes.js';
-import { registerDomain1AuthRoutes } from './modules/auth/domain1Auth.js';
+import { registerDomain1AuthRoutes } from './modules/auth/sessionAndMfa.js';
 import { registerCartRoutes } from './modules/cart/routes.js';
 import { registerCatalogRoutes } from './modules/catalog/routes.js';
 import { registerFavoritesRoutes } from './modules/favorites/routes.js';
@@ -52,6 +58,7 @@ export interface BuildAppOptions {
   telegramNotifier?: TelegramNotifier;
   telegramBotClient?: TelegramBotClient;
   evidenceStorageFetch?: typeof fetch;
+  rateLimitStore?: SharedRateLimitStore;
   enableRateLimit?: boolean;
   logger?: boolean;
 }
@@ -158,10 +165,31 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     });
   }
 
+  const ownsRateLimitStore = !options.rateLimitStore;
+  const rateLimitStore: SharedRateLimitStore =
+    options.rateLimitStore ??
+    (env.REDIS_URL
+      ? new RedisRateLimitStore({
+          redisUrl: env.REDIS_URL,
+          keyPrefix: env.REDIS_KEY_PREFIX,
+          logger: fastify.log
+        })
+      : new MemoryRateLimitStore());
+
+  if (ownsRateLimitStore) {
+    fastify.addHook('onClose', async () => {
+      await rateLimitStore.close();
+    });
+  }
+
   if (options.enableRateLimit !== false) {
     await fastify.register(rateLimit, {
       max: 240,
-      timeWindow: '1 minute'
+      timeWindow: '1 minute',
+      store: createFastifyRateLimitStoreClass(rateLimitStore, {
+        failOpen: true,
+        logger: fastify.log
+      })
     });
   }
 
@@ -252,9 +280,13 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const betterAuth = createBetterAuth(db, env, emailSender);
 
   registerAuthRoutes(fastify, db, env, betterAuth, {
-    enableRateLimit: options.enableRateLimit !== false
+    enableRateLimit: options.enableRateLimit !== false,
+    rateLimitStore
   });
-  registerDomain1AuthRoutes(fastify, db, env, betterAuth, emailSender);
+  registerDomain1AuthRoutes(fastify, db, env, betterAuth, emailSender, {
+    enableRateLimit: options.enableRateLimit !== false,
+    rateLimitStore
+  });
   registerPrivacyRoutes(fastify, db, env, betterAuth);
   registerStoreRoutes(fastify, db, env, betterAuth);
   registerCatalogRoutes(fastify, db, env, betterAuth);
@@ -307,9 +339,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     telegramNotifier,
     realtimeHub,
     emailSender,
-    telegramAppBaseUrl
+    telegramAppBaseUrl,
+    rateLimitStore
   );
-  registerPosAndRegisterRoutes(fastify, db, env, betterAuth, realtimeHub);
+  registerPosAndRegisterRoutes(fastify, db, env, betterAuth, realtimeHub, cutluyGateway);
   registerCapacityAndKdsRoutes(
     fastify,
     db,

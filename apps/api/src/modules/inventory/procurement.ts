@@ -31,7 +31,7 @@ import {
   inventoryTransferLines,
   inventoryTransfers,
   inventoryWasteRecords
-} from '../../db/domain4Schema.js';
+} from '../../db/inventoryProcurementSchema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';

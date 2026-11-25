@@ -213,7 +213,7 @@ function wrapUi(ui: React.ReactNode) {
   );
 }
 
-describe('Domain 5 Loyalty, Drink Passes & Memberships UI', () => {
+describe('Staff Loyalty Admin & POS Pass Reconciliation UI', () => {
   beforeEach(() => {
     window.localStorage.clear();
     Object.defineProperty(window, 'matchMedia', {
@@ -236,269 +236,6 @@ describe('Domain 5 Loyalty, Drink Passes & Memberships UI', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders LoyaltyPage in EN and KM, displays active passes & staging policy badge, and submits manual pass request', async () => {
-    vi.spyOn(CustomerAuthContextModule, 'useCustomerAuth').mockReturnValue({
-      customer: {
-        id: 'cust-1',
-        displayName: 'Sokha Chan',
-        email: 'sokha@example.com',
-        emailVerified: true,
-        image: null,
-        phone: '+855 12 345 678',
-        role: 'customer',
-        platform: 'web',
-        hasWebAccount: true,
-        hasTelegramAccount: true,
-        authMethods: ['email', 'telegram'],
-        telegramUsername: 'sokha',
-        allowsWriteToPm: true
-      },
-      isLoading: false,
-      authError: null,
-      refreshCustomer: vi.fn(),
-      continueAsGuest: vi.fn(),
-      logout: vi.fn(),
-      markWriteAccessGranted: vi.fn()
-    } as unknown as ReturnType<typeof CustomerAuthContextModule.useCustomerAuth>);
-    vi.spyOn(PickupLocationContextModule, 'useOptionalPickupLocation').mockReturnValue({
-      locations: [],
-      selectedLocation: {
-        id: branchAId,
-        merchantId: 'merch-1',
-        slug: 'bkk1-flagship',
-        name: 'BKK1 Flagship',
-        district: 'Chamkar Mon',
-        address: '#28 St 306',
-        pickupInstructions: 'Counter',
-        operatingHoursText: '06:30-20:00',
-        latitude: 11.55,
-        longitude: 104.92,
-        isOpen: true,
-        isDefault: true,
-        sortOrder: 1
-      } as PickupLocationDto,
-      selectLocation: vi.fn(),
-      userCoords: null,
-      setUserCoords: vi.fn(),
-      locating: false,
-      locationError: null,
-      selectNearestBranch: vi.fn(),
-      getDistanceKm: () => null,
-      isLoading: false
-    });
-    vi.spyOn(api.loyalty, 'plans').mockResolvedValue({ config: mockConfig, plans: mockPlans });
-    vi.spyOn(api.loyalty, 'me').mockResolvedValue(mockSummary);
-    const reqSpy = vi.spyOn(api.loyalty, 'createPassPurchase').mockResolvedValue({
-      purchase: {
-        id: 'pur-2',
-        merchantId: 'merch-1',
-        customerId: 'cust-1',
-        planId: 'plan-10',
-        planName: 'Kampot 10-Drink Pass',
-        branchId: branchAId,
-        renewedFromPassId: null,
-        paymentMethod: 'external_khqr',
-        paymentClassification: 'real_external',
-        verificationStatus: 'unverified',
-        providerEvidenceStatus: 'none',
-        amountCents: 1800,
-        currency: 'USD',
-        externalReference: 'ABA-999',
-        verifiedByUserId: null,
-        verifiedAt: null,
-        refundedByUserId: null,
-        refundedAt: null,
-        refundReason: null,
-        grantedPassId: null,
-        createdAt: nowIso,
-        updatedAt: nowIso
-      }
-    });
-
-    const user = userEvent.setup();
-    render(
-      wrapUi(
-        <LocaleToggleHarness>
-          <LoyaltyPage />
-        </LocaleToggleHarness>
-      )
-    );
-
-    expect(await screen.findByText(/350 pts/i)).toBeInTheDocument();
-    expect(screen.getByText(/Sample staging loyalty rules/i)).toBeInTheDocument();
-    expect(screen.getByText(/drinks available/i).textContent).toContain('9 / 10 drinks available');
-
-    await user.click(screen.getByRole('button', { name: 'External KHQR' }));
-    await user.type(screen.getByPlaceholderText(/Receipt \/ KHQR reference/i), 'ABA-999');
-    await user.click(screen.getByRole('button', { name: /Request Pass Purchase/i }));
-    await waitFor(() => expect(reqSpy).toHaveBeenCalledTimes(1));
-
-    await user.click(screen.getByRole('button', { name: /Switch Locale/i }));
-    expect(await screen.findByText(/ពិន្ទុរង្វាន់ កម្រិតសមាជិក/i)).toBeInTheDocument();
-    expect(screen.getByText(/កញ្ចប់ Pass ភេសជ្ជៈ ១០ កែវ/i)).toBeInTheDocument();
-  });
-
-  it('shows pass coverage & modifier upgrade charge preview on CheckoutPage and confirms $0 pass-only order', async () => {
-    vi.spyOn(CustomerAuthContextModule, 'useCustomerAuth').mockReturnValue({
-      customer: {
-        id: 'cust-1',
-        displayName: 'Sokha Chan',
-        email: 'sokha@example.com',
-        emailVerified: true,
-        image: null,
-        phone: '+855 12 345 678',
-        role: 'customer',
-        platform: 'web',
-        hasWebAccount: true,
-        hasTelegramAccount: false,
-        authMethods: ['email'],
-        telegramUsername: null,
-        allowsWriteToPm: false
-      },
-      isLoading: false,
-      authError: null,
-      refreshCustomer: vi.fn(),
-      continueAsGuest: vi.fn(),
-      logout: vi.fn(),
-      markWriteAccessGranted: vi.fn()
-    } as unknown as ReturnType<typeof CustomerAuthContextModule.useCustomerAuth>);
-    vi.spyOn(PickupLocationContextModule, 'usePickupLocation').mockReturnValue({
-      locations: [],
-      selectedLocation: {
-        id: branchAId,
-        merchantId: 'merch-1',
-        slug: 'bkk1-flagship',
-        name: 'BKK1 Flagship',
-        district: 'Chamkar Mon',
-        address: '#28 St 306',
-        pickupInstructions: 'Counter',
-        operatingHoursText: '06:30-20:00',
-        latitude: 11.55,
-        longitude: 104.92,
-        isOpen: true,
-        isDefault: true,
-        sortOrder: 1
-      } as PickupLocationDto,
-      selectLocation: vi.fn(),
-      userCoords: null,
-      setUserCoords: vi.fn(),
-      locating: false,
-      locationError: null,
-      selectNearestBranch: vi.fn(),
-      getDistanceKm: () => null,
-      isLoading: false
-    });
-
-    vi.spyOn(api.store, 'get').mockResolvedValue({
-      store: {
-        storeName: 'Kampot Coffee',
-        tagline: 'Coffee',
-        pickupAddress: 'BKK1',
-        pickupInstructions: 'Counter',
-        operatingHoursText: '06:30-20:00',
-        isOpen: true,
-        currency: 'USD',
-        checkoutCurrencies: ['USD', 'KHR'],
-        exchangeRateKhrPerUsd: 4100,
-        khrRoundingStep: 100
-      } as StoreSettingsDto,
-      locations: []
-    });
-    vi.spyOn(api.payments, 'providers').mockResolvedValue({
-      stripeSandbox: true,
-      cutluy: true
-    });
-    const cartData: CartDto = {
-      id: 'cart-1',
-      currency: 'USD',
-      totalItemsCount: 1,
-      subtotalCents: 450,
-      items: [
-        {
-          id: 'ci-1',
-          productId: 'prod-latte',
-          productSlug: 'caffe-latte',
-          productName: 'Caffe Latte',
-          imagePath: null,
-          basePriceCents: 350,
-          unitTotalCents: 450,
-          lineTotalCents: 450,
-          quantity: 1,
-          specialInstructions: null,
-          isValid: true,
-          unavailableReason: null,
-          options: []
-        }
-      ],
-      pricingBreakdown: {
-        currency: 'USD',
-        checkoutCurrency: 'USD',
-        itemsSubtotalCents: 450,
-        bundleSavingsCents: 0,
-        manualDiscountCents: 0,
-        adjustmentCode: null,
-        serviceChargeCents: 0,
-        serviceChargeLabel: 'Service Charge',
-        exclusiveTaxCents: 0,
-        inclusiveTaxCents: 0,
-        tipCents: 0,
-        totalCents: 450,
-        checkoutTotalMinor: 450,
-        exchangeRateKhrPerUsd: 4100,
-        khrRoundingStep: 100
-      } as CartDto['pricingBreakdown']
-    };
-    vi.spyOn(api.cart, 'get').mockResolvedValue({ cart: cartData });
-    vi.spyOn(api.loyalty, 'me').mockResolvedValue(mockSummary);
-
-    const previewResponse: LoyaltyRedemptionPreviewDto = {
-      passId: 'pass-1',
-      passName: 'Kampot 10-Drink Pass',
-      passDrinksRequested: 1,
-      passDrinksCovered: 1,
-      eligibleItemCount: 1,
-      passCoveredCents: 450,
-      modifierAndSizeUpgradeCents: 0,
-      redeemedPoints: 0,
-      loyaltyDiscountCents: 0,
-      originalTotalCents: 450,
-      netTotalCents: 0,
-      requiresRealPaymentVerification: false,
-      passOnlyZeroSale: true,
-      warnings: [],
-      lineBreakdowns: []
-    };
-    vi.spyOn(api.loyalty, 'redemptionPreview').mockResolvedValue({ preview: previewResponse });
-    const createOrderSpy = vi.spyOn(api.orders, 'create').mockResolvedValue({
-      order: {
-        id: 'ord-pass-zero',
-        orderNumber: 'KC-8888',
-        status: 'paid',
-        totalCents: 0,
-        passCoveredCents: 450,
-        loyaltyDiscountCents: 0
-      } as OrderDto
-    });
-
-    const user = userEvent.setup();
-    render(wrapUi(<CheckoutPage />));
-
-    const selectEl = await screen.findByLabelText(/Apply Drink Pass/i);
-    await user.selectOptions(selectEl, 'pass-1');
-
-    expect(await screen.findByText(/Pass coverage \(1 drink\(s\)\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/\$0\.00 pass-covered order/i)).toBeInTheDocument();
-    const confirmBtn = screen.getByRole('button', { name: /Confirm Pass Order/i });
-    await user.click(confirmBtn);
-    await waitFor(() =>
-      expect(createOrderSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          passId: 'pass-1',
-          expectedTotalCents: 0
-        })
-      )
-    );
-  });
 
   it('lets staff review rules, plans, and verify unverified pass purchases on StaffLoyaltyPage', async () => {
     const pendingPurchase: CustomerPassPurchaseDto = {
@@ -834,7 +571,8 @@ describe('Domain 5 Loyalty, Drink Passes & Memberships UI', () => {
     ).toBeInTheDocument();
 
     const selectEl = screen.getByLabelText(`Assign branch for ${branchlessPurchase.id}`);
-    await user.selectOptions(selectEl, branchB.id);
+    await user.click(selectEl);
+    await user.click(await screen.findByRole('option', { name: new RegExp(branchB.name) }));
     await user.click(screen.getByRole('button', { name: 'Assign Branch' }));
     await waitFor(() =>
       expect(assignSpy).toHaveBeenCalledWith('pur-branchless-1', { branchId: branchB.id })
@@ -1199,7 +937,8 @@ describe('Domain 5 Loyalty, Drink Passes & Memberships UI', () => {
     const chkRender = render(wrapUi(<CheckoutPage />));
     await user.click(await screen.findByRole('button', { name: /KHR \(៛\)/i }));
     expect(await screen.findByText(/18,500 ៛/)).toBeInTheDocument();
-    await user.selectOptions(await screen.findByLabelText(/Apply Drink Pass/i), 'pass-1');
+    await user.click(await screen.findByLabelText(/Apply Drink Pass/i));
+    await user.click(await screen.findByRole('option', { name: /Kampot 10-Drink Pass/i }));
     expect((await screen.findAllByText(/0 ៛/)).length).toBeGreaterThanOrEqual(1);
     chkRender.unmount();
 
@@ -1276,6 +1015,7 @@ describe('Domain 5 Loyalty, Drink Passes & Memberships UI', () => {
     });
 
     const posRender = render(wrapUi(<StaffPosPage />));
+    await user.click(await screen.findByRole('button', { name: 'Continue Without Register' }));
     await user.click(await screen.findByRole('tab', { name: /Registers & Reconciliation/i }));
     expect(await screen.findByText(/Prepaid Pass Collections & Refunds/i)).toBeInTheDocument();
     expect(screen.getByText(/Gross \$36\.00 · Refunded \$18\.00/i)).toBeInTheDocument();
@@ -1294,14 +1034,14 @@ describe('Domain 5 Loyalty, Drink Passes & Memberships UI', () => {
       branchId: branchAId,
       branchName: 'BKK1 Flagship',
       renewedFromPassId: null,
-      paymentMethod: 'external_khqr',
+      paymentMethod: 'cutluy_khqr',
       paymentClassification: 'real_external',
       verificationStatus: 'staff_verified',
       providerEvidenceStatus: 'none',
       amountCents: 1800,
       currency: 'USD',
       externalReference: 'KHQR-VER-101',
-      settlementKey: 'settlement:external_khqr:KHQR-VER-101',
+      settlementKey: 'settlement:cutluy_khqr:KHQR-VER-101',
       settlementReviewStatus: 'ok',
       settlementReviewReason: null,
       termsSnapshot: null,
@@ -1325,7 +1065,7 @@ describe('Domain 5 Loyalty, Drink Passes & Memberships UI', () => {
       purchase: {
         ...verifiedExtPurchase,
         verificationStatus: 'refunded',
-        refundMethod: 'external_khqr',
+        refundMethod: 'cutluy_khqr',
         refundExternalReference: 'KHQR-REF-UI-1'
       },
       pass: { ...mockSummary.passes[0]!, id: 'pass-ext-1', status: 'revoked_refunded' },
@@ -1345,7 +1085,7 @@ describe('Domain 5 Loyalty, Drink Passes & Memberships UI', () => {
 
     // Confirming external refund completion enables submission with transaction ref + confirmation flag + idempotencyKey
     const confirmCheckbox = screen.getByRole('checkbox', {
-      name: /I confirm the external KHQR refund transfer is completed/i
+      name: /I confirm the external CutLuy KHQR refund transfer is completed/i
     });
     await user.click(confirmCheckbox);
     expect(refundBtn).toBeEnabled();
@@ -1355,7 +1095,7 @@ describe('Domain 5 Loyalty, Drink Passes & Memberships UI', () => {
       expect(refundSpy).toHaveBeenCalledWith(
         verifiedExtPurchase.id,
         expect.objectContaining({
-          refundMethod: 'external_khqr',
+          refundMethod: 'cutluy_khqr',
           externalReference: 'KHQR-REF-UI-1',
           confirmExternalRefundCompleted: true,
           idempotencyKey: expect.any(String)

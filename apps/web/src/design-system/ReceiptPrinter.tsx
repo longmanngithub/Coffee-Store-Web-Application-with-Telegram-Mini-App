@@ -52,6 +52,9 @@ export function ReceiptPrinter({
 
   const totalDrinks = order.items.reduce((sum, item) => sum + item.quantity, 0);
   const summary = computeOrderReceiptSummary(order);
+  const isDeliveryOrder = order.fulfillmentMode === 'delivery';
+  const recipientLabel =
+    (isDeliveryOrder ? order.deliveryAddressSnapshot?.recipientName : null) || order.pickupName;
 
   return (
     <section className="space-y-4" aria-label="Order receipt">
@@ -143,16 +146,34 @@ export function ReceiptPrinter({
                   </div>
                 ) : null}
                 <div className="flex items-center justify-between">
-                  <span className="text-[#626E66]">PICKUP FOR</span>
-                  <span className="font-semibold text-[#18201B]">{order.pickupName}</span>
+                  <span className="text-[#626E66]">FULFILLMENT</span>
+                  <span className="font-semibold text-[#18201B]">
+                    {isDeliveryOrder ? 'Delivery' : 'Pickup'}
+                  </span>
                 </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#626E66]">
+                    {isDeliveryOrder ? 'DELIVER TO' : 'PICKUP FOR'}
+                  </span>
+                  <span className="font-semibold text-[#18201B]">{recipientLabel}</span>
+                </div>
+                {isDeliveryOrder && order.deliveryAddressSnapshot ? (
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="shrink-0 text-[#626E66]">DELIVERY ADDRESS</span>
+                    <span className="text-right text-[#18201B]">
+                      {order.deliveryAddressSnapshot.label} — {order.deliveryAddressSnapshot.addressLine}
+                    </span>
+                  </div>
+                ) : null}
                 <div className="flex items-center justify-between">
                   <span className="text-[#626E66]">DATE</span>
                   <span className="text-[#18201B]">{placedDate}</span>
                 </div>
                 {(order.status === 'paid' || order.status === 'preparing') && order.estimatedReadyAt ? (
                   <div className="flex items-center justify-between">
-                    <span className="text-[#626E66]">EST. PICKUP</span>
+                    <span className="text-[#626E66]">
+                      {isDeliveryOrder ? 'EST. DELIVERY' : 'EST. PICKUP'}
+                    </span>
                     <span className="font-semibold text-[#007A3D]">
                       ~{order.estimatedPrepMinutes ?? 5} min ·{' '}
                       {new Date(order.estimatedReadyAt).toLocaleTimeString(undefined, {
@@ -271,8 +292,10 @@ export function ReceiptPrinter({
                   </div>
                 ) : null}
                 <div className="flex items-center justify-between text-[#626E66]">
-                  <span>PICKUP FEE</span>
-                  <span>$0.00</span>
+                  <span>{isDeliveryOrder ? 'DELIVERY FEE' : 'PICKUP FEE'}</span>
+                  <span>
+                    {isDeliveryOrder ? formatUsdCents(summary.deliveryFeeCents) : '$0.00'}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between border-t border-dashed border-[#D1D7D3] pt-2 text-[1rem] font-bold text-[#18201B]">
                   <span>TOTAL</span>
@@ -303,7 +326,9 @@ export function ReceiptPrinter({
                   *{order.orderNumber}*
                 </span>
                 <p className="mt-1 text-center text-[0.75rem] text-[#626E66]">
-                  Show this receipt at the pickup counter.
+                  {isDeliveryOrder
+                    ? 'Share your delivery PIN with your courier at handoff.'
+                    : 'Show this receipt at the pickup counter.'}
                 </p>
               </div>
             </div>
@@ -323,18 +348,20 @@ export function ReceiptPrinter({
             <Printer className="h-4 w-4" aria-hidden="true" />
             <span>Print / Save</span>
           </Button>
-          <Link
-            to={buildMerchantPath('/map', getActiveMerchantSlug())}
-            className="inline-flex min-h-[40px] sm:min-h-[36px] items-center justify-center gap-1.5 rounded-full border px-3.5 py-2 text-[0.875rem] font-semibold transition-opacity hover:opacity-90"
-            style={{
-              backgroundColor: 'var(--accent-tint)',
-              borderColor: 'transparent',
-              color: 'var(--accent-primary)'
-            }}
-          >
-            <MapPin className="h-4 w-4" aria-hidden="true" />
-            <span>View Pickup Map</span>
-          </Link>
+          {!isDeliveryOrder ? (
+            <Link
+              to={buildMerchantPath('/map', getActiveMerchantSlug())}
+              className="inline-flex min-h-[40px] sm:min-h-[36px] items-center justify-center gap-1.5 rounded-full border px-3.5 py-2 text-[0.875rem] font-semibold transition-opacity hover:opacity-90"
+              style={{
+                backgroundColor: 'var(--accent-tint)',
+                borderColor: 'transparent',
+                color: 'var(--accent-primary)'
+              }}
+            >
+              <MapPin className="h-4 w-4" aria-hidden="true" />
+              <span>View Pickup Map</span>
+            </Link>
+          ) : null}
         </div>
       </div>
     </section>

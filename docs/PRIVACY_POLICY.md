@@ -19,7 +19,7 @@ Kampot Coffee collects only the personal data strictly necessary to authenticate
 3. **Optional Browser-Only Location Data:**
    - On the Store Map (`/map`) and checkout pickup picker, you may optionally grant browser GPS permission (`geolocation`). Coordinates are processed **strictly inside your browser** to compute Haversine distance to our 55 Phnom Penh branches and estimate travel time. **GPS coordinates are never transmitted to or stored on Kampot Coffee servers.**
 4. **Sessions, Security Logs & Preferences:**
-   - Essential `HttpOnly` session cookies (`better-auth.session_token`, `coffee_tg_web_sid`, and short-lived login nonce cookies) on Web, an in-memory Bearer token in the Telegram Mini App, IP/rate-limit counters in memory for abuse prevention, and your selected pickup branch ID (`kampot_pickup_location_id`) in browser `localStorage`.
+   - Essential `HttpOnly` session cookies (`better-auth.session_token`, `coffee_tg_web_sid`, and short-lived login nonce cookies) on Web, an in-memory Bearer token in the Telegram Mini App, SHA-256 hashed IP/account rate-limit, lockout, and replay-guard counters (stored in Redis/Valkey in shared deployments or process memory in single-node local development) for abuse prevention without storing raw tokens or credentials, and your selected pickup branch ID (`kampot_pickup_location_id`) in browser `localStorage`.
 
 ---
 

@@ -16,6 +16,7 @@ import {
   type StaffShiftDto,
   type TimePunchType
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../../design-system/AnimatedSelect.js';
 import { EmptyState, SectionCard } from '../../../design-system/Feedback.js';
 import { ModalDialog } from '../../../design-system/ModalDialog.js';
 import { useToast } from '../../../design-system/ToastContext.js';
@@ -365,19 +366,16 @@ export function MyShiftAndKioskTab({ activeBranchId }: { activeBranchId: string 
                 <label htmlFor="leave-type-select" className="mb-1 block text-[0.75rem] font-semibold">
                   Leave Type
                 </label>
-                <select
+                <AnimatedSelect
                   id="leave-type-select"
+                  aria-label="Leave Type"
                   value={leaveType}
-                  onChange={(e) => setLeaveType(e.target.value as LeaveType)}
-                  className="min-h-[44px] w-full rounded-xl border px-3 text-[0.875rem]"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                >
-                  {LEAVE_TYPES.map((lt) => (
-                    <option key={lt} value={lt}>
-                      {lt.charAt(0).toUpperCase() + lt.slice(1)}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(v) => setLeaveType(v as LeaveType)}
+                  options={LEAVE_TYPES.map((lt) => ({
+                    value: lt,
+                    label: lt.charAt(0).toUpperCase() + lt.slice(1)
+                  }))}
+                />
               </div>
               <div>
                 <label htmlFor="leave-start-date" className="mb-1 block text-[0.75rem] font-semibold">

@@ -10,7 +10,7 @@ import {
 import { z } from 'zod';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { branchProductOverrides, merchantExchangeRates } from '../../db/domain1Schema.js';
+import { branchProductOverrides, merchantExchangeRates } from '../../db/platformTenancySchema.js';
 import { merchants } from '../../db/merchantsSchema.js';
 import { pickupLocations, products, storeSettings } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';

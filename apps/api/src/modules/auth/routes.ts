@@ -20,7 +20,7 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { merchantCustomers, userMfaConfigs } from '../../db/domain1Schema.js';
+import { merchantCustomers, userMfaConfigs } from '../../db/platformTenancySchema.js';
 import {
   authIdentities,
   authUsers,
@@ -54,6 +54,7 @@ import {
   unlinkTelegramAccount,
   upsertTelegramCustomer
 } from './linking.js';
+import type { SharedRateLimitStore } from '../../lib/rateLimitStore.js';
 import {
   AuthRateLimitGuard,
   rateLimitedError,
@@ -223,10 +224,14 @@ export function registerAuthRoutes(
   db: AppDb,
   env: AppEnv,
   betterAuth: BetterAuthInstance,
-  options: { enableRateLimit?: boolean } = {}
+  options: { enableRateLimit?: boolean; rateLimitStore?: SharedRateLimitStore } = {}
 ): void {
   const { authenticateCustomer, authenticateStaff } = createAuthMiddleware(db, env, betterAuth);
-  const authGuard = new AuthRateLimitGuard();
+  const authGuard = new AuthRateLimitGuard({
+    store: options.rateLimitStore,
+    failClosedOnStoreError:
+      env.NODE_ENV === 'production' || options.rateLimitStore?.backend === 'redis'
+  });
   const authRateLimitEnabled = options.enableRateLimit !== false;
 
   fastify.get('/api/auth/providers', async (): Promise<AuthProvidersDto> => {
@@ -346,7 +351,7 @@ export function registerAuthRoutes(
   fastify.post('/api/auth/telegram/verify', async (request, reply) => {
     setNoStoreHeaders(reply);
     if (authRateLimitEnabled) {
-      const rateCheck = authGuard.checkEndpointRateLimit('telegram-auth', request.ip || 'unknown');
+      const rateCheck = await authGuard.checkEndpointRateLimit('telegram-auth', request.ip || 'unknown');
       if (!rateCheck.allowed) {
         reply.header('Retry-After', String(rateCheck.retryAfterSeconds));
         throw rateLimitedError(
@@ -466,7 +471,7 @@ export function registerAuthRoutes(
     assertAllowedOrigin(request, env);
     setNoStoreHeaders(reply);
     if (authRateLimitEnabled) {
-      const rateCheck = authGuard.checkEndpointRateLimit('telegram-auth', request.ip || 'unknown');
+      const rateCheck = await authGuard.checkEndpointRateLimit('telegram-auth', request.ip || 'unknown');
       if (!rateCheck.allowed) {
         reply.header('Retry-After', String(rateCheck.retryAfterSeconds));
         throw rateLimitedError(
@@ -506,7 +511,7 @@ export function registerAuthRoutes(
     assertAllowedOrigin(request, env);
     setNoStoreHeaders(reply);
     if (authRateLimitEnabled) {
-      const rateCheck = authGuard.checkEndpointRateLimit('telegram-poll', request.ip || 'unknown');
+      const rateCheck = await authGuard.checkEndpointRateLimit('telegram-poll', request.ip || 'unknown');
       if (!rateCheck.allowed) {
         reply.header('Retry-After', String(rateCheck.retryAfterSeconds));
         throw rateLimitedError(
@@ -593,7 +598,7 @@ export function registerAuthRoutes(
     assertAllowedOrigin(request, env);
     setNoStoreHeaders(reply);
     if (authRateLimitEnabled) {
-      const rateCheck = authGuard.checkEndpointRateLimit('telegram-auth', request.ip || 'unknown');
+      const rateCheck = await authGuard.checkEndpointRateLimit('telegram-auth', request.ip || 'unknown');
       if (!rateCheck.allowed) {
         reply.header('Retry-After', String(rateCheck.retryAfterSeconds));
         throw rateLimitedError(
@@ -609,7 +614,7 @@ export function registerAuthRoutes(
       env.TELEGRAM_INIT_DATA_MAX_AGE_SECONDS
     );
 
-    if (!authGuard.consumeOneTimeHash(body.hash, env.TELEGRAM_INIT_DATA_MAX_AGE_SECONDS)) {
+    if (!(await authGuard.consumeOneTimeHash(body.hash, env.TELEGRAM_INIT_DATA_MAX_AGE_SECONDS))) {
       throw unauthorized(
         'REPLAYED_TELEGRAM_AUTH',
         'This Telegram sign-in payload has already been used. Please sign in again.'
@@ -725,7 +730,7 @@ export function registerAuthRoutes(
     setNoStoreHeaders(reply);
     const auth = await authenticateCustomer(request);
     if (authRateLimitEnabled) {
-      const ipCheck = authGuard.checkEndpointRateLimit('link-redeem', request.ip || 'unknown');
+      const ipCheck = await authGuard.checkEndpointRateLimit('link-redeem', request.ip || 'unknown');
       if (!ipCheck.allowed) {
         reply.header('Retry-After', String(ipCheck.retryAfterSeconds));
         throw rateLimitedError(
@@ -733,7 +738,7 @@ export function registerAuthRoutes(
           'Too many account link attempts. Please wait and try again.'
         );
       }
-      const userCheck = authGuard.checkEndpointRateLimit('link-redeem', `user:${auth.customerId}`);
+      const userCheck = await authGuard.checkEndpointRateLimit('link-redeem', `user:${auth.customerId}`);
       if (!userCheck.allowed) {
         reply.header('Retry-After', String(userCheck.retryAfterSeconds));
         throw rateLimitedError(
@@ -829,7 +834,7 @@ export function registerAuthRoutes(
                 : isResetRequest
                   ? 'reset-request'
                   : 'reset-confirm';
-            const rateCheck = authGuard.checkEndpointRateLimit(bucket, clientIp);
+            const rateCheck = await authGuard.checkEndpointRateLimit(bucket, clientIp);
             if (!rateCheck.allowed) {
               reply.header('Retry-After', String(rateCheck.retryAfterSeconds));
               throw rateLimitedError(
@@ -844,7 +849,7 @@ export function registerAuthRoutes(
           normalizedEmail = validated.normalizedEmail;
 
           if (authRateLimitEnabled && isEmailSignIn && normalizedEmail) {
-            const lockout = authGuard.checkLoginLockout(normalizedEmail, clientIp);
+            const lockout = await authGuard.checkLoginLockout(normalizedEmail, clientIp);
             if (lockout.locked) {
               reply.header('Retry-After', String(lockout.retryAfterSeconds));
               throw rateLimitedError(
@@ -886,9 +891,9 @@ export function registerAuthRoutes(
         if (authRateLimitEnabled && isEmailSignIn && normalizedEmail) {
           const clientIp = request.ip || 'unknown';
           if (response.status >= 200 && response.status < 300) {
-            authGuard.clearLoginFailures(normalizedEmail, clientIp);
+            await authGuard.clearLoginFailures(normalizedEmail, clientIp);
           } else if (response.status === 401 || response.status === 403) {
-            authGuard.recordLoginFailure(normalizedEmail, clientIp);
+            await authGuard.recordLoginFailure(normalizedEmail, clientIp);
           }
         }
 

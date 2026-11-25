@@ -3,6 +3,10 @@ import {
   validatePasswordStrength
 } from '@coffee/shared';
 import { AppError, badRequest } from '../../lib/errors.js';
+import {
+  MemoryRateLimitStore,
+  type SharedRateLimitStore
+} from '../../lib/rateLimitStore.js';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PRIVILEGED_SIGNUP_FIELDS = [
@@ -12,17 +16,6 @@ const PRIVILEGED_SIGNUP_FIELDS = [
   'banExpires',
   'emailVerified'
 ] as const;
-
-interface WindowRecord {
-  count: number;
-  resetAt: number;
-}
-
-interface FailureRecord {
-  failures: number;
-  firstFailureAt: number;
-  lockedUntil: number | null;
-}
 
 export interface AuthGuardConfig {
   maxFailedLogins?: number;
@@ -34,12 +27,21 @@ export interface AuthGuardConfig {
   signUpWindowMs?: number;
   resetLimitPerWindow?: number;
   resetWindowMs?: number;
+  store?: SharedRateLimitStore;
+  failClosedOnStoreError?: boolean;
+}
+
+export function rateLimitStoreUnavailableError(): AppError {
+  return new AppError(
+    503,
+    'RATE_LIMIT_STORE_UNAVAILABLE',
+    'Authentication protection service is temporarily unavailable. Please retry shortly.'
+  );
 }
 
 export class AuthRateLimitGuard {
-  private readonly ipWindows = new Map<string, WindowRecord>();
-  private readonly loginFailures = new Map<string, FailureRecord>();
-  private readonly consumedHashes = new Map<string, number>();
+  private readonly store: SharedRateLimitStore;
+  private readonly failClosedOnStoreError: boolean;
 
   private readonly maxFailedLogins: number;
   private readonly lockoutWindowMs: number;
@@ -52,6 +54,9 @@ export class AuthRateLimitGuard {
   private readonly resetWindowMs: number;
 
   constructor(config: AuthGuardConfig = {}) {
+    this.store = config.store ?? new MemoryRateLimitStore();
+    this.failClosedOnStoreError =
+      config.failClosedOnStoreError ?? this.store.backend === 'redis';
     this.maxFailedLogins = config.maxFailedLogins ?? 5;
     this.lockoutWindowMs = config.lockoutWindowMs ?? 15 * 60_000;
     this.lockoutDurationMs = config.lockoutDurationMs ?? 15 * 60_000;
@@ -63,39 +68,33 @@ export class AuthRateLimitGuard {
     this.resetWindowMs = config.resetWindowMs ?? 15 * 60_000;
   }
 
-  private pruneIfNeeded(now: number): void {
-    if (this.ipWindows.size > 5000) {
-      for (const [k, v] of this.ipWindows) {
-        if (v.resetAt <= now) this.ipWindows.delete(k);
+  private async runGuarded<T>(scope: string, fn: () => Promise<T>, fallback: T): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      this.store.recordStoreError(scope, err);
+      if (this.failClosedOnStoreError) {
+        throw rateLimitStoreUnavailableError();
       }
-    }
-    if (this.loginFailures.size > 5000) {
-      for (const [k, v] of this.loginFailures) {
-        const expired =
-          (v.lockedUntil !== null && v.lockedUntil <= now) ||
-          now - v.firstFailureAt > this.lockoutWindowMs;
-        if (expired) this.loginFailures.delete(k);
-      }
-    }
-    if (this.consumedHashes.size > 5000) {
-      for (const [k, expiresAt] of this.consumedHashes) {
-        if (expiresAt <= now) this.consumedHashes.delete(k);
-      }
+      return fallback;
     }
   }
 
-  consumeOneTimeHash(hash: string, ttlSeconds: number, now = Date.now()): boolean {
-    this.pruneIfNeeded(now);
+  async consumeOneTimeHash(
+    hash: string,
+    ttlSeconds: number,
+    now = Date.now()
+  ): Promise<boolean> {
     const key = hash.toLowerCase();
-    const existingExpiry = this.consumedHashes.get(key);
-    if (existingExpiry !== undefined && existingExpiry > now) {
-      return false;
-    }
-    this.consumedHashes.set(key, now + Math.max(60, ttlSeconds) * 1000);
-    return true;
+    const ttlMs = Math.max(60, ttlSeconds) * 1000;
+    return this.runGuarded(
+      'auth:one-time-hash',
+      () => this.store.consumeOneTime('tg-widget-hash', key, ttlMs, { nowMs: now }),
+      false
+    );
   }
 
-  checkEndpointRateLimit(
+  async checkEndpointRateLimit(
     bucket:
       | 'sign-in'
       | 'sign-up'
@@ -106,9 +105,7 @@ export class AuthRateLimitGuard {
       | 'link-redeem',
     clientIp: string,
     now = Date.now()
-  ): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
-    this.pruneIfNeeded(now);
-
+  ): Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }> {
     const limit =
       bucket === 'sign-in'
         ? this.signInLimitPerWindow
@@ -128,67 +125,60 @@ export class AuthRateLimitGuard {
           ? this.signUpWindowMs
           : this.resetWindowMs;
 
-    const key = `${bucket}:${clientIp}`;
-    const existing = this.ipWindows.get(key);
-    if (!existing || existing.resetAt <= now) {
-      this.ipWindows.set(key, { count: 1, resetAt: now + windowMs });
-      return { allowed: true };
-    }
+    const result = await this.runGuarded(
+      `auth:${bucket}`,
+      () => this.store.incrementWindow(`auth:${bucket}`, clientIp, windowMs, { nowMs: now }),
+      { current: 1, ttlMs: windowMs }
+    );
 
-    if (existing.count >= limit) {
+    if (result.current > limit) {
       return {
         allowed: false,
-        retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000))
+        retryAfterSeconds: Math.max(1, Math.ceil(result.ttlMs / 1000))
       };
     }
-
-    existing.count += 1;
     return { allowed: true };
   }
 
-  checkLoginLockout(
+  async checkLoginLockout(
     email: string,
     clientIp: string,
     now = Date.now()
-  ): { locked: false } | { locked: true; retryAfterSeconds: number } {
+  ): Promise<{ locked: false } | { locked: true; retryAfterSeconds: number }> {
     const key = `${email.toLowerCase()}|${clientIp}`;
-    const record = this.loginFailures.get(key);
-    if (!record) return { locked: false };
-
-    if (record.lockedUntil !== null) {
-      if (record.lockedUntil > now) {
-        return {
-          locked: true,
-          retryAfterSeconds: Math.max(1, Math.ceil((record.lockedUntil - now) / 1000))
-        };
-      }
-      this.loginFailures.delete(key);
-    }
-
-    return { locked: false };
+    return this.runGuarded(
+      'auth:login-lockout',
+      () => this.store.checkLockout('auth-login', key, { nowMs: now }),
+      { locked: false }
+    );
   }
 
-  recordLoginFailure(email: string, clientIp: string, now = Date.now()): void {
+  async recordLoginFailure(email: string, clientIp: string, now = Date.now()): Promise<void> {
     const key = `${email.toLowerCase()}|${clientIp}`;
-    const existing = this.loginFailures.get(key);
-    if (!existing || now - existing.firstFailureAt > this.lockoutWindowMs) {
-      this.loginFailures.set(key, {
-        failures: 1,
-        firstFailureAt: now,
-        lockedUntil: null
-      });
-      return;
-    }
-
-    existing.failures += 1;
-    if (existing.failures >= this.maxFailedLogins) {
-      existing.lockedUntil = now + this.lockoutDurationMs;
-    }
+    await this.runGuarded(
+      'auth:login-failure',
+      () =>
+        this.store.recordFailure(
+          'auth-login',
+          key,
+          {
+            maxFailures: this.maxFailedLogins,
+            windowMs: this.lockoutWindowMs,
+            lockoutDurationMs: this.lockoutDurationMs
+          },
+          { nowMs: now }
+        ),
+      { locked: false, failures: 0, retryAfterSeconds: 0 }
+    );
   }
 
-  clearLoginFailures(email: string, clientIp: string): void {
+  async clearLoginFailures(email: string, clientIp: string): Promise<void> {
     const key = `${email.toLowerCase()}|${clientIp}`;
-    this.loginFailures.delete(key);
+    await this.runGuarded(
+      'auth:login-clear',
+      () => this.store.clearFailures('auth-login', key),
+      undefined
+    );
   }
 }
 

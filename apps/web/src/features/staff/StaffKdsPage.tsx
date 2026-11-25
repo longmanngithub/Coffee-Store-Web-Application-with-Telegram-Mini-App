@@ -18,12 +18,14 @@ import type {
   OrderPriorityLevel,
   PackagingItemStatus
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { Button } from '../../design-system/Button.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { StaffOrdersSkeleton } from '../../design-system/PageSkeletons.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
+import { useOptionalStaffBranch } from './StaffBranchContext.js';
 
 const STATIONS: Array<{ code: 'all' | KdsStationCode; label: string }> = [
   { code: 'all', label: 'All Stations' },
@@ -67,13 +69,21 @@ export function StaffKdsPage() {
     return () => window.clearInterval(id);
   }, []);
 
-  const locationsQuery = useQuery({
+  const staffBranch = useOptionalStaffBranch();
+  const fallbackLocationsQuery = useQuery({
     queryKey: ['locations'],
-    queryFn: () => api.locations.list()
+    queryFn: () => api.locations.list(),
+    enabled: !staffBranch
   });
 
-  const branches = locationsQuery.data?.locations ?? [];
-  const activeBranchId = selectedBranchId || branches.find((b) => b.isDefault)?.id || branches[0]?.id || '';
+  const branches = staffBranch?.branches ?? fallbackLocationsQuery.data?.locations ?? [];
+  const isBranchLocked = staffBranch?.isLocked ?? false;
+  const activeBranchId =
+    (isBranchLocked ? staffBranch?.activeBranchId : selectedBranchId) ||
+    staffBranch?.activeBranchId ||
+    branches.find((b) => b.isDefault)?.id ||
+    branches[0]?.id ||
+    '';
 
   const ticketsQuery = useQuery({
     queryKey: ['staff-kds', activeBranchId, stationFilter],
@@ -200,7 +210,7 @@ export function StaffKdsPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-5">
+    <div className="w-full space-y-5">
       {/* Header + Branch Selector + Reconnect Resync */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -218,23 +228,20 @@ export function StaffKdsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Select branch for KDS"
-            value={activeBranchId}
-            onChange={(e) => setSelectedBranchId(e.target.value)}
-            className="min-h-[40px] rounded-xl border px-3 text-[0.875rem] font-medium"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-primary)'
-            }}
-          >
-            {branches.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
+          <div className="min-w-[220px]">
+            <AnimatedSelect
+              size="sm"
+              searchable
+              disabled={isBranchLocked}
+              aria-label="Select branch for KDS"
+              value={activeBranchId}
+              onChange={(val) => {
+                setSelectedBranchId(val);
+                staffBranch?.setActiveBranchId(val);
+              }}
+              options={branches.map((b) => ({ value: b.id, label: b.name }))}
+            />
+          </div>
 
           <Button
             size="sm"

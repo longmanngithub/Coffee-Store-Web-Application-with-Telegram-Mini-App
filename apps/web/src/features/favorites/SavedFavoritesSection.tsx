@@ -194,21 +194,17 @@ export function SavedFavoritesSection({
                       <ShoppingBag className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{fav.isAvailable ? 'Add to Bag' : 'Unavailable'}</span>
                     </Button>
-                    <button
+                    <Button
                       type="button"
+                      size="sm"
+                      variant="secondary"
                       aria-label={`Remove ${fav.label} from favorites`}
                       disabled={removeMutation.isPending && removeMutation.variables === fav.id}
                       onClick={() => removeMutation.mutate(fav.id)}
-                      className="inline-flex min-h-[34px] items-center gap-1 rounded-full border px-2.5 text-[0.75rem] font-semibold transition-colors hover:opacity-80 cursor-pointer disabled:opacity-50"
-                      style={{
-                        borderColor: 'var(--border-subtle)',
-                        color: 'var(--text-secondary)',
-                        backgroundColor: 'var(--bg-subtle)'
-                      }}
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Remove</span>
-                    </button>
+                    </Button>
                   </div>
                 </div>
               </div>

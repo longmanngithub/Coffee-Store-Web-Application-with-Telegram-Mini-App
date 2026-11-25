@@ -25,12 +25,12 @@ import {
   merchantMemberships,
   merchantRoles,
   notificationDeliveries
-} from '../../db/domain1Schema.js';
+} from '../../db/platformTenancySchema.js';
 import {
   kdsOrderItemTickets,
   orderExceptions,
   orderPickupCredentials
-} from '../../db/domain3Schema.js';
+} from '../../db/operationsPosSchema.js';
 import {
   authAccounts,
   authUsers,
@@ -43,7 +43,8 @@ import {
   type BetterAuthInstance
 } from '../../lib/auth.js';
 import type { EmailSender } from '../../lib/email.js';
-import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
+import { badRequest, conflict, forbidden, notFound, unauthorized } from '../../lib/errors.js';
+import { MemoryRateLimitStore, type SharedRateLimitStore } from '../../lib/rateLimitStore.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
@@ -61,14 +62,19 @@ import {
   finalizePassAndLoyaltyForOrderMilestone,
   handleNoShowPassAndLoyalty
 } from '../loyalty/service.js';
+import {
+  enqueueOrderIssueAlertNotifications,
+  enqueueOrderStatusNotifications
+} from '../notifications/orderNotificationOutbox.js';
+import { drainNotificationOutbox } from '../notifications/worker.js';
+import {
+  getOperationalDiagnosticsSummary,
+  recordSchedulerRun
+} from '../ops/diagnostics.js';
 import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
 import { loadOrderDtoById, loadOrdersDtos } from '../orders/queries.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
-import {
-  notifyAndPersistOrderReceipt,
-  notifyOrderIssueChannels
-} from '../telegram/orderReceipt.js';
 import { getAdminCustomerById, listAdminCustomers } from './customers.js';
 import { registerStaffRbacRoutes } from './rbacRoutes.js';
 import { expireAbandonedUnpaidOrders } from '../inventory/ledger.js';
@@ -92,8 +98,10 @@ export function registerStaffRoutes(
   telegramNotifier: TelegramNotifier,
   realtimeHub?: OrderRealtimeHub,
   emailSender?: EmailSender,
-  appBaseUrl?: string
+  appBaseUrl?: string,
+  rateLimitStore?: SharedRateLimitStore
 ): void {
+  const effectiveRateLimitStore = rateLimitStore ?? new MemoryRateLimitStore();
   fastify.get<{ Querystring: { status?: string } }>(
     '/api/staff/orders',
     async (request, reply) => {
@@ -321,7 +329,9 @@ export function registerStaffRoutes(
             orderId,
             code: body.pickupCode,
             staffUserId: scoped.staff.staffUserId,
-            allowedBranchIds
+            allowedBranchIds,
+            allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
+            appBaseUrl
           });
           const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
           realtimeHub?.publishOrderEvent({
@@ -333,14 +343,6 @@ export function registerStaffRoutes(
             customerId: handoffResult.customerId,
             status: 'completed',
             updatedAt: new Date().toISOString()
-          });
-          await notifyAndPersistOrderReceipt({
-            db,
-            telegramNotifier,
-            emailSender,
-            appBaseUrl,
-            orderId: handoffResult.orderId,
-            status: 'completed'
           });
           return { order: fullOrder };
         }
@@ -518,6 +520,21 @@ export function registerStaffRoutes(
           }
         });
 
+        if (
+          body.status === 'preparing' ||
+          body.status === 'ready_for_pickup' ||
+          body.status === 'completed' ||
+          body.status === 'canceled'
+        ) {
+          await enqueueOrderStatusNotifications(tx, {
+            merchantId: scoped.merchant.merchantId,
+            orderId: updated.id,
+            status: body.status,
+            dedupeKey: `order:${updated.id}:status:${body.status}:v${updated.version}`,
+            appBaseUrl
+          });
+        }
+
         return updated;
       });
 
@@ -533,22 +550,6 @@ export function registerStaffRoutes(
         status: body.status,
         updatedAt: updatedOrder.updatedAt.toISOString()
       });
-
-      if (
-        body.status === 'preparing' ||
-        body.status === 'ready_for_pickup' ||
-        body.status === 'completed' ||
-        body.status === 'canceled'
-      ) {
-        await notifyAndPersistOrderReceipt({
-          db,
-          telegramNotifier,
-          emailSender,
-          appBaseUrl,
-          orderId: updatedOrder.id,
-          status: body.status
-        });
-      }
 
       return { order: fullOrder };
     }
@@ -577,7 +578,8 @@ export function registerStaffRoutes(
         staffBranchId: body.branchId,
         allowedBranchIds,
         note: body.note,
-      allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
+        allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
+        appBaseUrl
       });
 
       await ensureOrderReceiptSnapshot(db, {
@@ -598,15 +600,6 @@ export function registerStaffRoutes(
         customerId: result.customerId,
         status: 'completed',
         updatedAt: new Date().toISOString()
-      });
-
-      await notifyAndPersistOrderReceipt({
-        db,
-        telegramNotifier,
-        emailSender,
-        appBaseUrl,
-        orderId: result.orderId,
-        status: 'completed'
       });
 
       return { order: fullOrder, isSimulatedHandoff: result.isSimulatedHandoff };
@@ -632,7 +625,8 @@ export function registerStaffRoutes(
       staffBranchId: body.branchId,
       allowedBranchIds,
       note: body.note,
-    allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
+      allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
+      appBaseUrl
     });
 
     const fullOrder = await loadOrderDtoById(db, result.orderId, true, scoped.merchant.merchantId, false);
@@ -646,15 +640,6 @@ export function registerStaffRoutes(
       customerId: result.customerId,
       status: 'completed',
       updatedAt: new Date().toISOString()
-    });
-
-    await notifyAndPersistOrderReceipt({
-      db,
-      telegramNotifier,
-      emailSender,
-      appBaseUrl,
-      orderId: result.orderId,
-      status: 'completed'
     });
 
     return { order: fullOrder, isSimulatedHandoff: result.isSimulatedHandoff };
@@ -683,33 +668,42 @@ export function registerStaffRoutes(
       }
 
       const now = new Date();
-      await db
-        .update(orderPickupCredentials)
-        .set({ reminderSentAt: now, updatedAt: now })
-        .where(
-          and(
-            eq(orderPickupCredentials.orderId, orderId),
-            inArray(orderPickupCredentials.status, ['active', 'acknowledged'])
-          )
-        );
+      const channels = await db.transaction(async (tx) => {
+        await tx
+          .update(orderPickupCredentials)
+          .set({ reminderSentAt: now, updatedAt: now })
+          .where(
+            and(
+              eq(orderPickupCredentials.orderId, orderId),
+              inArray(orderPickupCredentials.status, ['active', 'acknowledged'])
+            )
+          );
 
-      await db.insert(orderStatusEvents).values({
-        merchantId: scoped.merchant.merchantId,
-        orderId,
-        fromStatus: 'ready_for_pickup',
-        toStatus: 'ready_for_pickup',
-        actorType: 'staff',
-        actorId: scoped.staff.staffUserId,
-        note: `Pickup reminder sent for #${existing.orderNumber}`
-      });
+        const [ev] = await tx
+          .insert(orderStatusEvents)
+          .values({
+            merchantId: scoped.merchant.merchantId,
+            orderId,
+            fromStatus: 'ready_for_pickup',
+            toStatus: 'ready_for_pickup',
+            actorType: 'staff',
+            actorId: scoped.staff.staffUserId,
+            note: `Pickup reminder sent for #${existing.orderNumber}`
+          })
+          .returning({ id: orderStatusEvents.id });
 
-      const channels = await notifyOrderIssueChannels({
-        db,
-        telegramNotifier,
-        emailSender,
-        appBaseUrl,
-        orderId,
-        message: `Reminder: Your Kampot Coffee order #${existing.orderNumber} is waiting at the pickup counter. Please collect it before your pickup code expires.`
+        const queued = await enqueueOrderIssueAlertNotifications(tx, {
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          message: `Reminder: Your Kampot Coffee order #${existing.orderNumber} is waiting at the pickup counter. Please collect it before your pickup code expires.`,
+          dedupeKey: `order:${orderId}:pickup-reminder:${ev?.id ?? now.toISOString()}`,
+          appBaseUrl
+        });
+
+        return {
+          telegramSent: queued.telegramQueued,
+          emailSent: queued.emailQueued
+        };
       });
 
       const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
@@ -838,16 +832,15 @@ export function registerStaffRoutes(
           note: `Pickup deadline extended by ${body.additionalMinutes} min: ${body.reason}`
         });
 
-        return { existing: lockedOrder, extendedUntil: computedExtendedUntil };
-      });
+        await enqueueOrderIssueAlertNotifications(tx, {
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          message: `Pickup window for #${lockedOrder.orderNumber} extended by ${body.additionalMinutes} mins (${body.reason}; until ${computedExtendedUntil.toISOString()}).`,
+          dedupeKey: `order:${orderId}:extend-pickup:v${lockedOrder.version + 1}`,
+          appBaseUrl
+        });
 
-      await notifyOrderIssueChannels({
-        db,
-        telegramNotifier,
-        emailSender,
-        appBaseUrl,
-        orderId,
-        message: `Pickup window for #${existing.orderNumber} extended by ${body.additionalMinutes} mins (${body.reason}; until ${extendedUntil.toISOString()}).`
+        return { existing: lockedOrder, extendedUntil: computedExtendedUntil };
       });
 
       const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
@@ -1002,16 +995,15 @@ export function registerStaffRoutes(
           now
         });
 
-        return lockedOrder;
-      });
+        await enqueueOrderIssueAlertNotifications(tx, {
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          message: `Order #${lockedOrder.orderNumber} was marked as uncollected (no-show). Please contact the store counter if you still need assistance.`,
+          dedupeKey: `order:${orderId}:no-show:v${lockedOrder.version + 1}`,
+          appBaseUrl
+        });
 
-      await notifyOrderIssueChannels({
-        db,
-        telegramNotifier,
-        emailSender,
-        appBaseUrl,
-        orderId,
-        message: `Order #${existing.orderNumber} was marked as uncollected (no-show). Please contact the store counter if you still need assistance.`
+        return lockedOrder;
       });
 
       const fullOrder = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
@@ -1050,23 +1042,32 @@ export function registerStaffRoutes(
         throw notFound('ORDER_NOT_FOUND', 'Order not found.');
       }
 
-      await db.insert(orderStatusEvents).values({
-        merchantId: scoped.merchant.merchantId,
-        orderId,
-        fromStatus: existing.status,
-        toStatus: existing.status,
-        actorType: 'staff',
-        actorId: scoped.staff.staffUserId,
-        note: `Barista Alert: ${body.message}`
-      });
+      const channels = await db.transaction(async (tx) => {
+        const [ev] = await tx
+          .insert(orderStatusEvents)
+          .values({
+            merchantId: scoped.merchant.merchantId,
+            orderId,
+            fromStatus: existing.status,
+            toStatus: existing.status,
+            actorType: 'staff',
+            actorId: scoped.staff.staffUserId,
+            note: `Barista Alert: ${body.message}`
+          })
+          .returning({ id: orderStatusEvents.id });
 
-      const channels = await notifyOrderIssueChannels({
-        db,
-        telegramNotifier,
-        emailSender,
-        appBaseUrl,
-        orderId,
-        message: body.message
+        const queued = await enqueueOrderIssueAlertNotifications(tx, {
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          message: body.message,
+          dedupeKey: `order:${orderId}:barista-alert:${ev?.id ?? Date.now()}`,
+          appBaseUrl
+        });
+
+        return {
+          telegramSent: queued.telegramQueued,
+          emailSent: queued.emailQueued
+        };
       });
 
       const nowIso = new Date().toISOString();
@@ -1545,14 +1546,177 @@ export function registerStaffRoutes(
         orderId: r.orderId,
         customerId: r.customerId,
         channel: r.channel,
+        jobKind: r.jobKind,
+        targetStatus: r.targetStatus,
         templateKey: r.templateKey,
         locale: r.locale,
         status: r.status,
+        providerStatus: r.providerStatus,
         attemptCount: r.attemptCount,
+        maxAttempts: r.maxAttempts,
         lastError: r.lastError,
+        availableAt: r.availableAt ? r.availableAt.toISOString() : null,
         sentAt: r.sentAt ? r.sentAt.toISOString() : null,
+        failedPermanentlyAt: r.failedPermanentlyAt ? r.failedPermanentlyAt.toISOString() : null,
         createdAt: r.createdAt.toISOString()
       }))
+    };
+  });
+
+  fastify.post<{ Params: { deliveryId: string } }>(
+    '/api/staff/notifications/:deliveryId/retry',
+    async (request, reply) => {
+      const deliveryId = parseUuid(request.params.deliveryId, 'deliveryId');
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['orders.cancel', 'merchant.settings.write'],
+        allowApprovedMerchant: true
+      });
+      if (!scoped) return;
+
+      const now = new Date();
+      const updated = await db.transaction(async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(notificationDeliveries)
+          .where(
+            and(
+              eq(notificationDeliveries.id, deliveryId),
+              eq(notificationDeliveries.merchantId, scoped.merchant.merchantId)
+            )
+          )
+          .for('update')
+          .limit(1);
+
+        if (!existing) {
+          throw notFound('NOTIFICATION_NOT_FOUND', 'Notification delivery record not found.');
+        }
+
+        if (
+          existing.status !== 'dead_letter' &&
+          existing.status !== 'failed' &&
+          existing.status !== 'pending'
+        ) {
+          throw conflict(
+            'NOTIFICATION_NOT_RETRYABLE',
+            `Notification delivery in status "${existing.status}" cannot be manually requeued.`
+          );
+        }
+
+        const [requeued] = await tx
+          .update(notificationDeliveries)
+          .set({
+            status: 'pending',
+            attemptCount: 0,
+            availableAt: now,
+            lockedAt: null,
+            lockedBy: null,
+            leaseExpiresAt: null,
+            lastError: null,
+            providerStatus: 'operator_requeued',
+            failedPermanentlyAt: null,
+            updatedAt: now
+          })
+          .where(eq(notificationDeliveries.id, existing.id))
+          .returning();
+
+        await recordAuditLog(tx as unknown as AppDb, {
+          merchantId: scoped.merchant.merchantId,
+          actorUserId: scoped.staff.staffUserId,
+          actorType: 'merchant_staff',
+          action: 'notification.job.requeued',
+          targetType: 'notification_delivery',
+          targetId: existing.id,
+          metadata: {
+            channel: existing.channel,
+            jobKind: existing.jobKind,
+            previousStatus: existing.status
+          }
+        });
+
+        return requeued!;
+      });
+
+      return {
+        delivery: {
+          id: updated.id,
+          orderId: updated.orderId,
+          channel: updated.channel,
+          jobKind: updated.jobKind,
+          status: updated.status,
+          attemptCount: updated.attemptCount,
+          availableAt: updated.availableAt.toISOString(),
+          providerStatus: updated.providerStatus
+        }
+      };
+    }
+  );
+
+  fastify.get('/api/staff/ops/diagnostics', async (request, reply) => {
+    const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+      permission: ['notifications.read', 'orders.read', 'reports.revenue.read'],
+      allowApprovedMerchant: true
+    });
+    if (!scoped) return;
+
+    return getOperationalDiagnosticsSummary(db, {
+      merchantId: scoped.merchant.merchantId,
+      rateLimitStore: effectiveRateLimitStore
+    });
+  });
+
+  fastify.post('/api/internal/cron/process-notifications', async (request) => {
+    const expectedSecret = env.CRON_SECRET;
+    if (!expectedSecret) {
+      throw conflict(
+        'CRON_SECRET_NOT_CONFIGURED',
+        'CRON_SECRET is not configured for notification worker cron execution.'
+      );
+    }
+    const authHeader =
+      typeof request.headers.authorization === 'string' ? request.headers.authorization : '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const headerToken =
+      typeof request.headers['x-cron-secret'] === 'string'
+        ? request.headers['x-cron-secret'].trim()
+        : '';
+    const provided = bearerToken || headerToken;
+    const expectedBuf = Buffer.from(expectedSecret, 'utf8');
+    const providedBuf = Buffer.from(provided, 'utf8');
+    if (
+      !provided ||
+      providedBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(providedBuf, expectedBuf)
+    ) {
+      throw unauthorized('INVALID_CRON_SECRET', 'Invalid or missing cron authorization secret.');
+    }
+
+    const q = (request.query ?? {}) as { batchSize?: string; maxRounds?: string };
+    const b = (request.body ?? {}) as { batchSize?: number; maxRounds?: number };
+    const rawBatch = b.batchSize ?? (q.batchSize !== undefined ? Number(q.batchSize) : undefined);
+    const rawRounds = b.maxRounds ?? (q.maxRounds !== undefined ? Number(q.maxRounds) : undefined);
+    const batchSize = Math.min(Math.max(1, Number.isFinite(rawBatch) ? Number(rawBatch) : 25), 100);
+    const maxRounds = Math.min(Math.max(1, Number.isFinite(rawRounds) ? Number(rawRounds) : 5), 20);
+
+    const summary = await recordSchedulerRun(db, 'notification_worker', async () => {
+      const drained = await drainNotificationOutbox(
+        db,
+        {
+          telegramNotifier,
+          emailSender,
+          appBaseUrl,
+          logger: fastify.log
+        },
+        { batchSize, maxRounds }
+      );
+      return {
+        ...drained,
+        processedCount: drained.sentCount + drained.skippedStaleCount
+      };
+    });
+
+    return {
+      ok: true,
+      ...summary
     };
   });
 }

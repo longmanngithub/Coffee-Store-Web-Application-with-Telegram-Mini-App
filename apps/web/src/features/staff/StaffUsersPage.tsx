@@ -216,7 +216,7 @@ export function StaffUsersPage() {
   const rangeEnd = Math.min(offset + users.length, total);
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
+    <div className="w-full space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-[1.625rem] font-extrabold tracking-tight">

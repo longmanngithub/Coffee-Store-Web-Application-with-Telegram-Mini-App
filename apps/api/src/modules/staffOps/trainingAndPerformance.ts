@@ -17,8 +17,8 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { membershipBranchScopes, merchantMemberships } from '../../db/domain1Schema.js';
-import { kdsOrderItemTickets } from '../../db/domain3Schema.js';
+import { membershipBranchScopes, merchantMemberships } from '../../db/platformTenancySchema.js';
+import { kdsOrderItemTickets } from '../../db/operationsPosSchema.js';
 import {
   checklistRuns,
   staffGoals,
@@ -27,7 +27,7 @@ import {
   staffTimeEntries,
   staffTrainingAssignments,
   trainingModules
-} from '../../db/domain6Schema.js';
+} from '../../db/staffOpsSchema.js';
 import { orders } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { forbidden, notFound } from '../../lib/errors.js';

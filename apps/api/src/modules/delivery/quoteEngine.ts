@@ -13,7 +13,7 @@ import {
   branchDeliveryZones,
   deliveryAssignments,
   merchantDeliveryDefaults
-} from '../../db/domain8DeliverySchema.js';
+} from '../../db/deliveryLogisticsSchema.js';
 import { pickupLocations } from '../../db/schema.js';
 import { evaluateUnifiedProductAvailability } from '../../lib/availability.js';
 import { conflict } from '../../lib/errors.js';

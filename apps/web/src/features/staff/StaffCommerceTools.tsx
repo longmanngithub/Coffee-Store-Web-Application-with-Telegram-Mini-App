@@ -1,16 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CalendarClock,
-  ExternalLink,
-  FolderOpen,
   Image as ImageIcon,
   Layers,
   Plus,
+  Sparkles,
   Tag,
   Trash2
 } from 'lucide-react';
 import { useState } from 'react';
-import { Link } from 'react-router';
 import {
   formatUsdCents,
   hasPermission,
@@ -19,15 +17,14 @@ import {
   type MediaFolder,
   type PickupLocationDto,
   type ProductBundleDto,
-  type StorefrontCollectionDto,
-  type StorefrontPageDto
+  type StorefrontCollectionDto
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
-import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { Checkbox } from '../../design-system/FormControls.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
-import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { ImageUploadField } from './ImageUploadField.js';
 import { useStaffAuth } from './StaffAuthContext.js';
 
@@ -78,19 +75,15 @@ function defaultWindowIso(offsetHours: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function StaffCommerceTools({
-  products,
-  locations,
-  disabled = false
+/** Inline Featured Collections + Combo Deals Banner Editors for Menu & Pricing › Banners & Combos sub-tab. */
+export function CommerceCombosAndCollectionsPanel({
+  products
 }: {
   products: StaffCommerceProductRef[];
-  locations: PickupLocationDto[];
-  disabled?: boolean;
 }) {
   const { staff } = useStaffAuth();
   const qc = useQueryClient();
   const { showToast } = useToast();
-  const toTenant = (p: string) => buildMerchantPath(p, getActiveMerchantSlug());
 
   const canManageCatalog =
     staff?.role === 'admin' ||
@@ -102,39 +95,50 @@ export function StaffCommerceTools({
     hasPermission(staff?.permissions, 'merchant.settings.write', staff?.roleKey) ||
     canManageCatalog;
 
-  // Modals
-  const [bundlesOpen, setBundlesOpen] = useState(false);
-  const [pricingOpen, setPricingOpen] = useState(false);
-  const [mediaOpen, setMediaOpen] = useState(false);
-  const [cmsOpen, setCmsOpen] = useState(false);
+  const selectableProducts = products.filter((p) => p.isArchived !== true);
 
-  // -------------------- 1. Bundles & Combos --------------------
+  // -------------------- Combo Bundles --------------------
   const bundlesQuery = useQuery({
     queryKey: ['staff-bundles'],
     queryFn: () => api.staffBundles.list(),
-    enabled: bundlesOpen && canManageCatalog
+    enabled: canManageCatalog
   });
   const [editingBundleId, setEditingBundleId] = useState<string | null>(null);
   const [bundleName, setBundleName] = useState('');
   const [bundleSlug, setBundleSlug] = useState('');
   const [bundleDesc, setBundleDesc] = useState('');
+  const [bundleImagePath, setBundleImagePath] = useState('');
   const [bundleDollars, setBundleDollars] = useState('5.50');
   const [bundleType, setBundleType] = useState<'configurable' | 'fixed'>('configurable');
   const [bundleActive, setBundleActive] = useState(true);
-  const [bundleSlots, setBundleSlots] = useState<BundleSlotDraft[]>([]);
+  const [bundleSlots, setBundleSlots] = useState<BundleSlotDraft[]>(() => {
+    const pool = selectableProducts.filter((p) => p.isAvailable !== false);
+    const activePool = pool.length > 0 ? pool : selectableProducts;
+    const firstProd = activePool[0];
+    const secondProd = activePool[1] ?? activePool[0];
+    return [
+      {
+        slotCode: 'drink_slot',
+        slotName: 'Choose Drink',
+        items: firstProd ? [{ productId: firstProd.id, isDefault: true, surchargeCents: 0 }] : []
+      },
+      ...(secondProd && secondProd.id !== firstProd?.id
+        ? [
+            {
+              slotCode: 'pairing_slot',
+              slotName: 'Choose Pairing',
+              items: [{ productId: secondProd.id, isDefault: true, surchargeCents: 0 }]
+            }
+          ]
+        : [])
+    ];
+  });
   const [bundleError, setBundleError] = useState<string | null>(null);
   const [bundleProdFilter, setBundleProdFilter] = useState('');
-  const [colProdFilter, setColProdFilter] = useState('');
 
-  const selectableProducts = products.filter((p) => p.isArchived !== true);
   const filteredBundleProducts = bundleProdFilter.trim()
     ? selectableProducts.filter((p) =>
         `${p.name} ${p.categoryName ?? ''}`.toLowerCase().includes(bundleProdFilter.trim().toLowerCase())
-      )
-    : selectableProducts;
-  const filteredCollectionProducts = colProdFilter.trim()
-    ? selectableProducts.filter((p) =>
-        `${p.name} ${p.categoryName ?? ''}`.toLowerCase().includes(colProdFilter.trim().toLowerCase())
       )
     : selectableProducts;
 
@@ -143,6 +147,7 @@ export function StaffCommerceTools({
     setBundleName('');
     setBundleSlug('');
     setBundleDesc('');
+    setBundleImagePath('');
     setBundleDollars('5.50');
     setBundleType('configurable');
     setBundleActive(true);
@@ -175,6 +180,7 @@ export function StaffCommerceTools({
     setBundleName(b.name);
     setBundleSlug(b.slug);
     setBundleDesc(b.description);
+    setBundleImagePath(b.imagePath ?? '');
     setBundleDollars((b.bundlePriceCents / 100).toFixed(2));
     setBundleType(b.bundleType);
     setBundleActive(b.isActive);
@@ -205,6 +211,7 @@ export function StaffCommerceTools({
         slug: bundleSlug.trim() || slugifyInput(bundleName) || `combo-${Date.now()}`,
         name: bundleName.trim(),
         description: bundleDesc.trim(),
+        imagePath: bundleImagePath.trim() || null,
         bundleType,
         bundlePriceCents: priceCents,
         isActive: bundleActive,
@@ -250,172 +257,45 @@ export function StaffCommerceTools({
     }
   });
 
-  // -------------------- 2. Pricing, Scheduled Prices & Promo Codes --------------------
-  const [pricingTab, setPricingTab] = useState<'promos' | 'scheduled'>('promos');
-  const pricingQuery = useQuery({
-    queryKey: ['staff-pricing'],
-    queryFn: () => api.staffPricing.get(),
-    enabled: pricingOpen && canManagePromos
-  });
-  const [pricingError, setPricingError] = useState<string | null>(null);
-  const [promoCode, setPromoCode] = useState('');
-  const [promoDiscountDollars, setPromoDiscountDollars] = useState('1.00');
-  const [promoReason, setPromoReason] = useState('Loyalty discount');
-  const [promoExpiryHours, setPromoExpiryHours] = useState('48');
-
-  const approvePromoMutation = useMutation({
-    mutationFn: async () => {
-      const discountCents = Math.round(Number.parseFloat(promoDiscountDollars || '0') * 100);
-      const expiresInHours = Math.max(1, Number.parseInt(promoExpiryHours || '24', 10) || 24);
-      if (!Number.isInteger(discountCents) || discountCents <= 0) {
-        throw new Error('Enter a discount amount greater than $0.00.');
-      }
-      return api.staffPricing.approveAdjustment({
-        code: promoCode.trim().toUpperCase(),
-        discountCents,
-        reason: promoReason.trim(),
-        expiresInHours
-      });
-    },
-    onSuccess: () => {
-      showToast('Promo adjustment code created');
-      setPromoCode('');
-      setPricingError(null);
-      void qc.invalidateQueries({ queryKey: ['staff-pricing'] });
-    },
-    onError: (err) => {
-      setPricingError(err instanceof ApiClientError || err instanceof Error ? err.message : 'Unable to create promo code.');
-    }
-  });
-
-  const [schedProductId, setSchedProductId] = useState('');
-  const [schedBranchId, setSchedBranchId] = useState('');
-  const [schedLabel, setSchedLabel] = useState('');
-  const [schedDollars, setSchedDollars] = useState('3.50');
-  const [schedStartsAt, setSchedStartsAt] = useState(() => defaultWindowIso(-1));
-  const [schedEndsAt, setSchedEndsAt] = useState(() => defaultWindowIso(24));
-
-  const createSchedMutation = useMutation({
-    mutationFn: async () => {
-      const targetProd = schedProductId || products[0]?.id;
-      if (!targetProd) throw new Error('Select a drink first.');
-      const priceCents = Math.round(Number.parseFloat(schedDollars || '0') * 100);
-      if (!Number.isInteger(priceCents) || priceCents < 0) {
-        throw new Error('Enter a valid scheduled price.');
-      }
-      const startIso = new Date(schedStartsAt).toISOString();
-      const endIso = new Date(schedEndsAt).toISOString();
-      return api.staffPricing.createScheduledPrice({
-        productId: targetProd,
-        branchId: schedBranchId || null,
-        priceCents,
-        label: schedLabel.trim(),
-        startsAt: startIso,
-        endsAt: endIso,
-        isActive: true
-      });
-    },
-    onSuccess: () => {
-      showToast('Scheduled price saved');
-      setSchedLabel('');
-      setPricingError(null);
-      void qc.invalidateQueries({ queryKey: ['staff-pricing'] });
-      void qc.invalidateQueries({ queryKey: ['menu'] });
-      void qc.invalidateQueries({ queryKey: ['staff-menu'] });
-    },
-    onError: (err) => {
-      setPricingError(err instanceof ApiClientError || err instanceof Error ? err.message : 'Unable to save scheduled price.');
-    }
-  });
-
-  const deleteSchedMutation = useMutation({
-    mutationFn: (id: string) => api.staffPricing.deleteScheduledPrice(id),
-    onSuccess: () => {
-      showToast('Scheduled price removed');
-      void qc.invalidateQueries({ queryKey: ['staff-pricing'] });
-      void qc.invalidateQueries({ queryKey: ['menu'] });
-    }
-  });
-
-  // -------------------- 3. Digital Asset & Media Library --------------------
-  const mediaQuery = useQuery({
-    queryKey: ['staff-media'],
-    queryFn: () => api.staffMedia.list(),
-    enabled: mediaOpen && canManageCatalog
-  });
-  const [mediaTitle, setMediaTitle] = useState('');
-  const [mediaAlt, setMediaAlt] = useState('');
-  const [mediaFolder, setMediaFolder] = useState<MediaFolder>('drinks');
-  const [mediaImagePath, setMediaImagePath] = useState<string | null>(null);
-  const [replacingAsset, setReplacingAsset] = useState<MediaAssetDto | null>(null);
-  const [mediaError, setMediaError] = useState<string | null>(null);
-
-  const saveMediaMutation = useMutation({
-    mutationFn: async () => {
-      if (!mediaImagePath) throw new Error('Upload or select an image first.');
-      if (replacingAsset) {
-        return api.staffMedia.replace(replacingAsset.id, {
-          imagePath: mediaImagePath,
-          altText: mediaAlt.trim() || replacingAsset.altText
-        });
-      }
-      return api.staffMedia.upload({
-        folder: mediaFolder,
-        title: mediaTitle.trim(),
-        altText: mediaAlt.trim(),
-        imagePath: mediaImagePath
-      });
-    },
-    onSuccess: () => {
-      showToast(replacingAsset ? 'Media asset replaced cleanly' : 'Media uploaded to library');
-      setMediaTitle('');
-      setMediaAlt('');
-      setMediaImagePath(null);
-      setReplacingAsset(null);
-      setMediaError(null);
-      void qc.invalidateQueries({ queryKey: ['staff-media'] });
-    },
-    onError: (err) => {
-      setMediaError(err instanceof ApiClientError || err instanceof Error ? err.message : 'Unable to save media.');
-    }
-  });
-
-  const deleteMediaMutation = useMutation({
-    mutationFn: (assetId: string) => api.staffMedia.remove(assetId),
-    onSuccess: () => {
-      showToast('Media asset removed');
-      void qc.invalidateQueries({ queryKey: ['staff-media'] });
-    },
-    onError: (err) => {
-      setMediaError(err instanceof ApiClientError ? err.message : 'Unable to remove asset.');
-    }
-  });
-
-  // -------------------- 4. Storefront CMS (Collections & Pages) --------------------
-  const [cmsTab, setCmsTab] = useState<'collections' | 'pages'>('collections');
+  // -------------------- Featured Collections --------------------
   const collectionsQuery = useQuery({
     queryKey: ['staff-storefront-collections'],
     queryFn: () => api.staffStorefront.listCollections(),
-    enabled: cmsOpen && canManagePromos
-  });
-  const pagesQuery = useQuery({
-    queryKey: ['staff-storefront-pages'],
-    queryFn: () => api.staffStorefront.listPages(),
-    enabled: cmsOpen && canManagePromos
+    enabled: canManagePromos
   });
   const [cmsError, setCmsError] = useState<string | null>(null);
   const [editingColId, setEditingColId] = useState<string | null>(null);
   const [colSlug, setColSlug] = useState('');
   const [colTitle, setColTitle] = useState('');
   const [colSubtitle, setColSubtitle] = useState('');
+  const [colHeroImagePath, setColHeroImagePath] = useState('');
   const [colStatus, setColStatus] = useState<CmsPublishStatus>('published');
   const [colProductIds, setColProductIds] = useState<string[]>([]);
+  const [colProdFilter, setColProdFilter] = useState('');
+
+  const filteredCollectionProducts = colProdFilter.trim()
+    ? selectableProducts.filter((p) =>
+        `${p.name} ${p.categoryName ?? ''}`.toLowerCase().includes(colProdFilter.trim().toLowerCase())
+      )
+    : selectableProducts;
+
+  function resetCollectionForm() {
+    setEditingColId(null);
+    setColSlug('');
+    setColTitle('');
+    setColSubtitle('');
+    setColHeroImagePath('');
+    setColStatus('published');
+    setColProductIds([]);
+    setCmsError(null);
+  }
 
   function loadCollectionForEdit(col: StorefrontCollectionDto) {
     setEditingColId(col.id);
     setColSlug(col.slug);
     setColTitle(col.title);
     setColSubtitle(col.subtitle ?? '');
+    setColHeroImagePath(col.heroImagePath ?? '');
     setColStatus(col.status);
     setColProductIds(col.productIds);
     setCmsError(null);
@@ -427,6 +307,7 @@ export function StaffCommerceTools({
         slug: colSlug.trim() || slugifyInput(colTitle) || `collection-${Date.now()}`,
         title: colTitle.trim(),
         subtitle: colSubtitle.trim() || null,
+        heroImagePath: colHeroImagePath.trim() || null,
         status: colStatus,
         productIds: colProductIds
       };
@@ -436,12 +317,7 @@ export function StaffCommerceTools({
     },
     onSuccess: () => {
       showToast(editingColId ? 'Collection updated' : 'Collection published');
-      setEditingColId(null);
-      setColSlug('');
-      setColTitle('');
-      setColSubtitle('');
-      setColProductIds([]);
-      setCmsError(null);
+      resetCollectionForm();
       void qc.invalidateQueries({ queryKey: ['staff-storefront-collections'] });
       void qc.invalidateQueries({ queryKey: ['storefront'] });
     },
@@ -450,200 +326,221 @@ export function StaffCommerceTools({
     }
   });
 
-  const [editingPageId, setEditingPageId] = useState<string | null>(null);
-  const [pageSlug, setPageSlug] = useState('');
-  const [pageTitle, setPageTitle] = useState('');
-  const [pageSummary, setPageSummary] = useState('');
-  const [pageHeading, setPageHeading] = useState('Featured Story');
-  const [pageBody, setPageBody] = useState('');
-  const [pageCtaLabel, setPageCtaLabel] = useState('Explore Menu');
-  const [pageCtaHref, setPageCtaHref] = useState('/');
-  const [pageStatus, setPageStatus] = useState<CmsPublishStatus>('published');
-
-  function loadPageForEdit(pg: StorefrontPageDto) {
-    const firstSection = pg.sections[0];
-    setEditingPageId(pg.id);
-    setPageSlug(pg.slug);
-    setPageTitle(pg.title);
-    setPageSummary(pg.summary ?? '');
-    setPageHeading(firstSection?.heading ?? 'Story');
-    setPageBody(firstSection?.body ?? '');
-    setPageCtaLabel(firstSection?.ctaLabel ?? 'Explore Menu');
-    setPageCtaHref(firstSection?.ctaHref ?? '/');
-    setPageStatus(pg.status);
-    setCmsError(null);
-  }
-
-  const savePageMutation = useMutation({
-    mutationFn: async () => {
-      const payload = {
-        slug: pageSlug.trim() || slugifyInput(pageTitle) || `story-${Date.now()}`,
-        title: pageTitle.trim(),
-        summary: pageSummary.trim() || null,
-        status: pageStatus,
-        sections: [
-          {
-            id: 'main-story',
-            kind: 'story',
-            heading: pageHeading.trim() || pageTitle.trim(),
-            body: pageBody.trim() || pageSummary.trim() || pageTitle.trim(),
-            ctaLabel: pageCtaLabel.trim() || null,
-            ctaHref: pageCtaHref.trim() || null
-          }
-        ]
-      };
-      return editingPageId
-        ? api.staffStorefront.updatePage(editingPageId, payload)
-        : api.staffStorefront.createPage(payload);
-    },
-    onSuccess: () => {
-      showToast(editingPageId ? 'Storefront page updated' : 'Storefront page published');
-      setEditingPageId(null);
-      setPageSlug('');
-      setPageTitle('');
-      setPageSummary('');
-      setPageBody('');
-      setCmsError(null);
-      void qc.invalidateQueries({ queryKey: ['staff-storefront-pages'] });
-      void qc.invalidateQueries({ queryKey: ['storefront'] });
-    },
-    onError: (err) => {
-      setCmsError(err instanceof ApiClientError || err instanceof Error ? err.message : 'Unable to save page.');
-    }
-  });
-
-  if (!canManageCatalog && !canManagePromos) {
-    return null;
-  }
+  if (!canManageCatalog && !canManagePromos) return null;
 
   return (
-    <>
-      {canManageCatalog ? (
-        <Button
-          variant="secondary"
-          className="rounded-full"
-          disabled={disabled}
-          onClick={() => {
-            initNewBundleForm();
-            setBundlesOpen(true);
-          }}
-        >
-          <Layers className="h-4 w-4" aria-hidden="true" />
-          <span>Combos &amp; Bundles</span>
-        </Button>
-      ) : null}
-
+    <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+      {/* Featured Collection Banners */}
       {canManagePromos ? (
-        <Button
-          variant="secondary"
-          className="rounded-full"
-          disabled={disabled}
-          onClick={() => {
-            setPricingError(null);
-            if (!schedProductId && products[0]) setSchedProductId(products[0].id);
-            setPricingOpen(true);
-          }}
-        >
-          <Tag className="h-4 w-4" aria-hidden="true" />
-          <span>Pricing &amp; Promos</span>
-        </Button>
+        <section className="surface-card space-y-4 rounded-3xl p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4.5 w-4.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+              <div>
+                <h2 className="text-[1.0625rem] font-bold">Featured Collection Banners</h2>
+                <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                  Curated drink &amp; pastry banner cards displayed on the storefront.
+                </p>
+              </div>
+            </div>
+            {editingColId ? (
+              <Button size="sm" variant="secondary" onClick={resetCollectionForm}>
+                New Collection
+              </Button>
+            ) : null}
+          </div>
+
+          {cmsError ? <ErrorBanner message={cmsError} /> : null}
+
+          <div className="max-h-40 space-y-2 overflow-y-auto pr-1">
+            {(collectionsQuery.data?.collections ?? []).map((col) => (
+              <div
+                key={col.id}
+                className="flex items-center justify-between rounded-2xl border px-3.5 py-2.5 text-sm"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+              >
+                <div className="min-w-0">
+                  <span className="font-semibold">{col.title}</span>{' '}
+                  <span className="text-xs opacity-70">
+                    ({col.productIds.length} items · {col.status})
+                  </span>
+                </div>
+                <Button variant="secondary" size="sm" onClick={() => loadCollectionForEdit(col)}>
+                  Edit
+                </Button>
+              </div>
+            ))}
+          </div>
+
+          <form
+            className="space-y-3 rounded-2xl border p-4"
+            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              setCmsError(null);
+              saveCollectionMutation.mutate();
+            }}
+          >
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium">Collection Title</label>
+                <input
+                  required
+                  value={colTitle}
+                  onChange={(e) => {
+                    setColTitle(e.target.value);
+                    if (!editingColId) setColSlug(slugifyInput(e.target.value));
+                  }}
+                  placeholder="Barista Picks"
+                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">Slug</label>
+                <input
+                  required
+                  value={colSlug}
+                  onChange={(e) => setColSlug(e.target.value)}
+                  placeholder="barista-picks"
+                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">Subtitle</label>
+                <input
+                  value={colSubtitle}
+                  onChange={(e) => setColSubtitle(e.target.value)}
+                  placeholder="Signature drinks roasted in Kampot"
+                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">Publish Status</label>
+                <AnimatedSelect
+                  size="sm"
+                  aria-label="Collection publish status"
+                  value={colStatus}
+                  onChange={(v) => setColStatus(v as CmsPublishStatus)}
+                  options={[
+                    { value: 'published', label: 'Published' },
+                    { value: 'draft', label: 'Draft' }
+                  ]}
+                />
+              </div>
+            </div>
+
+            <ImageUploadField
+              value={colHeroImagePath}
+              drinkName={colTitle || 'Collection Banner'}
+              onChange={setColHeroImagePath}
+            />
+
+            <div className="space-y-2">
+              <input
+                type="search"
+                value={colProdFilter}
+                onChange={(e) => setColProdFilter(e.target.value)}
+                placeholder="Filter menu items…"
+                className="w-full rounded-lg border px-2.5 py-1.5 text-xs sm:max-w-xs"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+              />
+              <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                {filteredCollectionProducts.map((prod) => {
+                  const selected = colProductIds.includes(prod.id);
+                  return (
+                    <button
+                      key={prod.id}
+                      type="button"
+                      onClick={() =>
+                        setColProductIds((prev) =>
+                          selected ? prev.filter((id) => id !== prod.id) : [...prev, prod.id]
+                        )
+                      }
+                      className="rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer"
+                      style={{
+                        borderColor: selected ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                        backgroundColor: selected ? 'var(--accent-tint)' : 'var(--bg-surface)',
+                        color: selected ? 'var(--accent-primary)' : 'var(--text-primary)'
+                      }}
+                    >
+                      {prod.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <Button type="submit" loading={saveCollectionMutation.isPending}>
+                {editingColId ? 'Save Collection' : 'Publish Collection'}
+              </Button>
+            </div>
+          </form>
+        </section>
       ) : null}
 
+      {/* Combo Deal Banners */}
       {canManageCatalog ? (
-        <Button
-          variant="secondary"
-          className="rounded-full"
-          disabled={disabled}
-          onClick={() => {
-            setMediaError(null);
-            setReplacingAsset(null);
-            setMediaOpen(true);
-          }}
-        >
-          <ImageIcon className="h-4 w-4" aria-hidden="true" />
-          <span>Media Library</span>
-        </Button>
-      ) : null}
+        <section className="surface-card space-y-4 rounded-3xl p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Layers className="h-4.5 w-4.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+              <div>
+                <h2 className="text-[1.0625rem] font-bold">Combo Deal Banners</h2>
+                <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                  Configurable drink + pairing combo banners across branches.
+                </p>
+              </div>
+            </div>
+            {editingBundleId ? (
+              <Button size="sm" variant="secondary" onClick={initNewBundleForm}>
+                New Combo
+              </Button>
+            ) : null}
+          </div>
 
-      {canManagePromos ? (
-        <Button
-          variant="secondary"
-          className="rounded-full"
-          disabled={disabled}
-          onClick={() => {
-            setCmsError(null);
-            setCmsOpen(true);
-          }}
-        >
-          <FolderOpen className="h-4 w-4" aria-hidden="true" />
-          <span>Collections &amp; CMS</span>
-        </Button>
-      ) : null}
-
-      {/* 1. Combos & Bundles Modal */}
-      <ModalDialog
-        open={bundlesOpen}
-        onOpenChange={setBundlesOpen}
-        title="Combos & Bundles"
-        description="Publish multi-item combo deals across Kampot Coffee branches."
-        maxWidthClass="max-w-3xl"
-      >
-        <div className="space-y-5">
           {bundleError ? <ErrorBanner message={bundleError} /> : null}
 
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-semibold uppercase tracking-wide">
-                Configured Combos ({bundlesQuery.data?.bundles.length ?? 0})
-              </h3>
-              {editingBundleId ? (
-                <button
-                  type="button"
-                  onClick={initNewBundleForm}
-                  className="text-xs font-semibold underline cursor-pointer"
-                >
-                  New combo instead
-                </button>
-              ) : null}
-            </div>
+          <div className="max-h-40 space-y-2 overflow-y-auto pr-1">
             {(bundlesQuery.data?.bundles ?? []).length === 0 ? (
               <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
                 No combos published yet. Create one below.
               </p>
             ) : (
-              <div className="max-h-44 space-y-2 overflow-y-auto pr-1">
-                {(bundlesQuery.data?.bundles ?? []).map((b) => (
-                  <div
-                    key={b.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border px-3 py-2"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold">
-                        {b.name} · {formatUsdCents(b.bundlePriceCents)}
-                      </p>
-                      <p className="truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
-                        {b.slots.map((s) => `${s.slotName} (${s.items.length})`).join(' + ')} ·{' '}
-                        {b.isActive ? 'Active' : 'Hidden'}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <Button variant="secondary" size="sm" onClick={() => loadBundleForEdit(b)}>
-                        Edit
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        aria-label={`Delete combo ${b.name}`}
-                        disabled={deleteBundleMutation.isPending}
-                        onClick={() => deleteBundleMutation.mutate(b.id)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </Button>
-                    </div>
+              (bundlesQuery.data?.bundles ?? []).map((b) => (
+                <div
+                  key={b.id}
+                  className="flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold">
+                      {b.name} · {formatUsdCents(b.bundlePriceCents)}
+                    </p>
+                    <p className="truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
+                      {b.slots.map((s) => `${s.slotName} (${s.items.length})`).join(' + ')} ·{' '}
+                      {b.isActive ? 'Active' : 'Hidden'}
+                    </p>
                   </div>
-                ))}
-              </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button variant="secondary" size="sm" onClick={() => loadBundleForEdit(b)}>
+                      Edit
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      aria-label={`Delete combo ${b.name}`}
+                      disabled={deleteBundleMutation.isPending}
+                      onClick={() => deleteBundleMutation.mutate(b.id)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              ))
             )}
           </div>
 
@@ -670,7 +567,7 @@ export function StaffCommerceTools({
                     if (!editingBundleId) setBundleSlug(slugifyInput(e.target.value));
                   }}
                   placeholder="Kampot Morning Pairing"
-                  className="w-full rounded-xl border px-3 py-2 text-sm"
+                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
                 />
               </div>
@@ -684,7 +581,7 @@ export function StaffCommerceTools({
                   value={bundleSlug}
                   onChange={(e) => setBundleSlug(e.target.value)}
                   placeholder="kampot-morning-pairing"
-                  className="w-full rounded-xl border px-3 py-2 text-sm"
+                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
                 />
               </div>
@@ -700,7 +597,7 @@ export function StaffCommerceTools({
                   required
                   value={bundleDollars}
                   onChange={(e) => setBundleDollars(e.target.value)}
-                  className="w-full rounded-xl border px-3 py-2 text-sm"
+                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
                 />
               </div>
@@ -713,11 +610,17 @@ export function StaffCommerceTools({
                   value={bundleDesc}
                   onChange={(e) => setBundleDesc(e.target.value)}
                   placeholder="Paired drink & pastry value bundle."
-                  className="w-full rounded-xl border px-3 py-2 text-sm"
+                  className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
                 />
               </div>
             </div>
+
+            <ImageUploadField
+              value={bundleImagePath}
+              drinkName={bundleName || 'Combo Banner'}
+              onChange={setBundleImagePath}
+            />
 
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -786,7 +689,7 @@ export function StaffCommerceTools({
                       </Button>
                     ) : null}
                   </div>
-                  <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                  <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1">
                     {filteredBundleProducts.map((prod) => {
                       const picked = slot.items.some((it) => it.productId === prod.id);
                       return (
@@ -828,685 +731,570 @@ export function StaffCommerceTools({
               ))}
             </div>
 
-            <div className="flex items-center justify-between gap-3">
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={bundleActive}
-                  onChange={(e) => setBundleActive(e.target.checked)}
-                />
-                <span>Published &amp; active on storefront</span>
-              </label>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Checkbox
+                checked={bundleActive}
+                onChange={setBundleActive}
+                label="Published & active on storefront"
+              />
               <Button type="submit" loading={saveBundleMutation.isPending}>
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 <span>{editingBundleId ? 'Save Combo Changes' : 'Publish Combo'}</span>
               </Button>
             </div>
           </form>
-        </div>
-      </ModalDialog>
+        </section>
+      ) : null}
+    </div>
+  );
+}
 
-      {/* 2. Scheduled Prices & Promo Codes Modal */}
-      <ModalDialog
-        open={pricingOpen}
-        onOpenChange={setPricingOpen}
-        title="Pricing & Promo Codes"
-        description="Issue single-use checkout adjustment codes and scheduled promotional prices."
-        maxWidthClass="max-w-3xl"
-      >
-        <div className="space-y-4">
-          {pricingError ? <ErrorBanner message={pricingError} /> : null}
-          <div className="flex gap-2 border-b pb-2" style={{ borderColor: 'var(--border-subtle)' }}>
-            <button
-              type="button"
-              onClick={() => setPricingTab('promos')}
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium cursor-pointer ${
-                pricingTab === 'promos' ? 'bg-black/10 dark:bg-white/10' : ''
-              }`}
-            >
-              Promo / Adjustment Codes
-            </button>
-            <button
-              type="button"
-              onClick={() => setPricingTab('scheduled')}
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium cursor-pointer ${
-                pricingTab === 'scheduled' ? 'bg-black/10 dark:bg-white/10' : ''
-              }`}
-            >
-              Scheduled Prices ({pricingQuery.data?.scheduledPrices.length ?? 0})
-            </button>
+/** Inline Scheduled Prices & Promo Codes panel for Menu & Pricing › Pricing & Promos sub-tab. */
+export function CommercePricingAndPromosPanel({
+  products,
+  locations
+}: {
+  products: StaffCommerceProductRef[];
+  locations: PickupLocationDto[];
+}) {
+  const { staff } = useStaffAuth();
+  const qc = useQueryClient();
+  const { showToast } = useToast();
+
+  const canManagePromos =
+    staff?.role === 'admin' ||
+    hasPermission(staff?.permissions, 'catalog.promotions.manage', staff?.roleKey) ||
+    hasPermission(staff?.permissions, 'merchant.settings.write', staff?.roleKey) ||
+    hasPermission(staff?.permissions, 'catalog.write', staff?.roleKey);
+
+  const pricingQuery = useQuery({
+    queryKey: ['staff-pricing'],
+    queryFn: () => api.staffPricing.get(),
+    enabled: canManagePromos
+  });
+
+  const [pricingError, setPricingError] = useState<string | null>(null);
+  const [promoCode, setPromoCode] = useState('');
+  const [promoDiscountDollars, setPromoDiscountDollars] = useState('1.00');
+  const [promoReason, setPromoReason] = useState('Loyalty discount');
+  const [promoExpiryHours, setPromoExpiryHours] = useState('48');
+
+  const [schedProductId, setSchedProductId] = useState('');
+  const [schedBranchId, setSchedBranchId] = useState('');
+  const [schedLabel, setSchedLabel] = useState('');
+  const [schedDollars, setSchedDollars] = useState('3.50');
+  const [schedStartsAt, setSchedStartsAt] = useState(() => defaultWindowIso(-1));
+  const [schedEndsAt, setSchedEndsAt] = useState(() => defaultWindowIso(24));
+
+  const approvePromoMutation = useMutation({
+    mutationFn: async () => {
+      const discountCents = Math.round(Number.parseFloat(promoDiscountDollars || '0') * 100);
+      const expiresInHours = Math.max(1, Number.parseInt(promoExpiryHours || '24', 10) || 24);
+      if (!Number.isInteger(discountCents) || discountCents <= 0) {
+        throw new Error('Enter a discount amount greater than $0.00.');
+      }
+      return api.staffPricing.approveAdjustment({
+        code: promoCode.trim().toUpperCase(),
+        discountCents,
+        reason: promoReason.trim(),
+        expiresInHours
+      });
+    },
+    onSuccess: () => {
+      showToast('Promo adjustment code created');
+      setPromoCode('');
+      setPricingError(null);
+      void qc.invalidateQueries({ queryKey: ['staff-pricing'] });
+    },
+    onError: (err) => {
+      setPricingError(err instanceof ApiClientError || err instanceof Error ? err.message : 'Unable to create promo code.');
+    }
+  });
+
+  const createSchedMutation = useMutation({
+    mutationFn: async () => {
+      const targetProd = schedProductId || products[0]?.id;
+      if (!targetProd) throw new Error('Select a drink first.');
+      const priceCents = Math.round(Number.parseFloat(schedDollars || '0') * 100);
+      if (!Number.isInteger(priceCents) || priceCents < 0) {
+        throw new Error('Enter a valid scheduled price.');
+      }
+      return api.staffPricing.createScheduledPrice({
+        productId: targetProd,
+        branchId: schedBranchId || null,
+        priceCents,
+        label: schedLabel.trim(),
+        startsAt: new Date(schedStartsAt).toISOString(),
+        endsAt: new Date(schedEndsAt).toISOString(),
+        isActive: true
+      });
+    },
+    onSuccess: () => {
+      showToast('Scheduled price saved');
+      setSchedLabel('');
+      setPricingError(null);
+      void qc.invalidateQueries({ queryKey: ['staff-pricing'] });
+      void qc.invalidateQueries({ queryKey: ['menu'] });
+      void qc.invalidateQueries({ queryKey: ['staff-menu'] });
+    },
+    onError: (err) => {
+      setPricingError(err instanceof ApiClientError || err instanceof Error ? err.message : 'Unable to save scheduled price.');
+    }
+  });
+
+  const deleteSchedMutation = useMutation({
+    mutationFn: (id: string) => api.staffPricing.deleteScheduledPrice(id),
+    onSuccess: () => {
+      showToast('Scheduled price removed');
+      void qc.invalidateQueries({ queryKey: ['staff-pricing'] });
+      void qc.invalidateQueries({ queryKey: ['menu'] });
+    }
+  });
+
+  if (!canManagePromos) return null;
+
+  return (
+    <div className="space-y-4">
+      {pricingError ? <ErrorBanner message={pricingError} /> : null}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+        {/* Promo / Adjustment Codes */}
+        <section className="surface-card space-y-4 rounded-3xl p-5">
+          <div className="flex items-center gap-2">
+            <Tag className="h-4.5 w-4.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+            <div>
+              <h2 className="text-[1.0625rem] font-bold">Promo &amp; Adjustment Codes</h2>
+              <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                Issue single-use checkout adjustment codes.
+              </p>
+            </div>
           </div>
 
-          {pricingTab === 'promos' ? (
-            <div className="space-y-4">
-              <form
-                className="grid gap-3 rounded-2xl border p-4 sm:grid-cols-2"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  setPricingError(null);
-                  approvePromoMutation.mutate();
-                }}
-              >
-                <div>
-                  <label htmlFor="promo-code-input" className="mb-1 block text-xs font-medium">
-                    Promo Code (A-Z, 0-9, -, _)
-                  </label>
-                  <input
-                    id="promo-code-input"
-                    required
-                    value={promoCode}
-                    onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
-                    placeholder="KAMPOT100"
-                    className="w-full rounded-xl border px-3 py-2 text-sm uppercase"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="promo-discount-input" className="mb-1 block text-xs font-medium">
-                    Discount (USD)
-                  </label>
-                  <input
-                    id="promo-discount-input"
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    required
-                    value={promoDiscountDollars}
-                    onChange={(e) => setPromoDiscountDollars(e.target.value)}
-                    className="w-full rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="promo-reason-input" className="mb-1 block text-xs font-medium">
-                    Approval Reason
-                  </label>
-                  <input
-                    id="promo-reason-input"
-                    required
-                    value={promoReason}
-                    onChange={(e) => setPromoReason(e.target.value)}
-                    className="w-full rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="promo-hours-input" className="mb-1 block text-xs font-medium">
-                    Valid Hours
-                  </label>
-                  <input
-                    id="promo-hours-input"
-                    type="number"
-                    min="1"
-                    max="720"
-                    value={promoExpiryHours}
-                    onChange={(e) => setPromoExpiryHours(e.target.value)}
-                    className="w-full rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                  />
-                </div>
-                <div className="flex justify-end sm:col-span-2">
-                  <Button type="submit" loading={approvePromoMutation.isPending}>
-                    Issue Promo Code
-                  </Button>
-                </div>
-              </form>
-
-              <div className="max-h-44 space-y-2 overflow-y-auto pr-1">
-                {(pricingQuery.data?.approvals ?? []).map((app) => (
-                  <div
-                    key={app.id}
-                    className="flex items-center justify-between rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <div>
-                      <span className="font-mono font-bold">{app.code}</span> ·{' '}
-                      <span>-{formatUsdCents(app.discountCents)}</span>
-                      <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                        {app.reason}
-                      </p>
-                    </div>
-                    <span className="text-xs font-semibold">
-                      {app.consumedOrderId ? 'Redeemed' : 'Active'}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <form
-                className="grid gap-3 rounded-2xl border p-4 sm:grid-cols-2"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  setPricingError(null);
-                  createSchedMutation.mutate();
-                }}
-              >
-                <div>
-                  <label className="mb-1 block text-xs font-medium">Product</label>
-                  <select
-                    value={schedProductId || products[0]?.id || ''}
-                    onChange={(e) => setSchedProductId(e.target.value)}
-                    className="w-full rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                  >
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium">Branch Scope</label>
-                  <select
-                    value={schedBranchId}
-                    onChange={(e) => setSchedBranchId(e.target.value)}
-                    className="w-full rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                  >
-                    <option value="">All Branches</option>
-                    {locations.map((loc) => (
-                      <option key={loc.id} value={loc.id}>
-                        {loc.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium">Promo Label</label>
-                  <input
-                    required
-                    value={schedLabel}
-                    onChange={(e) => setSchedLabel(e.target.value)}
-                    placeholder="Morning Happy Hour"
-                    className="w-full rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium">Scheduled Price (USD)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    required
-                    value={schedDollars}
-                    onChange={(e) => setSchedDollars(e.target.value)}
-                    className="w-full rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium">Starts At</label>
-                  <input
-                    type="datetime-local"
-                    required
-                    value={schedStartsAt}
-                    onChange={(e) => setSchedStartsAt(e.target.value)}
-                    className="w-full rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium">Ends At</label>
-                  <input
-                    type="datetime-local"
-                    required
-                    value={schedEndsAt}
-                    onChange={(e) => setSchedEndsAt(e.target.value)}
-                    className="w-full rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                  />
-                </div>
-                <div className="flex justify-end sm:col-span-2">
-                  <Button type="submit" loading={createSchedMutation.isPending}>
-                    <CalendarClock className="h-4 w-4" aria-hidden="true" />
-                    <span>Schedule Price</span>
-                  </Button>
-                </div>
-              </form>
-
-              <div className="max-h-44 space-y-2 overflow-y-auto pr-1">
-                {(pricingQuery.data?.scheduledPrices ?? []).map((sp) => (
-                  <div
-                    key={sp.id}
-                    className="flex items-center justify-between rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <div>
-                      <span className="font-semibold">{sp.label}</span> ·{' '}
-                      <span>{formatUsdCents(sp.priceCents)}</span>
-                      <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                        {sp.branchId ? 'Branch override' : 'All branches'} · Active
-                      </p>
-                    </div>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => deleteSchedMutation.mutate(sp.id)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      </ModalDialog>
-
-      {/* 3. Digital Asset & Media Library Modal */}
-      <ModalDialog
-        open={mediaOpen}
-        onOpenChange={setMediaOpen}
-        title="Digital Asset & Media Library"
-        description="Upload optimized WebP images or replace existing storefront assets safely."
-        maxWidthClass="max-w-3xl"
-      >
-        <div className="space-y-4">
-          {mediaError ? <ErrorBanner message={mediaError} /> : null}
           <form
             className="grid gap-3 rounded-2xl border p-4 sm:grid-cols-2"
             style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
             onSubmit={(e) => {
               e.preventDefault();
-              setMediaError(null);
-              saveMediaMutation.mutate();
+              setPricingError(null);
+              approvePromoMutation.mutate();
             }}
           >
             <div>
-              <label className="mb-1 block text-xs font-medium">Asset Title</label>
+              <label htmlFor="promo-code-input" className="mb-1 block text-xs font-medium">
+                Promo Code (A-Z, 0-9, -, _)
+              </label>
               <input
-                required={!replacingAsset}
-                disabled={Boolean(replacingAsset)}
-                value={replacingAsset ? replacingAsset.title : mediaTitle}
-                onChange={(e) => setMediaTitle(e.target.value)}
-                placeholder="Kampot Iced Latte Hero"
-                className="w-full rounded-xl border px-3 py-2 text-sm"
+                id="promo-code-input"
+                required
+                value={promoCode}
+                onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+                placeholder="KAMPOT100"
+                className="min-h-[40px] w-full rounded-xl border px-3 text-sm uppercase"
                 style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium">Folder</label>
-              <select
-                value={mediaFolder}
-                disabled={Boolean(replacingAsset)}
-                onChange={(e) => setMediaFolder(e.target.value as MediaFolder)}
-                className="w-full rounded-xl border px-3 py-2 text-sm"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-              >
-                <option value="drinks">Drinks</option>
-                <option value="foods">Foods</option>
-                <option value="banners">Banners</option>
-                <option value="logos">Logos</option>
-                <option value="gallery">Gallery</option>
-              </select>
-            </div>
-            <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-medium">Alt Text</label>
+              <label htmlFor="promo-discount-input" className="mb-1 block text-xs font-medium">
+                Discount (USD)
+              </label>
               <input
+                id="promo-discount-input"
+                type="number"
+                step="0.01"
+                min="0.01"
                 required
-                value={mediaAlt}
-                onChange={(e) => setMediaAlt(e.target.value)}
-                placeholder="Fresh espresso over ice in Kampot"
-                className="w-full rounded-xl border px-3 py-2 text-sm"
+                value={promoDiscountDollars}
+                onChange={(e) => setPromoDiscountDollars(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
                 style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
               />
             </div>
-            <div className="sm:col-span-2">
-              <ImageUploadField
-                value={mediaImagePath ?? ''}
-                drinkName={mediaTitle || 'Media Asset'}
-                onChange={(next) => setMediaImagePath(next || null)}
+            <div>
+              <label htmlFor="promo-reason-input" className="mb-1 block text-xs font-medium">
+                Approval Reason
+              </label>
+              <input
+                id="promo-reason-input"
+                required
+                value={promoReason}
+                onChange={(e) => setPromoReason(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
               />
             </div>
-            <div className="flex items-center justify-between gap-2 sm:col-span-2">
-              {replacingAsset ? (
-                <button
-                  type="button"
-                  onClick={() => setReplacingAsset(null)}
-                  className="text-xs font-semibold underline cursor-pointer"
-                >
-                  Cancel replacement
-                </button>
-              ) : (
-                <span />
-              )}
-              <Button type="submit" loading={saveMediaMutation.isPending}>
-                {replacingAsset ? 'Replace Asset' : 'Upload to Library'}
+            <div>
+              <label htmlFor="promo-hours-input" className="mb-1 block text-xs font-medium">
+                Valid Hours
+              </label>
+              <input
+                id="promo-hours-input"
+                type="number"
+                min="1"
+                max="720"
+                value={promoExpiryHours}
+                onChange={(e) => setPromoExpiryHours(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+              />
+            </div>
+            <div className="flex justify-end sm:col-span-2">
+              <Button type="submit" loading={approvePromoMutation.isPending}>
+                Issue Promo Code
               </Button>
             </div>
           </form>
 
-          <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
-            {(mediaQuery.data?.assets ?? []).map((asset) => (
+          <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+            {(pricingQuery.data?.approvals ?? []).map((app) => (
               <div
-                key={asset.id}
-                className="flex items-center justify-between gap-3 rounded-xl border p-2.5"
-                style={{ borderColor: 'var(--border-subtle)' }}
+                key={app.id}
+                className="flex items-center justify-between rounded-2xl border px-3.5 py-2.5 text-sm"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
               >
-                <div className="flex min-w-0 items-center gap-3">
-                  <img
-                    src={asset.variants.thumb ?? asset.originalUrl}
-                    alt={asset.altText}
-                    className="h-12 w-12 rounded-lg object-cover"
-                  />
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold">{asset.title}</p>
-                    <p className="truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      {asset.folder} · {asset.referenceCount ?? 0} references
-                    </p>
-                  </div>
+                <div>
+                  <span className="font-mono font-bold">{app.code}</span> ·{' '}
+                  <span>-{formatUsdCents(app.discountCents)}</span>
+                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    {app.reason}
+                  </p>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      setReplacingAsset(asset);
-                      setMediaAlt(asset.altText);
-                    }}
-                  >
-                    Replace
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => deleteMediaMutation.mutate(asset.id)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
-                </div>
+                <span className="text-xs font-semibold">
+                  {app.consumedOrderId ? 'Redeemed' : 'Active'}
+                </span>
               </div>
             ))}
           </div>
-        </div>
-      </ModalDialog>
+        </section>
 
-      {/* 4. Storefront Collections & CMS Pages Modal */}
-      <ModalDialog
-        open={cmsOpen}
-        onOpenChange={setCmsOpen}
-        title="Storefront Collections & CMS"
-        description="Curate featured menu collections and publish storefront pages."
-        maxWidthClass="max-w-3xl"
-      >
-        <div className="space-y-4">
-          {cmsError ? <ErrorBanner message={cmsError} /> : null}
-          <div className="flex gap-2 border-b pb-2" style={{ borderColor: 'var(--border-subtle)' }}>
-            <button
-              type="button"
-              onClick={() => setCmsTab('collections')}
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium cursor-pointer ${
-                cmsTab === 'collections' ? 'bg-black/10 dark:bg-white/10' : ''
-              }`}
-            >
-              Featured Collections ({collectionsQuery.data?.collections.length ?? 0})
-            </button>
-            <button
-              type="button"
-              onClick={() => setCmsTab('pages')}
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium cursor-pointer ${
-                cmsTab === 'pages' ? 'bg-black/10 dark:bg-white/10' : ''
-              }`}
-            >
-              Published CMS Pages ({pagesQuery.data?.pages.length ?? 0})
-            </button>
+        {/* Scheduled Prices */}
+        <section className="surface-card space-y-4 rounded-3xl p-5">
+          <div className="flex items-center gap-2">
+            <CalendarClock className="h-4.5 w-4.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+            <div>
+              <h2 className="text-[1.0625rem] font-bold">
+                Scheduled Happy-Hour &amp; Branch Prices ({pricingQuery.data?.scheduledPrices.length ?? 0})
+              </h2>
+              <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                Time-boxed pricing overrides globally or per branch.
+              </p>
+            </div>
           </div>
 
-          {cmsTab === 'collections' ? (
-            <div className="space-y-4">
-              <div className="max-h-36 space-y-2 overflow-y-auto pr-1">
-                {(collectionsQuery.data?.collections ?? []).map((col) => (
-                  <div
-                    key={col.id}
-                    className="flex items-center justify-between rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <div>
-                      <span className="font-semibold">{col.title}</span>{' '}
-                      <span className="text-xs opacity-70">({col.productIds.length} items · {col.status})</span>
-                    </div>
-                    <Button variant="secondary" size="sm" onClick={() => loadCollectionForEdit(col)}>
-                      Edit
-                    </Button>
-                  </div>
-                ))}
-              </div>
-
-              <form
-                className="space-y-3 rounded-2xl border p-4"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  setCmsError(null);
-                  saveCollectionMutation.mutate();
-                }}
-              >
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">Collection Title</label>
-                    <input
-                      required
-                      value={colTitle}
-                      onChange={(e) => {
-                        setColTitle(e.target.value);
-                        if (!editingColId) setColSlug(slugifyInput(e.target.value));
-                      }}
-                      placeholder="Barista Picks"
-                      className="w-full rounded-xl border px-3 py-2 text-sm"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">Slug</label>
-                    <input
-                      required
-                      value={colSlug}
-                      onChange={(e) => setColSlug(e.target.value)}
-                      placeholder="barista-picks"
-                      className="w-full rounded-xl border px-3 py-2 text-sm"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">Subtitle</label>
-                    <input
-                      value={colSubtitle}
-                      onChange={(e) => setColSubtitle(e.target.value)}
-                      placeholder="Signature drinks roasted in Kampot"
-                      className="w-full rounded-xl border px-3 py-2 text-sm"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">Publish Status</label>
-                    <select
-                      value={colStatus}
-                      onChange={(e) => setColStatus(e.target.value as CmsPublishStatus)}
-                      className="w-full rounded-xl border px-3 py-2 text-sm"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    >
-                      <option value="published">Published</option>
-                      <option value="draft">Draft</option>
-                    </select>
-                  </div>
-                </div>
-                <div className="space-y-2">
-                  <input
-                    type="search"
-                    value={colProdFilter}
-                    onChange={(e) => setColProdFilter(e.target.value)}
-                    placeholder="Filter menu items…"
-                    className="w-full rounded-lg border px-2.5 py-1.5 text-xs sm:max-w-xs"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                  />
-                  <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-1">
-                    {filteredCollectionProducts.map((prod) => {
-                    const selected = colProductIds.includes(prod.id);
-                    return (
-                      <button
-                        key={prod.id}
-                        type="button"
-                        onClick={() =>
-                          setColProductIds((prev) =>
-                            selected ? prev.filter((id) => id !== prod.id) : [...prev, prod.id]
-                          )
-                        }
-                        className="rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer"
-                        style={{
-                          borderColor: selected ? 'var(--accent-primary)' : 'var(--border-subtle)',
-                          backgroundColor: selected ? 'var(--accent-tint)' : 'var(--bg-surface)',
-                          color: selected ? 'var(--accent-primary)' : 'var(--text-primary)'
-                        }}
-                      >
-                        {prod.name}
-                      </button>
-                    );
-                  })}
-                  </div>
-                </div>
-                <div className="flex justify-end">
-                  <Button type="submit" loading={saveCollectionMutation.isPending}>
-                    {editingColId ? 'Save Collection' : 'Publish Collection'}
-                  </Button>
-                </div>
-              </form>
+          <form
+            className="grid gap-3 rounded-2xl border p-4 sm:grid-cols-2"
+            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              setPricingError(null);
+              createSchedMutation.mutate();
+            }}
+          >
+            <div>
+              <label className="mb-1 block text-xs font-medium">Product</label>
+              <AnimatedSelect
+                size="sm"
+                searchable
+                aria-label="Scheduled price product"
+                value={schedProductId || products[0]?.id || ''}
+                onChange={setSchedProductId}
+                options={products.map((p) => ({ value: p.id, label: p.name }))}
+              />
             </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="max-h-36 space-y-2 overflow-y-auto pr-1">
-                {(pagesQuery.data?.pages ?? []).map((pg) => (
-                  <div
-                    key={pg.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <div className="min-w-0">
-                      <span className="font-semibold">{pg.title}</span>{' '}
-                      <span className="text-xs opacity-70">(/pages/{pg.slug} · {pg.status})</span>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      {pg.status === 'published' ? (
-                        <Link
-                          to={toTenant(`/pages/${pg.slug}`)}
-                          className="inline-flex items-center gap-1 text-xs font-semibold hover:underline"
-                          style={{ color: 'var(--accent-primary)' }}
-                        >
-                          <span>View</span>
-                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                        </Link>
-                      ) : null}
-                      <Button variant="secondary" size="sm" onClick={() => loadPageForEdit(pg)}>
-                        Edit
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <form
-                className="space-y-3 rounded-2xl border p-4"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  setCmsError(null);
-                  savePageMutation.mutate();
-                }}
-              >
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">Page Title</label>
-                    <input
-                      required
-                      value={pageTitle}
-                      onChange={(e) => {
-                        setPageTitle(e.target.value);
-                        if (!editingPageId) setPageSlug(slugifyInput(e.target.value));
-                      }}
-                      placeholder="Our Kampot Roastery Story"
-                      className="w-full rounded-xl border px-3 py-2 text-sm"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">Page Slug (/pages/…)</label>
-                    <input
-                      required
-                      value={pageSlug}
-                      onChange={(e) => setPageSlug(e.target.value)}
-                      placeholder="kampot-roastery-story"
-                      className="w-full rounded-xl border px-3 py-2 text-sm"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">Summary</label>
-                    <input
-                      value={pageSummary}
-                      onChange={(e) => setPageSummary(e.target.value)}
-                      placeholder="Direct-trade beans roasted daily in Kampot."
-                      className="w-full rounded-xl border px-3 py-2 text-sm"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">Publish Status</label>
-                    <select
-                      value={pageStatus}
-                      onChange={(e) => setPageStatus(e.target.value as CmsPublishStatus)}
-                      className="w-full rounded-xl border px-3 py-2 text-sm"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    >
-                      <option value="published">Published</option>
-                      <option value="draft">Draft</option>
-                    </select>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="mb-1 block text-xs font-medium">Section Body</label>
-                    <textarea
-                      rows={3}
-                      required
-                      value={pageBody}
-                      onChange={(e) => setPageBody(e.target.value)}
-                      placeholder="Tell customers about Kampot Coffee origins, branches, or brewing."
-                      className="w-full rounded-xl border px-3 py-2 text-sm"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">CTA Button Label</label>
-                    <input
-                      value={pageCtaLabel}
-                      onChange={(e) => setPageCtaLabel(e.target.value)}
-                      className="w-full rounded-xl border px-3 py-2 text-sm"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">CTA Link (/ or /drink/…)</label>
-                    <input
-                      value={pageCtaHref}
-                      onChange={(e) => setPageCtaHref(e.target.value)}
-                      className="w-full rounded-xl border px-3 py-2 text-sm"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                </div>
-                <div className="flex justify-end">
-                  <Button type="submit" loading={savePageMutation.isPending}>
-                    {editingPageId ? 'Save Page' : 'Publish Page'}
-                  </Button>
-                </div>
-              </form>
+            <div>
+              <label className="mb-1 block text-xs font-medium">Branch Scope</label>
+              <AnimatedSelect
+                size="sm"
+                searchable
+                aria-label="Scheduled price branch scope"
+                value={schedBranchId}
+                onChange={setSchedBranchId}
+                options={[
+                  { value: '', label: 'All Branches' },
+                  ...locations.map((loc) => ({ value: loc.id, label: loc.name }))
+                ]}
+              />
             </div>
-          )}
+            <div>
+              <label className="mb-1 block text-xs font-medium">Promo Label</label>
+              <input
+                required
+                value={schedLabel}
+                onChange={(e) => setSchedLabel(e.target.value)}
+                placeholder="Morning Happy Hour"
+                className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">Scheduled Price (USD)</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                required
+                value={schedDollars}
+                onChange={(e) => setSchedDollars(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">Starts At</label>
+              <input
+                type="datetime-local"
+                required
+                value={schedStartsAt}
+                onChange={(e) => setSchedStartsAt(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">Ends At</label>
+              <input
+                type="datetime-local"
+                required
+                value={schedEndsAt}
+                onChange={(e) => setSchedEndsAt(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+              />
+            </div>
+            <div className="flex justify-end sm:col-span-2">
+              <Button type="submit" loading={createSchedMutation.isPending}>
+                <CalendarClock className="h-4 w-4" aria-hidden="true" />
+                <span>Schedule Price</span>
+              </Button>
+            </div>
+          </form>
+
+          <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+            {(pricingQuery.data?.scheduledPrices ?? []).map((sp) => (
+              <div
+                key={sp.id}
+                className="flex items-center justify-between rounded-2xl border px-3.5 py-2.5 text-sm"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+              >
+                <div>
+                  <span className="font-semibold">{sp.label}</span> ·{' '}
+                  <span>{formatUsdCents(sp.priceCents)}</span>
+                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    {sp.branchId ? 'Branch override' : 'All branches'} · Active
+                  </p>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => deleteSchedMutation.mutate(sp.id)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+/** Inline Digital Asset & Media Library panel for Menu & Pricing › Import & Media sub-tab. */
+export function CommerceMediaLibraryPanel() {
+  const { staff } = useStaffAuth();
+  const qc = useQueryClient();
+  const { showToast } = useToast();
+
+  const canManageCatalog =
+    staff?.role === 'admin' ||
+    hasPermission(staff?.permissions, 'catalog.write', staff?.roleKey) ||
+    hasPermission(staff?.permissions, 'catalog.promotions.manage', staff?.roleKey);
+
+  const mediaQuery = useQuery({
+    queryKey: ['staff-media'],
+    queryFn: () => api.staffMedia.list(),
+    enabled: canManageCatalog
+  });
+  const [mediaTitle, setMediaTitle] = useState('');
+  const [mediaAlt, setMediaAlt] = useState('');
+  const [mediaFolder, setMediaFolder] = useState<MediaFolder>('drinks');
+  const [mediaImagePath, setMediaImagePath] = useState<string | null>(null);
+  const [replacingAsset, setReplacingAsset] = useState<MediaAssetDto | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+
+  const saveMediaMutation = useMutation({
+    mutationFn: async () => {
+      if (!mediaImagePath) throw new Error('Upload or select an image first.');
+      if (replacingAsset) {
+        return api.staffMedia.replace(replacingAsset.id, {
+          imagePath: mediaImagePath,
+          altText: mediaAlt.trim() || replacingAsset.altText
+        });
+      }
+      return api.staffMedia.upload({
+        folder: mediaFolder,
+        title: mediaTitle.trim(),
+        altText: mediaAlt.trim(),
+        imagePath: mediaImagePath
+      });
+    },
+    onSuccess: () => {
+      showToast(replacingAsset ? 'Media asset replaced cleanly' : 'Media uploaded to library');
+      setMediaTitle('');
+      setMediaAlt('');
+      setMediaImagePath(null);
+      setReplacingAsset(null);
+      setMediaError(null);
+      void qc.invalidateQueries({ queryKey: ['staff-media'] });
+    },
+    onError: (err) => {
+      setMediaError(err instanceof ApiClientError || err instanceof Error ? err.message : 'Unable to save media.');
+    }
+  });
+
+  const deleteMediaMutation = useMutation({
+    mutationFn: (assetId: string) => api.staffMedia.remove(assetId),
+    onSuccess: () => {
+      showToast('Media asset removed');
+      void qc.invalidateQueries({ queryKey: ['staff-media'] });
+    },
+    onError: (err) => {
+      setMediaError(err instanceof ApiClientError ? err.message : 'Unable to remove asset.');
+    }
+  });
+
+  if (!canManageCatalog) return null;
+
+  return (
+    <section className="surface-card space-y-4 rounded-3xl p-5">
+      <div className="flex items-center gap-2">
+        <ImageIcon className="h-4.5 w-4.5" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+        <div>
+          <h2 className="text-[1.0625rem] font-bold">Digital Asset &amp; Media Library</h2>
+          <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+            Upload optimized WebP images or replace existing storefront assets safely.
+          </p>
         </div>
-      </ModalDialog>
-    </>
+      </div>
+
+      {mediaError ? <ErrorBanner message={mediaError} /> : null}
+
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        <form
+          className="grid gap-3 rounded-2xl border p-4 sm:grid-cols-2 xl:col-span-6"
+          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            setMediaError(null);
+            saveMediaMutation.mutate();
+          }}
+        >
+          <div>
+            <label className="mb-1 block text-xs font-medium">Asset Title</label>
+            <input
+              required={!replacingAsset}
+              disabled={Boolean(replacingAsset)}
+              value={replacingAsset ? replacingAsset.title : mediaTitle}
+              onChange={(e) => setMediaTitle(e.target.value)}
+              placeholder="Kampot Iced Latte Hero"
+              className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">Folder</label>
+            <AnimatedSelect
+              size="sm"
+              aria-label="Media folder"
+              value={mediaFolder}
+              disabled={Boolean(replacingAsset)}
+              onChange={(v) => setMediaFolder(v as MediaFolder)}
+              options={[
+                { value: 'drinks', label: 'Drinks' },
+                { value: 'foods', label: 'Foods' },
+                { value: 'banners', label: 'Banners' },
+                { value: 'logos', label: 'Logos' },
+                { value: 'gallery', label: 'Gallery' }
+              ]}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-xs font-medium">Alt Text</label>
+            <input
+              required
+              value={mediaAlt}
+              onChange={(e) => setMediaAlt(e.target.value)}
+              placeholder="Fresh espresso over ice in Kampot"
+              className="min-h-[40px] w-full rounded-xl border px-3 text-sm"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <ImageUploadField
+              value={mediaImagePath ?? ''}
+              drinkName={mediaTitle || 'Media Asset'}
+              onChange={(next) => setMediaImagePath(next || null)}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2 sm:col-span-2">
+            {replacingAsset ? (
+              <button
+                type="button"
+                onClick={() => setReplacingAsset(null)}
+                className="text-xs font-semibold underline cursor-pointer"
+              >
+                Cancel replacement
+              </button>
+            ) : (
+              <span />
+            )}
+            <Button type="submit" loading={saveMediaMutation.isPending}>
+              {replacingAsset ? 'Replace Asset' : 'Upload to Library'}
+            </Button>
+          </div>
+        </form>
+
+        <div className="max-h-96 space-y-2 overflow-y-auto pr-1 xl:col-span-6">
+          {(mediaQuery.data?.assets ?? []).map((asset) => (
+            <div
+              key={asset.id}
+              className="flex items-center justify-between gap-3 rounded-2xl border p-3"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <img
+                  src={asset.variants.thumb ?? asset.originalUrl}
+                  alt={asset.altText}
+                  className="h-12 w-12 rounded-lg object-cover"
+                />
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold">{asset.title}</p>
+                  <p className="truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    {asset.folder} · {asset.referenceCount ?? 0} references
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setReplacingAsset(asset);
+                    setMediaAlt(asset.altText);
+                  }}
+                >
+                  Replace
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => deleteMediaMutation.mutate(asset.id)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
   );
 }

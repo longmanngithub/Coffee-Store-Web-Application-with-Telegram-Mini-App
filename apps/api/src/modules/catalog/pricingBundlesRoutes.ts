@@ -16,7 +16,7 @@ import {
 import type { FastifyInstance } from 'fastify';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { branchProductOverrides } from '../../db/domain1Schema.js';
+import { branchProductOverrides } from '../../db/platformTenancySchema.js';
 import {
   branchEquipmentStatus,
   branchIngredientStocks,
@@ -28,7 +28,7 @@ import {
   productBundles,
   scheduledPriceChanges,
   taxCategories
-} from '../../db/domain2Schema.js';
+} from '../../db/catalogRecipesSchema.js';
 import { pickupLocations, products } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import {
@@ -49,7 +49,7 @@ import {
   roundQty,
   syncBranchIngredientStockProjection
 } from '../inventory/ledger.js';
-import { inventoryLots } from '../../db/domain4Schema.js';
+import { inventoryLots } from '../../db/inventoryProcurementSchema.js';
 import { requireActiveMerchant, resolveRequestLocale } from '../tenancy/resolver.js';
 import {
   loadMerchantPricingContext,
@@ -88,7 +88,7 @@ export async function loadBundlesDtos(
     .select()
     .from(productBundleSlots)
     .where(inArray(productBundleSlots.bundleId, bundleIds))
-    .orderBy(asc(productBundleSlots.sortOrder));
+    .orderBy(asc(productBundleSlots.sortOrder), asc(productBundleSlots.slotCode));
 
   const slotIds = slotRows.map((s) => s.id);
   const slotItemRows =

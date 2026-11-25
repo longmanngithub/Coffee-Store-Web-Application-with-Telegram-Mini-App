@@ -16,7 +16,7 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { branchProductOverrides } from '../../db/domain1Schema.js';
+import { branchProductOverrides } from '../../db/platformTenancySchema.js';
 import {
   categories,
   optionGroups,
@@ -42,7 +42,7 @@ import {
   loadRecipeItemsForProducts,
   loadStoreSettings
 } from './queries.js';
-import { registerDomain2CatalogRoutes } from './domain2Routes.js';
+import { registerDomain2CatalogRoutes } from './catalogAdminRoutes.js';
 
 /** Marks bound option values as merchant-verified when the parent drink is verified. */
 async function markBoundOptionValuesVerified(

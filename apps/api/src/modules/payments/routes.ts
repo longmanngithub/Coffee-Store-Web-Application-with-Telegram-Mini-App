@@ -6,7 +6,8 @@ import type {
   CutluyUsageDto,
   PaymentIntentResponseDto,
   PaymentProvidersConfigDto,
-  PaymentStatus
+  PaymentStatus,
+  StripeCheckoutSessionResponseDto
 } from '@coffee/shared';
 import {
   correctOrderPaymentSchema,
@@ -16,8 +17,10 @@ import {
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
 import {
+  authUsers,
   cartItems,
   carts,
+  customers,
   cutluyWebhookEvents,
   orders,
   orderStatusEvents,
@@ -31,13 +34,13 @@ import { parseBody, parseUuid } from '../../lib/validation.js';
 import { createAuthMiddleware } from '../../middleware/auth.js';
 import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
-import { kdsOrderItemTickets } from '../../db/domain3Schema.js';
+import { kdsOrderItemTickets } from '../../db/operationsPosSchema.js';
+import { enqueueOrderStatusNotifications } from '../notifications/orderNotificationOutbox.js';
 import { loadOrderDtoById } from '../orders/queries.js';
 import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
 import { releaseOrderLoyaltyAndPass } from '../loyalty/service.js';
 import type { OrderRealtimeEvent, OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
-import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
 import { requireActiveMerchant } from '../tenancy/resolver.js';
 import { RealCutluyGateway, type CutluyGateway } from './cutluyGateway.js';
 import type { StripeGateway } from './gateway.js';
@@ -212,7 +215,8 @@ export function registerPaymentRoutes(
           actorUserId: scoped.staff.staffUserId,
           externalReference: body.externalReference,
           note: body.note,
-          allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
+          allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
+          appBaseUrl
         });
       } catch (err) {
         if (err instanceof PaymentVerificationError) {
@@ -286,7 +290,8 @@ export function registerPaymentRoutes(
           amountCents: body.amountCents,
           externalReference: body.externalReference,
           note: body.note,
-          allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
+          allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
+          appBaseUrl
         });
       } catch (err) {
         if (err instanceof PaymentVerificationError) {
@@ -510,6 +515,127 @@ export function registerPaymentRoutes(
         paymentId: insertedPayment.id,
         paymentIntentId: pi.id,
         clientSecret: pi.clientSecret,
+        amountCents: order.totalCents,
+        currency: order.currency.trim(),
+        sandbox: true
+      };
+      return response;
+    }
+  );
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/orders/:orderId/stripe-checkout-session',
+    async (request, reply) => {
+      const auth = await authenticateCustomer(request);
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+
+      const [order] = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.id, orderId), eq(orders.merchantId, merchant.merchantId)))
+        .limit(1);
+
+      if (!order || order.customerId !== auth.customerId) {
+        throw notFound('ORDER_NOT_FOUND', 'Order not found.');
+      }
+
+      if (order.status !== 'pending_payment') {
+        throw conflict(
+          'ORDER_NOT_PAYABLE',
+          `Order ${order.orderNumber} is currently ${order.status} and cannot accept payment.`
+        );
+      }
+
+      if (order.totalCents < 50) {
+        throw badRequest(
+          'AMOUNT_BELOW_STRIPE_MINIMUM',
+          'Order total must be at least $0.50 USD for Stripe Sandbox processing.'
+        );
+      }
+
+      const existingPayments = await db
+        .select()
+        .from(payments)
+        .where(eq(payments.orderId, order.id))
+        .orderBy(desc(payments.createdAt));
+
+      if (existingPayments.some((p) => p.status === 'succeeded')) {
+        throw conflict(
+          'PAYMENT_ALREADY_SUCCEEDED',
+          'Payment already succeeded and is awaiting webhook confirmation.'
+        );
+      }
+
+      if (!stripeGateway.createCheckoutSession) {
+        throw badRequest(
+          'STRIPE_CHECKOUT_SESSIONS_UNSUPPORTED',
+          'Stripe Checkout Sessions API is not configured on this gateway.'
+        );
+      }
+
+      const [customerRow] = await db
+        .select({ email: authUsers.email })
+        .from(customers)
+        .leftJoin(authUsers, eq(customers.betterAuthUserId, authUsers.id))
+        .where(eq(customers.id, auth.customerId))
+        .limit(1);
+      const rawCustomerEmail = customerRow?.email?.trim() ?? '';
+      const resolvedCustomerEmail =
+        rawCustomerEmail.includes('@') && rawCustomerEmail.includes('.')
+          ? rawCustomerEmail
+          : `guest+${order.customerId.slice(0, 8)}@kampotcoffee.com`;
+
+      const attemptNum = existingPayments.length + 1;
+      const idempotencyKey = `order:${order.id}:session:${attemptNum}`;
+      const baseOrigin = (
+        appBaseUrl ||
+        env.FRONTEND_ORIGINS[0] ||
+        'http://localhost:5173'
+      ).replace(/\/$/, '');
+      const returnUrl = `${baseOrigin}/orders/${order.id}?placed=1`;
+
+      const session = await stripeGateway.createCheckoutSession({
+        amountCents: order.totalCents,
+        currency: order.currency.trim(),
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        customerId: order.customerId,
+        customerEmail: resolvedCustomerEmail,
+        idempotencyKey,
+        returnUrl
+      });
+
+      if (!session.clientSecret) {
+        throw new Error('Stripe Checkout Session did not return a client_secret.');
+      }
+
+      const [insertedPayment] = await db
+        .insert(payments)
+        .values({
+          merchantId: order.merchantId,
+          orderId: order.id,
+          provider: 'stripe',
+          stripePaymentIntentId: session.paymentIntentId ?? session.id,
+          idempotencyKey,
+          amountCents: order.totalCents,
+          currency: order.currency.trim(),
+          status: 'requires_action',
+          paymentClassification: 'simulated_sandbox',
+          verificationStatus: 'simulated_not_real',
+          providerEvidenceStatus: 'none'
+        })
+        .returning({ id: payments.id });
+
+      if (!insertedPayment) {
+        throw new Error('Failed to persist payment attempt.');
+      }
+
+      const response: StripeCheckoutSessionResponseDto = {
+        paymentId: insertedPayment.id,
+        sessionId: session.id,
+        clientSecret: session.clientSecret,
         amountCents: order.totalCents,
         currency: order.currency.trim(),
         sandbox: true
@@ -830,120 +956,277 @@ export function registerPaymentRoutes(
           return 'duplicate' as const;
         }
 
-        if (event.type === 'payment_intent.succeeded') {
-          const pi = event.data.object as Stripe.PaymentIntent;
-          const [paymentRow] = await tx
-            .select()
-            .from(payments)
-            .where(eq(payments.stripePaymentIntentId, pi.id))
-            .limit(1);
-
-          if (!paymentRow) {
-            return 'ignored' as const;
-          }
-
-          if (pi.amount !== paymentRow.amountCents) {
-            request.log.error(
-              {
-                expectedCents: paymentRow.amountCents,
-                receivedCents: pi.amount,
-                paymentIntentId: pi.id
-              },
-              'Stripe webhook PaymentIntent amount mismatch'
-            );
-            throw badRequest('AMOUNT_MISMATCH', 'Payment amount mismatch.');
-          }
-
-          const now = new Date();
-          const [lockedOrder] = await tx
-            .select()
-            .from(orders)
-            .where(eq(orders.id, paymentRow.orderId))
-            .for('update')
-            .limit(1);
-
-          await tx
-            .update(payments)
-            .set({
-              status: 'succeeded',
-              lastErrorCode: null,
-              lastErrorMessage: null,
-              paymentClassification: 'simulated_sandbox',
-              verificationStatus: 'simulated_not_real',
-              providerEvidenceStatus: 'sandbox_succeeded',
-              providerEvidenceAt: now,
-              updatedAt: now
-            })
-            .where(eq(payments.id, paymentRow.id));
-
-          if (lockedOrder && lockedOrder.status !== 'pending_payment') {
-            await recordAuditLog(tx as unknown as AppDb, {
-              merchantId: lockedOrder.merchantId,
-              branchId: lockedOrder.pickupLocationId,
-              actorType: 'system',
-              action: 'payment.received_after_expiry_cancel',
-              targetType: 'order',
-              targetId: lockedOrder.id,
-              metadata: {
-                provider: 'stripe',
-                eventId: event.id,
-                orderStatus: lockedOrder.status
-              }
-            });
-          }
-
-          const [updatedOrder] =
-            lockedOrder && lockedOrder.status === 'pending_payment'
-              ? await tx
-                  .update(orders)
-                  .set({
-                    status: 'paid',
-                    paidAt: now,
-                    paymentClassification: 'simulated_sandbox',
-                    verificationStatus: 'simulated_not_real',
-                    providerEvidenceStatus: 'sandbox_succeeded',
-                    providerEvidenceAt: now,
-                    updatedAt: now
-                  })
-                  .where(and(eq(orders.id, paymentRow.orderId), eq(orders.status, 'pending_payment')))
-                  .returning()
-              : [];
-
-          if (updatedOrder) {
-            await tx.insert(orderStatusEvents).values({
-              merchantId: updatedOrder.merchantId,
-              orderId: updatedOrder.id,
-              fromStatus: 'pending_payment',
-              toStatus: 'paid',
-              actorType: 'stripe_webhook',
-              actorId: event.id,
-              note: 'Stripe Sandbox payment confirmed (test simulation)'
-            });
-
-            const [customerCart] = await tx
-              .select({ id: carts.id })
-              .from(carts)
-              .where(
-                and(
-                  eq(carts.merchantId, updatedOrder.merchantId),
-                  eq(carts.customerId, updatedOrder.customerId)
-                )
-              )
+          if (event.type === 'payment_intent.succeeded') {
+            const pi = event.data.object as Stripe.PaymentIntent;
+            const [paymentRow] = await tx
+              .select()
+              .from(payments)
+              .where(eq(payments.stripePaymentIntentId, pi.id))
               .limit(1);
 
-            if (customerCart) {
-              await tx.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
+            if (!paymentRow) {
+              return 'ignored' as const;
             }
 
-            postCommitPaidNotification = {
-              orderId: updatedOrder.id,
-              merchantId: updatedOrder.merchantId,
-              pickupLocationId: updatedOrder.pickupLocationId,
-              orderNumber: updatedOrder.orderNumber,
-              customerId: updatedOrder.customerId,
-              sourcePlatform: updatedOrder.sourcePlatform
-            };
-          }
+            if (pi.amount !== paymentRow.amountCents) {
+              request.log.error(
+                {
+                  expectedCents: paymentRow.amountCents,
+                  receivedCents: pi.amount,
+                  paymentIntentId: pi.id
+                },
+                'Stripe webhook PaymentIntent amount mismatch'
+              );
+              throw badRequest('AMOUNT_MISMATCH', 'Payment amount mismatch.');
+            }
+
+            const now = new Date();
+            const [lockedOrder] = await tx
+              .select()
+              .from(orders)
+              .where(eq(orders.id, paymentRow.orderId))
+              .for('update')
+              .limit(1);
+
+            await tx
+              .update(payments)
+              .set({
+                status: 'succeeded',
+                lastErrorCode: null,
+                lastErrorMessage: null,
+                paymentClassification: 'simulated_sandbox',
+                verificationStatus: 'simulated_not_real',
+                providerEvidenceStatus: 'sandbox_succeeded',
+                providerEvidenceAt: now,
+                updatedAt: now
+              })
+              .where(eq(payments.id, paymentRow.id));
+
+            if (lockedOrder && lockedOrder.status !== 'pending_payment') {
+              await recordAuditLog(tx as unknown as AppDb, {
+                merchantId: lockedOrder.merchantId,
+                branchId: lockedOrder.pickupLocationId,
+                actorType: 'system',
+                action: 'payment.received_after_expiry_cancel',
+                targetType: 'order',
+                targetId: lockedOrder.id,
+                metadata: {
+                  provider: 'stripe',
+                  eventId: event.id,
+                  orderStatus: lockedOrder.status
+                }
+              });
+            }
+
+            const [updatedOrder] =
+              lockedOrder && lockedOrder.status === 'pending_payment'
+                ? await tx
+                    .update(orders)
+                    .set({
+                      status: 'paid',
+                      paidAt: now,
+                      paymentClassification: 'simulated_sandbox',
+                      verificationStatus: 'simulated_not_real',
+                      providerEvidenceStatus: 'sandbox_succeeded',
+                      providerEvidenceAt: now,
+                      updatedAt: now
+                    })
+                    .where(and(eq(orders.id, paymentRow.orderId), eq(orders.status, 'pending_payment')))
+                    .returning()
+                : [];
+
+            if (updatedOrder) {
+              await tx.insert(orderStatusEvents).values({
+                merchantId: updatedOrder.merchantId,
+                orderId: updatedOrder.id,
+                fromStatus: 'pending_payment',
+                toStatus: 'paid',
+                actorType: 'stripe_webhook',
+                actorId: event.id,
+                note: 'Stripe Sandbox payment confirmed (test simulation)'
+              });
+
+              const [customerCart] = await tx
+                .select({ id: carts.id })
+                .from(carts)
+                .where(
+                  and(
+                    eq(carts.merchantId, updatedOrder.merchantId),
+                    eq(carts.customerId, updatedOrder.customerId)
+                  )
+                )
+                .limit(1);
+
+              if (customerCart) {
+                await tx.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
+              }
+
+              await enqueueOrderStatusNotifications(tx, {
+                merchantId: updatedOrder.merchantId,
+                orderId: updatedOrder.id,
+                status: 'paid',
+                dedupeKey: `stripe:${event.id}:paid`,
+                appBaseUrl
+              });
+
+              postCommitPaidNotification = {
+                orderId: updatedOrder.id,
+                merchantId: updatedOrder.merchantId,
+                pickupLocationId: updatedOrder.pickupLocationId,
+                orderNumber: updatedOrder.orderNumber,
+                customerId: updatedOrder.customerId,
+                sourcePlatform: updatedOrder.sourcePlatform
+              };
+            }
+          } else if (event.type === 'checkout.session.completed') {
+            const session = event.data.object as Stripe.Checkout.Session;
+            const piId =
+              typeof session.payment_intent === 'string'
+                ? session.payment_intent
+                : session.payment_intent?.id ?? null;
+
+            let [paymentRow] = piId
+              ? await tx
+                  .select()
+                  .from(payments)
+                  .where(eq(payments.stripePaymentIntentId, piId))
+                  .limit(1)
+              : [];
+
+            if (!paymentRow) {
+              [paymentRow] = await tx
+                .select()
+                .from(payments)
+                .where(eq(payments.stripePaymentIntentId, session.id))
+                .limit(1);
+            }
+
+            if (!paymentRow && session.metadata?.orderId) {
+              [paymentRow] = await tx
+                .select()
+                .from(payments)
+                .where(eq(payments.orderId, session.metadata.orderId))
+                .orderBy(desc(payments.createdAt))
+                .limit(1);
+            }
+
+            if (!paymentRow) {
+              return 'ignored' as const;
+            }
+
+            if (
+              typeof session.amount_total === 'number' &&
+              session.amount_total !== paymentRow.amountCents
+            ) {
+              request.log.error(
+                {
+                  expectedCents: paymentRow.amountCents,
+                  receivedCents: session.amount_total,
+                  sessionId: session.id
+                },
+                'Stripe webhook CheckoutSession amount mismatch'
+              );
+              throw badRequest('AMOUNT_MISMATCH', 'Payment amount mismatch.');
+            }
+
+            const now = new Date();
+            const [lockedOrder] = await tx
+              .select()
+              .from(orders)
+              .where(eq(orders.id, paymentRow.orderId))
+              .for('update')
+              .limit(1);
+
+            await tx
+              .update(payments)
+              .set({
+                status: 'succeeded',
+                lastErrorCode: null,
+                lastErrorMessage: null,
+                paymentClassification: 'simulated_sandbox',
+                verificationStatus: 'simulated_not_real',
+                providerEvidenceStatus: 'sandbox_succeeded',
+                providerEvidenceAt: now,
+                updatedAt: now
+              })
+              .where(eq(payments.id, paymentRow.id));
+
+            if (lockedOrder && lockedOrder.status !== 'pending_payment') {
+              await recordAuditLog(tx as unknown as AppDb, {
+                merchantId: lockedOrder.merchantId,
+                branchId: lockedOrder.pickupLocationId,
+                actorType: 'system',
+                action: 'payment.received_after_expiry_cancel',
+                targetType: 'order',
+                targetId: lockedOrder.id,
+                metadata: {
+                  provider: 'stripe',
+                  eventId: event.id,
+                  orderStatus: lockedOrder.status
+                }
+              });
+            }
+
+            const [updatedOrder] =
+              lockedOrder && lockedOrder.status === 'pending_payment'
+                ? await tx
+                    .update(orders)
+                    .set({
+                      status: 'paid',
+                      paidAt: now,
+                      paymentClassification: 'simulated_sandbox',
+                      verificationStatus: 'simulated_not_real',
+                      providerEvidenceStatus: 'sandbox_succeeded',
+                      providerEvidenceAt: now,
+                      updatedAt: now
+                    })
+                    .where(and(eq(orders.id, paymentRow.orderId), eq(orders.status, 'pending_payment')))
+                    .returning()
+                : [];
+
+            if (updatedOrder) {
+              await tx.insert(orderStatusEvents).values({
+                merchantId: updatedOrder.merchantId,
+                orderId: updatedOrder.id,
+                fromStatus: 'pending_payment',
+                toStatus: 'paid',
+                actorType: 'stripe_webhook',
+                actorId: event.id,
+                note: 'Stripe Checkout Session payment confirmed (test simulation)'
+              });
+
+              const [customerCart] = await tx
+                .select({ id: carts.id })
+                .from(carts)
+                .where(
+                  and(
+                    eq(carts.merchantId, updatedOrder.merchantId),
+                    eq(carts.customerId, updatedOrder.customerId)
+                  )
+                )
+                .limit(1);
+
+              if (customerCart) {
+                await tx.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
+              }
+
+              await enqueueOrderStatusNotifications(tx, {
+                merchantId: updatedOrder.merchantId,
+                orderId: updatedOrder.id,
+                status: 'paid',
+                dedupeKey: `stripe:${event.id}:paid`,
+                appBaseUrl
+              });
+
+              postCommitPaidNotification = {
+                orderId: updatedOrder.id,
+                merchantId: updatedOrder.merchantId,
+                pickupLocationId: updatedOrder.pickupLocationId,
+                orderNumber: updatedOrder.orderNumber,
+                customerId: updatedOrder.customerId,
+                sourcePlatform: updatedOrder.sourcePlatform
+              };
+            }
         } else if (event.type === 'payment_intent.payment_failed') {
           const pi = event.data.object as Stripe.PaymentIntent;
           await tx
@@ -991,15 +1274,6 @@ export function registerPaymentRoutes(
           customerId: paidNotice.customerId,
           status: 'paid',
           updatedAt: new Date().toISOString()
-        });
-
-        await notifyAndPersistOrderReceipt({
-          db,
-          telegramNotifier,
-          emailSender,
-          appBaseUrl,
-          orderId: paidNotice.orderId,
-          status: 'paid'
         });
       }
 
@@ -1285,7 +1559,14 @@ export function registerPaymentRoutes(
               await tx.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
             }
 
-            postCommitPaidNotification = { orderId: updatedOrder.id };
+            await enqueueOrderStatusNotifications(tx, {
+              merchantId: updatedOrder.merchantId,
+              orderId: updatedOrder.id,
+              status: 'paid',
+              dedupeKey: `cutluy:${event.payment.id}:paid`,
+              appBaseUrl
+            });
+
             postCommitRealtimeEvent = {
               type: 'order.updated',
               merchantId: updatedOrder.merchantId,
@@ -1304,25 +1585,6 @@ export function registerPaymentRoutes(
 
       if (postCommitRealtimeEvent) {
         realtimeHub?.publishOrderEvent(postCommitRealtimeEvent);
-      }
-
-      const paidNotice = postCommitPaidNotification as { orderId: string } | null;
-      if (paidNotice) {
-        try {
-          await notifyAndPersistOrderReceipt({
-            db,
-            telegramNotifier,
-            emailSender,
-            appBaseUrl,
-            orderId: paidNotice.orderId,
-            status: 'paid'
-          });
-        } catch (err) {
-          request.log.warn(
-            { err, orderId: paidNotice.orderId },
-            'CutLuy receipt notification failed'
-          );
-        }
       }
 
       if (outcome === 'duplicate') {

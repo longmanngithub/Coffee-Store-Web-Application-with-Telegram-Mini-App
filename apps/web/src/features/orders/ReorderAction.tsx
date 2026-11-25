@@ -12,10 +12,12 @@ import { useOptionalPickupLocation } from '../map/PickupLocationContext.js';
 
 export function ReorderActionButton({
   order,
-  compact = false
+  compact = false,
+  fullWidth = false
 }: {
   order: OrderDto;
   compact?: boolean;
+  fullWidth?: boolean;
 }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -57,6 +59,7 @@ export function ReorderActionButton({
         type="button"
         variant="secondary"
         size={compact ? 'sm' : 'md'}
+        className={fullWidth ? 'w-full' : undefined}
         loading={reorderMutation.isPending && !reviewData}
         loadingLabel="Checking…"
         onClick={handleClick}

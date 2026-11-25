@@ -26,7 +26,7 @@ import {
   storefrontCollections,
   storefrontPages,
   storefrontRedirects
-} from '../../db/domain2Schema.js';
+} from '../../db/catalogRecipesSchema.js';
 import { categories, products } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';

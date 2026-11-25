@@ -21,6 +21,7 @@ import {
   formatUsdCents,
   type ReportingOverviewDayBucketDto
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
 import { StaffDashboardSkeleton } from '../../design-system/PageSkeletons.js';
 import { StoreOpenBadge } from '../../design-system/StatusBadge.js';
@@ -28,6 +29,7 @@ import { api } from '../../lib/apiClient.js';
 import { useI18n } from '../../lib/i18n.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { useStaffAuth } from './StaffAuthContext.js';
+import { useOptionalStaffBranch } from './StaffBranchContext.js';
 import {
   canStaffAccessReports,
   canStaffViewReportTab,
@@ -54,18 +56,22 @@ export function StaffDashboardPage() {
     staleTime: 30_000
   });
 
+  const staffBranch = useOptionalStaffBranch();
+  const workspaceBranchId = staffBranch?.activeBranchId ?? '';
+  const isWorkspaceBranchLocked = staffBranch?.isLocked ?? false;
   const accessibleBranches = useMemo(
     () => filterAccessibleBranches(storeQuery.data?.locations ?? [], staff),
     [storeQuery.data?.locations, staff]
   );
 
   const effectiveBranchId = useMemo(() => {
+    if (isWorkspaceBranchLocked && workspaceBranchId) return workspaceBranchId;
     if (selectedBranchId) return selectedBranchId;
     if (staff?.branchScopeMode === 'selected_branches' && accessibleBranches.length === 1) {
       return accessibleBranches[0]!.id;
     }
     return undefined;
-  }, [selectedBranchId, staff?.branchScopeMode, accessibleBranches]);
+  }, [isWorkspaceBranchLocked, workspaceBranchId, selectedBranchId, staff?.branchScopeMode, accessibleBranches]);
 
   const overviewQuery = useQuery({
     queryKey: ['staff-reports', 'overview', range.fromDate, range.toDate, effectiveBranchId ?? 'all'],
@@ -111,7 +117,7 @@ export function StaffDashboardPage() {
   const posCount = overview?.channelSplit.pos ?? 0;
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
+    <div className="w-full space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -204,26 +210,22 @@ export function StaffDashboardPage() {
           >
             {t('reports.filter.branch')}
           </label>
-          <select
-            id="dashboard-branch-select"
-            value={effectiveBranchId ?? ''}
-            onChange={(e) => setSelectedBranchId(e.target.value)}
-            className="min-h-[34px] rounded-xl border px-3 text-[0.8125rem] font-medium"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-primary)'
-            }}
-          >
-            {staff?.branchScopeMode !== 'selected_branches' ? (
-              <option value="">{t('reports.filter.all_branches')}</option>
-            ) : null}
-            {accessibleBranches.map((loc) => (
-              <option key={loc.id} value={loc.id}>
-                {loc.name}
-              </option>
-            ))}
-          </select>
+          <div className="min-w-[210px]">
+            <AnimatedSelect
+              id="dashboard-branch-select"
+              size="sm"
+              searchable
+              aria-label={t('reports.filter.branch')}
+              value={effectiveBranchId ?? ''}
+              onChange={setSelectedBranchId}
+              options={[
+                ...(staff?.branchScopeMode !== 'selected_branches'
+                  ? [{ value: '', label: t('reports.filter.all_branches') }]
+                  : []),
+                ...accessibleBranches.map((loc) => ({ value: loc.id, label: loc.name }))
+              ]}
+            />
+          </div>
         </div>
       </div>
 

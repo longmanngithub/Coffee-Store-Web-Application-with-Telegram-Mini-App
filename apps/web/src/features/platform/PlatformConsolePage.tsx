@@ -3,6 +3,7 @@ import { Building2, CheckCircle2, ClipboardCheck, Layers, ShieldAlert, XCircle }
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { formatUsdCents } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { BrandMark } from '../../design-system/BrandMark.js';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner, SectionCard } from '../../design-system/Feedback.js';
@@ -327,31 +328,26 @@ export function PlatformConsolePage() {
                         Storefront
                       </Button>
                     </Link>
-                    <select
-                      aria-label={`Assign plan for ${m.name}`}
-                      value={m.subscription?.planId ?? ''}
-                      onChange={(e) => {
-                        if (!e.target.value) return;
-                        assignPlanMutation.mutate({
-                          merchantId: m.id,
-                          planId: e.target.value,
-                          status: 'active'
-                        });
-                      }}
-                      className="min-h-[36px] rounded-xl border px-3 text-[0.8125rem]"
-                      style={{
-                        borderColor: 'var(--border-subtle)',
-                        backgroundColor: 'var(--bg-surface)',
-                        color: 'var(--text-primary)'
-                      }}
-                    >
-                      <option value="">Assign plan manually…</option>
-                      {(plansQuery.data?.plans ?? []).map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({formatUsdCents(p.monthlyPriceUsdCents)}/mo)
-                        </option>
-                      ))}
-                    </select>
+                    <div className="min-w-[210px]">
+                      <AnimatedSelect
+                        size="sm"
+                        aria-label={`Assign plan for ${m.name}`}
+                        value={m.subscription?.planId ?? ''}
+                        placeholder="Assign plan manually…"
+                        options={(plansQuery.data?.plans ?? []).map((p) => ({
+                          value: p.id,
+                          label: `${p.name} (${formatUsdCents(p.monthlyPriceUsdCents)}/mo)`
+                        }))}
+                        onChange={(nextPlanId) => {
+                          if (!nextPlanId) return;
+                          assignPlanMutation.mutate({
+                            merchantId: m.id,
+                            planId: nextPlanId,
+                            status: 'active'
+                          });
+                        }}
+                      />
+                    </div>
                     <Button
                       size="sm"
                       variant={m.status === 'active' ? 'secondary' : 'primary'}
@@ -475,18 +471,18 @@ export function PlatformConsolePage() {
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
                 />
               </label>
-              <label className="block text-[0.8125rem] font-semibold">
-                Base Currency
-                <select
+              <div className="block space-y-1 text-[0.8125rem] font-semibold">
+                <span>Base Currency</span>
+                <AnimatedSelect
+                  aria-label="Base Currency"
                   value={baseCurrency}
-                  onChange={(e) => setBaseCurrency(e.target.value === 'KHR' ? 'KHR' : 'USD')}
-                  className="mt-1 w-full rounded-xl border px-3 py-2"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                >
-                  <option value="USD">USD ($) — Base</option>
-                  <option value="KHR">KHR (៛) — Base</option>
-                </select>
-              </label>
+                  onChange={(v) => setBaseCurrency(v === 'KHR' ? 'KHR' : 'USD')}
+                  options={[
+                    { value: 'USD', label: 'USD ($) — Base' },
+                    { value: 'KHR', label: 'KHR (៛) — Base' }
+                  ]}
+                />
+              </div>
               <label className="block text-[0.8125rem] font-semibold">
                 Notes
                 <input

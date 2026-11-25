@@ -5,13 +5,13 @@ import {
   type TrackingFreshnessState
 } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
-import { merchantMemberships } from '../../db/domain1Schema.js';
+import { merchantMemberships } from '../../db/platformTenancySchema.js';
 import {
   deliveryAssignments,
   deliveryVehicles,
   driverLatestLocations,
   driverTrackingDevices
-} from '../../db/domain8DeliverySchema.js';
+} from '../../db/deliveryLogisticsSchema.js';
 import { orders, pickupLocations } from '../../db/schema.js';
 import { notFound, unauthorized } from '../../lib/errors.js';
 import { canAccessBranch, type ResolvedMerchantAccess } from '../access/guard.js';

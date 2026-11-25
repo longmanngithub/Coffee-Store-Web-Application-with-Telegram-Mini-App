@@ -6,13 +6,14 @@ import type {
 } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
 import { KAMPOT_MERCHANT_ID } from '../../db/merchantsSchema.js';
-import { paymentVerifications } from '../../db/domain1Schema.js';
-import { posCashMovements, posRegisterSessions } from '../../db/domain3Schema.js';
+import { paymentVerifications } from '../../db/platformTenancySchema.js';
+import { posCashMovements, posRegisterSessions } from '../../db/operationsPosSchema.js';
 import { orderStatusEvents, orders, payments } from '../../db/schema.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { finalizePassAndLoyaltyForOrderMilestone } from '../loyalty/service.js';
 import { ensureOrderReceiptSnapshot } from '../orders/operations.js';
 import { createPendingAssignmentForOrder } from '../delivery/dispatchService.js';
+import { enqueueOrderStatusNotifications } from '../notifications/orderNotificationOutbox.js';
 import {
   claimVerifiedPaymentSettlement,
   normalizeSettlementReference
@@ -107,6 +108,7 @@ export async function verifyOrderPayment(
     externalReference?: string;
     note?: string;
     allowStagingLoyaltyRules?: boolean;
+    appBaseUrl?: string;
   }
 ): Promise<{ verification: PaymentVerificationRecordDto; statusChanged: boolean }> {
   return db.transaction(async (tx) => {
@@ -259,6 +261,14 @@ export async function verifyOrderPayment(
         actorId: input.actorUserId,
         note: input.note ?? 'Staff verified payment and marked paid.'
       });
+
+      await enqueueOrderStatusNotifications(tx, {
+        merchantId: input.merchantId,
+        orderId: order.id,
+        status: 'paid',
+        dedupeKey: `payment-verify:${verification!.id}:paid`,
+        appBaseUrl: input.appBaseUrl
+      });
     }
 
     await ensureOrderReceiptSnapshot(tx, {
@@ -335,6 +345,7 @@ export async function recordManualOrderPayment(
     externalReference?: string;
     note?: string;
     allowStagingLoyaltyRules?: boolean;
+    appBaseUrl?: string;
   }
 ): Promise<{ verification: PaymentVerificationRecordDto; statusChanged: boolean }> {
   return db.transaction(async (tx) => {
@@ -465,6 +476,14 @@ export async function recordManualOrderPayment(
         actorType: 'staff',
         actorId: input.actorUserId,
         note: input.note ?? `Manual ${input.method} payment received and verified.`
+      });
+
+      await enqueueOrderStatusNotifications(tx, {
+        merchantId: input.merchantId,
+        orderId: order.id,
+        status: 'paid',
+        dedupeKey: `payment-manual:${verification!.id}:paid`,
+        appBaseUrl: input.appBaseUrl
       });
     }
 

@@ -454,8 +454,8 @@ describe('Domain 3 Staff & Customer Operations UI', () => {
       </QueryClientProvider>
     );
 
-    // Add Flat White to counter ticket
-    await user.click(await screen.findByRole('button', { name: /Flat White/i }));
+    // Add Flat White to counter ticket via Quick Add (+1)
+    await user.click(await screen.findByRole('button', { name: 'Quick add Flat White' }));
     expect(screen.getByText(/1× Flat White/i)).toBeInTheDocument();
 
     // First attempt: register closed during checkout -> shows error AND preserves cashier's cart

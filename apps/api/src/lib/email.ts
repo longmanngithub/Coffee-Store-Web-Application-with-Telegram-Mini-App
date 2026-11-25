@@ -35,6 +35,7 @@ export interface OrderStatusEmailPayload {
   items: OrderEmailItem[];
   cancelReason?: string | null;
   orderUrl: string;
+  throwOnError?: boolean;
 }
 
 export interface OrderIssueAlertEmailPayload {
@@ -48,6 +49,7 @@ export interface OrderIssueAlertEmailPayload {
   pickupAddress?: string | null;
   message: string;
   orderUrl: string;
+  throwOnError?: boolean;
 }
 
 export interface EmailSender {
@@ -395,6 +397,7 @@ export class DefaultEmailSender implements EmailSender {
     html: string;
     actionUrl: string;
     kind: string;
+    throwOnError?: boolean;
   }): Promise<void> {
     if (!this.transporter) {
       this.logger.info(
@@ -417,6 +420,9 @@ export class DefaultEmailSender implements EmailSender {
         { err, to: payload.to, kind: payload.kind },
         'SMTP email delivery failed while sending email'
       );
+      if (payload.throwOnError) {
+        throw err;
+      }
     }
   }
 
@@ -484,7 +490,8 @@ export class DefaultEmailSender implements EmailSender {
       text: content.text,
       html: content.html,
       actionUrl: params.orderUrl,
-      kind: `order_status_${params.status}`
+      kind: `order_status_${params.status}`,
+      throwOnError: params.throwOnError
     });
   }
 
@@ -496,7 +503,8 @@ export class DefaultEmailSender implements EmailSender {
       text: content.text,
       html: content.html,
       actionUrl: params.orderUrl,
-      kind: 'order_issue_alert'
+      kind: 'order_issue_alert',
+      throwOnError: params.throwOnError
     });
   }
 }

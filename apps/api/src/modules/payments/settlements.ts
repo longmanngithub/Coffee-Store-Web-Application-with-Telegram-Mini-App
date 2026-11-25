@@ -1,6 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import type { CanonicalSettlementProvider } from '@coffee/shared';
-import { passRefundClaims, paymentSettlementClaims } from '../../db/domain5Schema.js';
+import { passRefundClaims, paymentSettlementClaims } from '../../db/loyaltyPassesSchema.js';
 import { badRequest, conflict } from '../../lib/errors.js';
 import type { DbOrTx } from '../orders/queries.js';
 

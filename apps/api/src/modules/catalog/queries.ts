@@ -22,13 +22,13 @@ import {
   branchProductOverrides,
   merchantExchangeRates,
   merchantSubscriptions
-} from '../../db/domain1Schema.js';
+} from '../../db/platformTenancySchema.js';
 import {
   merchantPricingPolicies,
   pricingAdjustmentApprovals,
   scheduledPriceChanges,
   taxCategories
-} from '../../db/domain2Schema.js';
+} from '../../db/catalogRecipesSchema.js';
 import {
   categories,
   optionGroups,

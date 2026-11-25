@@ -15,7 +15,7 @@ import {
   customerConsentEvents,
   merchantCustomers,
   privacyRequests
-} from '../../db/domain1Schema.js';
+} from '../../db/platformTenancySchema.js';
 import { authUsers, customers, orders, sessions } from '../../db/schema.js';
 import { deleteBetterAuthSessionsForUser, type BetterAuthInstance } from '../../lib/auth.js';
 import { parseBody } from '../../lib/validation.js';

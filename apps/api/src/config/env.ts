@@ -87,6 +87,17 @@ const envSchema = z.object({
   ),
   OPA_URL: z.string().trim().url().optional(),
   OPA_POLICY_PATH: z.string().trim().min(1).default('/v1/data/coffee/rbac'),
+  REDIS_URL: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z
+      .string()
+      .trim()
+      .refine((v) => v.startsWith('redis://') || v.startsWith('rediss://'), {
+        message: 'REDIS_URL must start with redis:// or rediss://.'
+      })
+      .optional()
+  ),
+  REDIS_KEY_PREFIX: z.string().trim().min(1).default('kampot:rl'),
   EQUIPMENT_TELEMETRY_SECRET: z.string().trim().min(1).optional(),
   CRON_SECRET: z.string().trim().min(1).optional(),
   ALLOW_SYNTHETIC_TAX_RULES: z.preprocess(
@@ -162,6 +173,11 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
         'Production placeholder credentials are not allowed for Stripe or Telegram configuration.'
       );
     }
+    if (!parsed.REDIS_URL || parsed.REDIS_URL.includes('replace_with_')) {
+      throw new Error(
+        'REDIS_URL (redis:// or rediss://) is required in production so rate limits, lockouts, and replay guards are shared across API instances.'
+      );
+    }
   }
 
   const resolvedCookieSecure = parsed.COOKIE_SECURE ?? parsed.NODE_ENV === 'production';
@@ -229,6 +245,8 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
     SUPABASE_PRIVATE_EVIDENCE_BUCKET: parsed.SUPABASE_PRIVATE_EVIDENCE_BUCKET,
     OPA_URL: parsed.OPA_URL,
     OPA_POLICY_PATH: parsed.OPA_POLICY_PATH,
+    REDIS_URL: parsed.REDIS_URL,
+    REDIS_KEY_PREFIX: parsed.REDIS_KEY_PREFIX,
     EQUIPMENT_TELEMETRY_SECRET: parsed.EQUIPMENT_TELEMETRY_SECRET,
     CRON_SECRET: parsed.CRON_SECRET,
     ALLOW_SYNTHETIC_TAX_RULES: allowSyntheticTaxRules,

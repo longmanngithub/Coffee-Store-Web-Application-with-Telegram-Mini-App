@@ -14,13 +14,13 @@ import {
   branchEquipmentStatus,
   branchIngredientStocks,
   productAvailabilityRestrictions
-} from '../db/domain2Schema.js';
+} from '../db/catalogRecipesSchema.js';
 import {
   inventoryItems,
   inventoryLocations,
   inventoryLots,
   merchantInventoryPolicies
-} from '../db/domain4Schema.js';
+} from '../db/inventoryProcurementSchema.js';
 import { computeRecipeIngredientRequirements } from './pricing.js';
 
 export interface UnifiedRestrictionInput {

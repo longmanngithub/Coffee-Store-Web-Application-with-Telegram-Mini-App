@@ -798,7 +798,7 @@ export const upsertBundleSchema = z.object({
         slotName: z.string().trim().min(1).max(100),
         minSelect: z.number().int().min(1).max(5).optional().default(1),
         maxSelect: z.number().int().min(1).max(5).optional().default(1),
-        sortOrder: z.number().int().min(0).max(100).optional().default(0),
+        sortOrder: z.number().int().min(0).max(100).optional(),
         items: z
           .array(
             z.object({
@@ -806,7 +806,7 @@ export const upsertBundleSchema = z.object({
               isDefault: z.boolean().optional().default(false),
               surchargeCents: z.number().int().min(0).max(100000).optional().default(0),
               allowModifiers: z.boolean().optional().default(true),
-              sortOrder: z.number().int().min(0).max(100).optional().default(0)
+              sortOrder: z.number().int().min(0).max(100).optional()
             })
           )
           .min(1)
@@ -1045,7 +1045,11 @@ export const createPosOrderSchema = z.object({
   pickupName: z.string().trim().min(1).max(80).default('Walk-in Guest'),
   contactPhone: phoneSchema.optional(),
   checkoutCurrency: z.enum(SUPPORTED_CURRENCIES).optional().default('USD'),
-  paymentMethod: z.enum(['cash', 'external_khqr', 'cutluy_khqr', 'unpaid_hold', 'sandbox_test']).default('cash'),
+  paymentMethod: z
+    .enum(['cash', 'external_khqr', 'cutluy_khqr', 'demo_payment', 'unpaid_hold', 'sandbox_test'])
+    .default('cash'),
+  cashReceivedCents: z.number().int().min(0).max(50_000_000).optional(),
+  cashReceivedMinor: z.number().int().min(0).max(500_000_000).optional(),
   externalReference: z.string().trim().max(120).optional(),
   registerSessionId: z.string().uuid().optional(),
   tipCents: z.number().int().min(0).max(50000).optional().default(0),

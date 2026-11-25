@@ -19,8 +19,8 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { merchantMemberships } from '../../db/domain1Schema.js';
-import { posRegisterSessions } from '../../db/domain3Schema.js';
+import { merchantMemberships } from '../../db/platformTenancySchema.js';
+import { posRegisterSessions } from '../../db/operationsPosSchema.js';
 import {
   staffKioskCredentials,
   staffKioskTerminals,
@@ -29,7 +29,7 @@ import {
   staffTimeEntryCorrections,
   staffTimePunches,
   staffTimesheets
-} from '../../db/domain6Schema.js';
+} from '../../db/staffOpsSchema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { hashPassword, hashToken, verifyPassword } from '../../lib/crypto.js';
 import {

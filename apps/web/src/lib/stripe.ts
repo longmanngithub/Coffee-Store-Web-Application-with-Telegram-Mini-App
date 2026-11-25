@@ -36,7 +36,13 @@ export function getStripePromise(): {
 
   if (!cachedPromise || cachedKey !== validation.key) {
     cachedKey = validation.key;
-    cachedPromise = loadStripe(validation.key);
+    cachedPromise = loadStripe(validation.key, {
+      developerTools: {
+        assistant: {
+          enabled: import.meta.env.DEV
+        }
+      }
+    });
   }
   return { validation, stripePromise: cachedPromise };
 }

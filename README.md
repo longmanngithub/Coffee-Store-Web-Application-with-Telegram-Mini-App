@@ -1,6 +1,6 @@
 # Kampot Coffee — Multi-Merchant SaaS Platform, Telegram Mini App & Staff Portal
 
-A full-stack specialty coffee & artisan bistro ordering, pickup, 55-branch delivery & OwnTracks logistics, inventory, loyalty, staff operations, reporting & intelligence, and multi-tenant SaaS platform anchored by **Kampot Coffee** (Phnom Penh, Kingdom of Cambodia) built as a TypeScript monorepo. A single React SPA adapts seamlessly between **Telegram Mini App** (iOS, Android, Desktop) and **Standalone Web**, backed by a **Fastify 5** modular monolith, **PostgreSQL 16 (Drizzle ORM)** with Row-Level Security (`0000`–`0026`), **Open Policy Agent (OPA WASM / Rego)** RBAC, **Better Auth**, dual payment gateways (**CutLuy Bakong KHQR** + **Stripe Sandbox**) plus staff-verified Cash/External QR with canonical cross-path settlements & atomic refund claims, **FEFO lot + persisted FIFO costing inventory**, **points/stamps & prepaid Drink Passes**, **branch scheduling, PIN/QR floor kiosks, external payroll exports, versioned SOP checklists & maintenance lockouts**, **55-branch delivery quoting, dispatcher queue, OwnTracks HTTP live tracking & single-use PIN handoff**, **server-side reporting, reconciliation, FIFO cost coverage & comparable-weekday forecasting**, **Server-Sent Events (SSE)** live order & branch availability updates, **Supabase Storage** (`sharp` WebP pipeline + private evidence storage), **Telegram Bot commands**, and **Gmail SMTP** transactional emails.
+A full-stack specialty coffee & artisan bistro ordering, pickup, 55-branch delivery & OwnTracks logistics, inventory, loyalty, staff operations, reporting & intelligence, and multi-tenant SaaS platform anchored by **Kampot Coffee** (Phnom Penh, Kingdom of Cambodia) built as a TypeScript monorepo. A single React SPA adapts seamlessly between **Telegram Mini App** (iOS, Android, Desktop) and **Standalone Web**, backed by a **Fastify 5** modular monolith, **PostgreSQL 16 (Drizzle ORM)** with Row-Level Security (`0000`–`0027`), **Redis 7 / Valkey** shared rate-limit/lockout/replay-guard store and a durable PostgreSQL notification outbox worker (`FOR UPDATE SKIP LOCKED`), **Open Policy Agent (OPA WASM / Rego)** RBAC, **Better Auth**, dual payment gateways (**CutLuy Bakong KHQR** + **Stripe Sandbox**) plus staff-verified Cash/External QR with canonical cross-path settlements & atomic refund claims, **FEFO lot + persisted FIFO costing inventory**, **points/stamps & prepaid Drink Passes**, **branch scheduling, PIN/QR floor kiosks, external payroll exports, versioned SOP checklists & maintenance lockouts**, **55-branch delivery quoting, dispatcher queue, OwnTracks HTTP live tracking & single-use PIN handoff**, **server-side reporting, reconciliation, FIFO cost coverage & comparable-weekday forecasting**, **Server-Sent Events (SSE)** live order & branch availability updates, **Supabase Storage** (`sharp` WebP pipeline + private evidence storage), **Telegram Bot commands**, and **Gmail SMTP** transactional emails.
 
 ---
 
@@ -40,7 +40,7 @@ A full-stack specialty coffee & artisan bistro ordering, pickup, 55-branch deliv
 | Layer                          | Technologies                                                                                                                                                                                                                                       |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Frontend (`apps/web`)**      | React 19, TypeScript, Vite 6, Tailwind CSS 4, React Router 7, TanStack Query 5, Radix UI, Stripe Elements (`@stripe/react-stripe-js`), MapLibre GL JS + OpenFreeMap, Better Auth client, Fuse.js, PapaParse, `@dnd-kit`, DOMPurify, Lucide Icons   |
-| **Backend (`apps/api`)**       | Fastify 5, TypeScript, Drizzle ORM, PostgreSQL 16 (`pg` + `pg_trgm`), `@open-policy-agent/opa-wasm` + Rego, Better Auth, Stripe Node SDK, CutLuy KHQR HTTP client & HMAC verifier, `sharp`, Nodemailer (Gmail SMTP), Zod, Helmet, CORS, Rate Limit |
+| **Backend (`apps/api`)**       | Fastify 5, TypeScript, Drizzle ORM, PostgreSQL 16 (`pg` + `pg_trgm`), Redis 7 / Valkey (`ioredis`), `@open-policy-agent/opa-wasm` + Rego, Better Auth, Stripe Node SDK, CutLuy KHQR HTTP client & HMAC verifier, `sharp`, Nodemailer (Gmail SMTP), Zod, Helmet, CORS, Rate Limit |
 | **Shared (`packages/shared`)** | Shared Zod schemas, API DTO types, OPA RBAC permission catalog/tree/implications (`rbac.ts`), EN/KM i18n (`i18n.ts`), integer money/KHR conversion (`money.ts`), password policy (`passwordPolicy.ts`), ETA estimators (`eta.ts`)                  |
 | **Storage & Hosting**          | Supabase PostgreSQL (RLS-protected multi-tenant schema) & Supabase Storage (`drink-images` bucket), Vercel (`vercel.json` + serverless `api/index.mjs`), GitHub Actions CI/CD                                                                      |
 | **Testing**                    | Vitest, Testing Library (`jsdom`), Fastify `inject()` against real PostgreSQL (`coffee_test`), Playwright E2E                                                                                                                                      |
@@ -58,12 +58,13 @@ telegram-bot/
 ├── apps/
 │   ├── api/                       # Fastify 5 REST API, SSE hub, OPA RBAC, Drizzle schema, migrations & seeders
 │   │   ├── src/
-│   │   │   ├── config/            # Zod env validation + Stripe Sandbox & OPA config guards
-│   │   │   ├── db/                # schemas (core, domain1–6, domain8Delivery), migrations 0000–0026, seeders & grantPlatformOperator
-│   │   │   ├── lib/               # Better Auth setup, email (SMTP), Supabase Storage + sharp WebP + private evidence storage, pricing & availability calc, crypto, errors
+│   │   │   ├── config/            # Zod env validation + Stripe Sandbox, Redis & OPA config guards
+│   │   │   ├── db/                # schemas (core, platformTenancy, catalogRecipes, operationsPos, inventoryProcurement, loyaltyPasses, staffOps, deliveryLogistics), migrations 0000–0027, seeders & grantPlatformOperator
+│   │   │   ├── lib/               # Better Auth setup, Redis/Memory rateLimitStore, email (SMTP), Supabase Storage + sharp WebP + private evidence storage, pricing & availability calc, crypto, errors
 │   │   │   ├── middleware/        # Customer/Staff auth, CORS/Origin CSRF checks
-│   │   │   └── modules/           # access (OPA), audit, auth, cart, catalog, delivery, entitlements, favorites, inventory, loyalty, media, notifications, orders, payments, platform, privacy, realtime, reporting, staff, staffOps, store, storefront, telegram, tenancy
-│   │   ├── src/scripts/           # expireUnpaidOrders.ts & rehearseDeliveryLoad.ts CLIs
+│   │   │   └── modules/           # access (OPA), audit, auth, cart, catalog, delivery, entitlements, favorites, inventory, loyalty, media, notifications (outbox + worker), ops, orders, payments, platform, privacy, realtime, reporting, staff, staffOps, store, storefront, telegram, tenancy
+│   │   │   └── worker.ts          # Bounded PostgreSQL notification outbox worker entrypoint
+│   │   ├── src/scripts/           # expireUnpaidOrders.ts, rehearseDeliveryLoad.ts & rehearseProductionConcurrency.ts CLIs
 │   │   └── test/                  # Unit & real PostgreSQL integration tests
 │   └── web/                       # Shared React + Vite SPA (Telegram Mini App + Web + Staff + Platform Console)
 │       ├── public/assets/         # Brand SVG logos and static asset drop-in guide
@@ -139,6 +140,7 @@ See [`.env.example`](.env.example) for the complete template.
 | `PORT` / `NODE_ENV`                                                      | API        | Server port (default `3001`) and environment (`development`, `test`, `production`).                                                            |
 | `DATABASE_URL`                                                           | API        | PostgreSQL connection string (local Docker or Supabase Transaction/Session Pooler).                                                            |
 | `TEST_DATABASE_URL`                                                      | Test       | PostgreSQL connection string for integration tests (`coffee_test`).                                                                            |
+| `REDIS_URL` / `REDIS_KEY_PREFIX`                                         | API        | Shared Redis / Valkey URL (**required in production**, local Docker `redis://localhost:6379`) and SHA-256 key prefix (`kampot:rl` default) for shared rate limits, auth lockouts, and replay guards. |
 | `FRONTEND_ORIGIN`                                                        | API        | Comma-separated allowed CORS/Origin values (Vercel URLs auto-appended in `env.ts`).                                                            |
 | `COOKIE_SECURE`                                                          | API        | `false` for local HTTP; `true` for HTTPS deployments (auto-enabled in `production`).                                                           |
 | `BETTER_AUTH_SECRET` / `BETTER_AUTH_URL`                                 | API        | `>=32` char secret (**required in production**) and canonical app origin (omit URL on Vercel previews).                                        |
@@ -155,7 +157,8 @@ See [`.env.example`](.env.example) for the complete template.
 | `SUPABASE_PRIVATE_EVIDENCE_BUCKET`                                       | API        | Optional dedicated **non-public** bucket for private checklist evidence (falls back to PostgreSQL `db_private` when unset; never reuses catalog bucket). |
 | `ACTIVE_MERCHANT_SLUG`                                                   | API        | Single-business deployment lock (`kampot-coffee` default).                                                                                     |
 | `EQUIPMENT_TELEMETRY_SECRET`                                             | API        | Optional shared secret for `X-Equipment-Telemetry-Token` device telemetry webhook auth.                                                        |
-| `CRON_SECRET`                                                            | API        | Bearer / `x-cron-secret` token protecting `/api/internal/cron/expire-unpaid-orders`, `/api/internal/cron/staff-ops-checklists`, and `/api/internal/cron/cleanup-delivery-locations`. |
+| `CRON_SECRET`                                                            | API        | Bearer / `x-cron-secret` token protecting `/api/internal/cron/expire-unpaid-orders`, `/api/internal/cron/staff-ops-checklists`, `/api/internal/cron/cleanup-delivery-locations`, and `/api/internal/cron/process-notifications`. |
+| `NOTIFICATION_WORKER_CONCURRENCY` / `NOTIFICATION_WORKER_BATCH_SIZE` / `NOTIFICATION_WORKER_LEASE_SECONDS` / `NOTIFICATION_WORKER_POLL_INTERVAL_MS` / `NOTIFICATION_WORKER_MAX_ATTEMPTS` | Worker | Bounded PostgreSQL notification outbox worker tuning (default concurrency `4`, batch `25`, lease `60s`, poll `2000ms`, max attempts `6`). |
 | `ALLOW_SYNTHETIC_TAX_RULES`                                              | API        | Staging synthetic tax toggle (defaults `true` in dev/test, `false` in `production`).                                                           |
 | `ALLOW_STAGING_LOYALTY_RULES`                                            | API        | Staging loyalty & drink-pass promotion toggle (defaults `true` in dev/test, `false` in `production`).                                          |
 | `ALLOW_STAGING_STAFF_OPS_RULES`                                          | API        | Staging staff operations & payroll fixture toggle (defaults `true` in dev/test, `false` in `production`).                                      |
@@ -173,14 +176,16 @@ See [`.env.example`](.env.example) for the complete template.
 | `pnpm dev`                                          | Run `@coffee/api` and `@coffee/web` concurrently                                                                                            |
 | `pnpm dev:api`                                      | Run Fastify API with hot reload (`tsx watch`)                                                                                               |
 | `pnpm dev:web`                                      | Run Vite dev server                                                                                                                         |
-| `pnpm build`                                        | Build `@coffee/shared`, `@coffee/api` (`server.js` + `vercel.js`), and `@coffee/web`                                                        |
+| `pnpm --filter @coffee/api worker`                  | Run the standalone bounded PostgreSQL notification outbox worker (`src/worker.ts`)                                                          |
+| `pnpm build`                                        | Build `@coffee/shared`, `@coffee/api` (`server.js`, `vercel.js`, `worker.js`), and `@coffee/web`                                            |
 | `pnpm typecheck`                                    | Run TypeScript typechecking across all workspace packages                                                                                   |
-| `pnpm test`                                         | Run backend unit/PostgreSQL integration tests (20 files, 144 tests) and frontend tests (16 files, 75 tests)                                 |
+| `pnpm test`                                         | Run backend unit/PostgreSQL/Redis integration tests (24 files, 171 tests) and frontend tests (21 files, 79 tests)                           |
 | `pnpm --filter @coffee/web test:e2e`                | Run Playwright full-stack E2E tests                                                                                                         |
 | `pnpm db:generate`                                  | Generate Drizzle SQL migrations from schema files                                                                                           |
-| `pnpm db:migrate`                                   | Apply pending database migrations (`0000`–`0026`; shared/live DB `0018`–`0026` pending separate approval)                                     |
+| `pnpm db:migrate`                                   | Apply pending database migrations (`0000`–`0027`; shared/live DB `0018`–`0027` pending separate approval)                                     |
 | `pnpm db:seed`                                      | Seed store settings, 55 branches, 13 categories, 160 items, realistic inventory/recipes, loyalty/pass defaults, SaaS plans & staff accounts |
 | `pnpm --filter @coffee/api expire-unpaid --dry-run` | Preview or clean up abandoned unpaid checkout stock & loyalty reservations                                                                  |
+| `pnpm --filter @coffee/api exec tsx src/scripts/rehearseProductionConcurrency.ts` | Run the multi-instance API + PostgreSQL + Redis concurrency & outbox drain rehearsal against `coffee_test`   |
 | `pnpm db:seed-images`                               | Bulk-upload images from `apps/api/src/db/seed-assets/{drinks,foods,banners}/` to Supabase Storage or PostgreSQL                             |
 | `pnpm telegram:setup`                               | Register all 8 Telegram bot commands, Mini App chat menu button, and webhook                                                                |
 
@@ -188,19 +193,20 @@ See [`.env.example`](.env.example) for the complete template.
 
 ## Deployment & CI/CD
 
-The repository includes [`vercel.json`](vercel.json) and [`api/index.mjs`](api/index.mjs) for single-origin deployment on Vercel (serving `apps/web/dist` as static assets and routing `/api/*` to the compiled Fastify serverless handler with `bodyParser: false`), alongside [`.github/workflows/ci.yml`](.github/workflows/ci.yml) which runs typecheck, build, and real PostgreSQL integration tests before deploying prebuilt artifacts to Vercel Production.
+The repository includes [`vercel.json`](vercel.json) and [`api/index.mjs`](api/index.mjs) for single-origin deployment on Vercel (serving `apps/web/dist` as static assets and routing `/api/*` to the compiled Fastify serverless handler with `bodyParser: false`), alongside [`.github/workflows/ci.yml`](.github/workflows/ci.yml) which runs typecheck, build, and real PostgreSQL integration tests before deploying prebuilt artifacts to Vercel Production. Multi-instance deployments require shared **Redis / Valkey** (`REDIS_URL`) and running the notification outbox worker (`apps/api/dist/worker.js`) alongside scheduled internal cron invocations (`CRON_SECRET`).
 
-For full production build steps, Supabase Storage/Postgres setup, hosting trade-offs, and webhook configuration, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+For full production build steps, Redis/Valkey & worker setup, Supabase Storage/Postgres setup, hosting trade-offs, backup/restore drills, and webhook configuration, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md).
 
 ---
 
 ## Documentation, License & Legal
 
-- [Architecture](docs/ARCHITECTURE.md) — System diagrams, multi-tenant schema, OPA RBAC, auth/linking sequences, and payment ledger
+- [Architecture](docs/ARCHITECTURE.md) — System diagrams, multi-tenant schema, OPA RBAC, Redis shared rate limits, durable PG outbox worker, auth/linking sequences, and payment ledger
 - [Domain Glossary](GLOSSARY.md) — Ubiquitous terminology for Platform Operators, Merchants, Memberships, and Payment Verification
 - [Design System](docs/DESIGN_SYSTEM.md) — Visual tokens, animations, typography, and component architecture
-- [Deployment Guide](docs/DEPLOYMENT.md) — Local setup, asset seeding, Supabase/Vercel hosting, CI/CD, and webhook setup
-- [Testing Checklist](docs/TESTING_CHECKLIST.md) — Automated unit/integration coverage, Playwright E2E, and manual checks
+- [Deployment Guide](docs/DEPLOYMENT.md) — Local setup, asset seeding, Supabase/Vercel/Redis hosting, CI/CD, and webhook setup
+- [Operations Runbook](docs/OPERATIONS_RUNBOOK.md) — Redis/Valkey configuration, notification worker runtime, scheduler SLAs, diagnostics, failed-job recovery, and PostgreSQL backup/restore verification
+- [Testing Checklist](docs/TESTING_CHECKLIST.md) — Automated unit/integration coverage, multi-instance load rehearsals, Playwright E2E, and manual checks
 - [Reporting Metric Definitions](docs/REPORTING_METRICS.md) — Metric sources, ICT business-day boundaries, formulas, exclusions, FIFO margin coverage rules, and permissions
 - [Apple Design Audit](docs/APPLE_DESIGN_AUDIT.md) — Post-implementation HIG and accessibility audit notes
 - [Decision Log](docs/DECISION_LOG.md) — Chronological record of product and architectural decisions

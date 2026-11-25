@@ -40,7 +40,7 @@ import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.j
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
-import { FreshnessBadge, OrderDeliveryMap } from './OrderDeliveryMap.js';
+import { OrderDeliveryMap } from './OrderDeliveryMap.js';
 import { OrderPickupMap } from './OrderPickupMap.js';
 import { OrderStatusRing } from './OrderStatusArtwork.js';
 import { ReorderActionButton } from './ReorderAction.js';
@@ -82,18 +82,100 @@ function getStatusCardCopy(
   remainingMinutes: number,
   orderNumber: string,
   updatedAt: string,
-  cancelReason: string | null
+  cancelReason: string | null,
+  delivery?: {
+    isDeliveryOrder: boolean;
+    deliveryStatus: string | null;
+    driverFirstName?: string | null;
+    vehicleLabel?: string | null;
+    dropoffLabel?: string | null;
+    failureReason?: string | null;
+  }
 ): { primary: string; title: string; subtitle: string } {
   const minLow = Math.max(1, remainingMinutes);
   const minHigh = minLow + 3;
 
+  if (status === 'pending_payment') {
+    return {
+      primary: 'Pay now',
+      title: 'Awaiting payment',
+      subtitle: 'Complete payment so our baristas receive your cup ticket.'
+    };
+  }
+
+  if (status === 'canceled') {
+    return {
+      primary: 'Canceled',
+      title: 'Order canceled',
+      subtitle: cancelReason ?? 'This order was canceled.'
+    };
+  }
+
+  if (delivery?.isDeliveryOrder) {
+    const driverText = delivery.driverFirstName
+      ? `${delivery.driverFirstName}${delivery.vehicleLabel ? ` · ${delivery.vehicleLabel}` : ''}`
+      : 'your courier';
+    const destText = delivery.dropoffLabel || 'your dropoff pin';
+
+    switch (delivery.deliveryStatus) {
+      case 'delivered':
+        return {
+          primary: 'Delivered',
+          title: `Completed at ${formatShortTime(updatedAt)}`,
+          subtitle: `Delivered to ${destText}. Enjoy your coffee!`
+        };
+      case 'arrived':
+        return {
+          primary: 'Arriving now',
+          title: 'Driver is outside',
+          subtitle: `${driverText} is at ${destText}. Share your delivery PIN to collect.`
+        };
+      case 'en_route':
+        return {
+          primary: `${minLow} — ${minHigh} mins`,
+          title: 'On the way to you',
+          subtitle: `${driverText} is heading toward ${destText}.`
+        };
+      case 'collected':
+        return {
+          primary: `${minLow} — ${minHigh} mins`,
+          title: 'Picked up by driver',
+          subtitle: `${driverText} collected #${orderNumber} from the branch.`
+        };
+      case 'assigned':
+        return {
+          primary: `${minLow} — ${minHigh} mins`,
+          title: 'Driver assigned',
+          subtitle: `${driverText} is heading to the branch to collect #${orderNumber}.`
+        };
+      case 'failed_attempt':
+      case 'redelivery_scheduled':
+      case 'returning_to_branch':
+      case 'returned_to_branch':
+        return {
+          primary: delivery.deliveryStatus.replace(/_/g, ' '),
+          title: 'Delivery update',
+          subtitle:
+            delivery.failureReason ??
+            'Contact the store or check your delivery PIN for handoff instructions.'
+        };
+      case 'pending_dispatch':
+      default:
+        return status === 'preparing'
+          ? {
+              primary: `${minLow} — ${minHigh} mins`,
+              title: 'Preparing for delivery',
+              subtitle: `Our baristas are crafting #${orderNumber}; dispatch begins once ready.`
+            }
+          : {
+              primary: `${minLow} — ${minHigh} mins`,
+              title: 'Order confirmed · Awaiting dispatch',
+              subtitle: `Queued for preparation & delivery to ${destText}.`
+            };
+    }
+  }
+
   switch (status) {
-    case 'pending_payment':
-      return {
-        primary: 'Pay now',
-        title: 'Awaiting payment',
-        subtitle: 'Complete payment so our baristas receive your cup ticket.'
-      };
     case 'paid':
       return {
         primary: `${minLow} — ${minHigh} mins`,
@@ -117,12 +199,6 @@ function getStatusCardCopy(
         primary: 'Picked up',
         title: `Completed at ${formatShortTime(updatedAt)}`,
         subtitle: 'Thank you for ordering from Kampot Coffee!'
-      };
-    case 'canceled':
-      return {
-        primary: 'Canceled',
-        title: 'Order canceled',
-        subtitle: cancelReason ?? 'This order was canceled.'
       };
   }
 }
@@ -254,6 +330,9 @@ export function OrderDetailPage() {
     }
   }, [justPlaced, orderQuery.data?.id]);
 
+  const mobileSheetTopOffset =
+    isDeliveryOrder && deliveryTrackingQuery.data ? 116 : SHEET_TOP_OFFSET;
+
   // Compute max downward travel on mobile so the status card peeks cleanly above the bottom safe area (and floating pickup bar when ready)
   const computeCollapseTravelPx = useCallback(() => {
     const h =
@@ -262,9 +341,9 @@ export function OrderDetailPage() {
     const headerH = dragHeaderRef.current?.offsetHeight ?? 180;
     const bottomSafe = Math.max(safeArea.bottom, 16);
     const readyBarOffset =
-      orderQuery.data?.status === 'ready_for_pickup' ? 84 : 14;
-    return Math.max(120, h - SHEET_TOP_OFFSET - headerH - bottomSafe - readyBarOffset);
-  }, [orderQuery.data?.status, safeArea.bottom, safeArea.top]);
+      !isDeliveryOrder && orderQuery.data?.status === 'ready_for_pickup' ? 84 : 14;
+    return Math.max(120, h - mobileSheetTopOffset - headerH - bottomSafe - readyBarOffset);
+  }, [isDeliveryOrder, mobileSheetTopOffset, orderQuery.data?.status, safeArea.bottom, safeArea.top]);
 
   useLayoutEffect(() => {
     if (isDesktop) return;
@@ -451,12 +530,26 @@ export function OrderDetailPage() {
   const latestBaristaAlert =
     baristaAlerts.length > 0 ? baristaAlerts[baristaAlerts.length - 1] : null;
 
+  const rawDeliveryStatus =
+    order.deliveryAssignment?.status ?? order.deliveryStatus ?? (order.status === 'completed' ? 'delivered' : 'pending_dispatch');
+  const deliveryDropoffSummary = order.deliveryAddressSnapshot
+    ? `${order.deliveryAddressSnapshot.label} — ${order.deliveryAddressSnapshot.addressLine}`
+    : null;
+
   const cardCopy = getStatusCardCopy(
     order.status,
     remainingMinutes,
     order.orderNumber,
     order.updatedAt,
-    order.cancelReason
+    order.cancelReason,
+    {
+      isDeliveryOrder,
+      deliveryStatus: rawDeliveryStatus,
+      driverFirstName: deliveryTrackingQuery.data?.driverFirstName ?? null,
+      vehicleLabel: deliveryTrackingQuery.data?.vehicleLabel ?? null,
+      dropoffLabel: deliveryDropoffSummary,
+      failureReason: order.deliveryAssignment?.failureReason ?? null
+    }
   );
   const placedDateLabel = formatOrderDate(order.paidAt ?? order.createdAt);
   const receiptSummary = computeOrderReceiptSummary(order);
@@ -479,7 +572,10 @@ export function OrderDetailPage() {
           : '0 10px 28px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06)'
       }}
     >
-      <div key={order.status} className="animate-section-reveal min-w-0 flex-1">
+      <div
+        key={`${order.status}:${isDeliveryOrder ? rawDeliveryStatus : 'pickup'}`}
+        className="animate-section-reveal min-w-0 flex-1"
+      >
         <div className="font-display tabular-nums text-[1.625rem] font-extrabold leading-[1.1] tracking-tight sm:text-[1.875rem]">
           {cardCopy.primary}
         </div>
@@ -489,7 +585,7 @@ export function OrderDetailPage() {
             color:
               order.status === 'canceled'
                 ? 'var(--signal-danger)'
-                : order.status === 'ready_for_pickup'
+                : order.status === 'ready_for_pickup' || rawDeliveryStatus === 'delivered'
                   ? 'var(--signal-ready)'
                   : 'var(--text-primary)'
           }}
@@ -504,7 +600,11 @@ export function OrderDetailPage() {
         </p>
       </div>
 
-      <OrderStatusRing status={order.status} />
+      <OrderStatusRing
+        status={order.status}
+        isDelivery={isDeliveryOrder}
+        deliveryStatus={rawDeliveryStatus}
+      />
     </div>
   );
 
@@ -599,100 +699,6 @@ export function OrderDetailPage() {
               </svg>
             ) : null}
           </div>
-        </section>
-      ) : null}
-
-      {/* Delivery Status Timeline & Live Driver Info */}
-      {isDeliveryOrder ? (
-        <section
-          aria-label="Delivery status timeline"
-          className="surface-card rounded-[20px] border p-4 space-y-3"
-          style={{ borderColor: 'var(--border-subtle)' }}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[0.875rem] font-bold">
-              Delivery Progress
-            </span>
-            {deliveryTrackingQuery.data ? (
-              <FreshnessBadge
-                freshnessState={deliveryTrackingQuery.data.freshnessState}
-                lastUpdatedAt={deliveryTrackingQuery.data.lastUpdatedAt}
-              />
-            ) : null}
-          </div>
-          <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
-            {(['pending_dispatch', 'assigned', 'collected', 'en_route', 'arrived', 'delivered'] as const).map(
-              (step) => {
-                const stepOrder = ['pending_dispatch', 'assigned', 'collected', 'en_route', 'arrived', 'delivered'];
-                const currentIdx = stepOrder.indexOf(
-                  order.deliveryAssignment?.status ?? order.deliveryStatus ?? 'pending_dispatch'
-                );
-                const myIdx = stepOrder.indexOf(step);
-                const reached = currentIdx >= myIdx;
-                return (
-                  <div
-                    key={step}
-                    className="rounded-xl border px-2 py-1.5 text-center text-[0.6875rem] font-semibold capitalize"
-                    style={{
-                      backgroundColor: reached ? 'var(--accent-tint)' : 'var(--bg-subtle)',
-                      borderColor: reached ? 'var(--accent-primary)' : 'var(--border-subtle)',
-                      color: reached ? 'var(--accent-primary)' : 'var(--text-secondary)'
-                    }}
-                  >
-                    {step.replace(/_/g, ' ')}
-                  </div>
-                );
-              }
-            )}
-          </div>
-          {order.deliveryAssignment &&
-          ['failed_attempt', 'redelivery_scheduled', 'returning_to_branch', 'returned_to_branch'].includes(
-            order.deliveryAssignment.status
-          ) ? (
-            <div
-              role="status"
-              className="rounded-xl border p-2.5 text-[0.8125rem] font-medium"
-              style={{
-                borderColor: 'var(--signal-preparing)',
-                backgroundColor: 'var(--bg-subtle)',
-                color: 'var(--signal-preparing)'
-              }}
-            >
-              Delivery status: {order.deliveryAssignment.status.replace(/_/g, ' ')}
-              {order.deliveryAssignment.failureReason
-                ? ` — ${order.deliveryAssignment.failureReason}`
-                : ''}
-            </div>
-          ) : null}
-          {deliveryTrackingQuery.data?.driverFirstName ? (
-            <div className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-              Driver: <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{deliveryTrackingQuery.data.driverFirstName}</span>
-              {deliveryTrackingQuery.data.vehicleLabel
-                ? ` · ${deliveryTrackingQuery.data.vehicleLabel}`
-                : ''}
-            </div>
-          ) : (
-            <p className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-              {deliveryTrackingQuery.data && !deliveryTrackingQuery.data.trackingActive
-                ? 'Live driver map position is shown only while a driver assignment is active.'
-                : 'Awaiting driver dispatch from the preparing branch.'}
-            </p>
-          )}
-          {order.deliveryAddressSnapshot ? (
-            <div className="rounded-xl p-2.5 text-[0.8125rem]" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-              <div className="font-semibold">
-                Dropoff: {order.deliveryAddressSnapshot.label} — {order.deliveryAddressSnapshot.addressLine}
-              </div>
-              {order.deliveryAddressSnapshot.landmark ? (
-                <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                  Landmark: {order.deliveryAddressSnapshot.landmark}
-                </div>
-              ) : null}
-              <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                {order.deliveryAddressSnapshot.feeRuleDescription} ({order.deliveryAddressSnapshot.distanceKm.toFixed(2)} km straight-line)
-              </div>
-            </div>
-          ) : null}
         </section>
       ) : null}
 
@@ -874,8 +880,73 @@ export function OrderDetailPage() {
               </dd>
             </div>
 
-            {/* Pickup address row with expandable More toggle */}
-            {branchAddress ? (
+            {/* Delivery / Pickup address row with expandable More toggle */}
+            {isDeliveryOrder && order.deliveryAddressSnapshot ? (
+              <div className="space-y-1.5">
+                <div className="flex items-start justify-between gap-4">
+                  <dt className="shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                    Delivery address
+                  </dt>
+                  <dd className="min-w-0 text-right">
+                    <span
+                      className={addressExpanded ? 'block font-medium' : 'block truncate font-medium'}
+                    >
+                      {order.deliveryAddressSnapshot.label} — {order.deliveryAddressSnapshot.addressLine}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAddressExpanded((v) => !v)}
+                      className="mt-0.5 inline-flex items-center gap-1 text-[0.8125rem] font-bold cursor-pointer"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <span>{addressExpanded ? 'Less' : 'More'}</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform duration-200 ${addressExpanded ? 'rotate-180' : ''}`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </dd>
+                </div>
+
+                <div
+                  className="grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
+                  style={{
+                    gridTemplateRows: addressExpanded ? '1fr' : '0fr',
+                    opacity: addressExpanded ? 1 : 0
+                  }}
+                >
+                  <div className="overflow-hidden">
+                    <div
+                      className="mt-1 space-y-1.5 rounded-2xl p-3 text-[0.8125rem]"
+                      style={{ backgroundColor: 'var(--bg-subtle)' }}
+                    >
+                      {order.deliveryAddressSnapshot.landmark ? (
+                        <div style={{ color: 'var(--text-secondary)' }}>
+                          Landmark: {order.deliveryAddressSnapshot.landmark}
+                        </div>
+                      ) : null}
+                      {order.deliveryAddressSnapshot.deliveryInstructions ? (
+                        <div style={{ color: 'var(--text-secondary)' }}>
+                          Instructions: {order.deliveryAddressSnapshot.deliveryInstructions}
+                        </div>
+                      ) : null}
+                      <div style={{ color: 'var(--text-secondary)' }}>
+                        {order.deliveryAddressSnapshot.feeRuleDescription} (
+                        {order.deliveryAddressSnapshot.distanceKm.toFixed(2)} km straight-line)
+                      </div>
+                      {deliveryTrackingQuery.data?.driverFirstName ? (
+                        <div style={{ color: 'var(--text-primary)' }} className="font-medium">
+                          Courier: {deliveryTrackingQuery.data.driverFirstName}
+                          {deliveryTrackingQuery.data.vehicleLabel
+                            ? ` · ${deliveryTrackingQuery.data.vehicleLabel}`
+                            : ''}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : branchAddress ? (
               <div className="space-y-1.5">
                 <div className="flex items-start justify-between gap-4">
                   <dt className="shrink-0" style={{ color: 'var(--text-secondary)' }}>
@@ -959,25 +1030,29 @@ export function OrderDetailPage() {
               </div>
             ) : null}
 
-            {/* Pickup for */}
+            {/* Deliver to / Pickup for */}
             <div className="flex items-baseline justify-between gap-4">
-              <dt style={{ color: 'var(--text-secondary)' }}>Pickup for</dt>
+              <dt style={{ color: 'var(--text-secondary)' }}>
+                {isDeliveryOrder ? 'Deliver to' : 'Pickup for'}
+              </dt>
               <dd className="text-right font-medium">
-                {order.pickupName} · <span className="tabular-nums">{placedDateLabel}</span>
+                {(isDeliveryOrder ? order.deliveryAddressSnapshot?.recipientName : null) || order.pickupName} ·{' '}
+                <span className="tabular-nums">{placedDateLabel}</span>
               </dd>
             </div>
 
+            {/* Contact phone */}
             {order.contactPhone ? (
-              <div className="flex items-baseline justify-between gap-4">
-                <dt style={{ color: 'var(--text-secondary)' }}>Contact phone</dt>
-                <dd className="tabular-nums text-right font-medium">{order.contactPhone}</dd>
+              <div className="flex min-w-0 items-baseline justify-between gap-3">
+                <dt className="shrink-0" style={{ color: 'var(--text-secondary)' }}>Contact phone</dt>
+                <dd className="min-w-0 truncate tabular-nums text-right font-medium">{order.contactPhone}</dd>
               </div>
             ) : null}
 
             {isDeliveryOrder ? (
-              <div className="flex items-baseline justify-between gap-4">
-                <dt style={{ color: 'var(--text-secondary)' }}>{t('delivery.fee')}</dt>
-                <dd className="tabular-nums text-right font-medium">
+              <div className="flex min-w-0 items-baseline justify-between gap-3">
+                <dt className="shrink-0" style={{ color: 'var(--text-secondary)' }}>{t('delivery.fee')}</dt>
+                <dd className="shrink-0 tabular-nums text-right font-medium">
                   {receiptSummary.deliveryFeeCents > 0
                     ? formatUsdCents(receiptSummary.deliveryFeeCents)
                     : 'Free ($0.00)'}
@@ -986,9 +1061,9 @@ export function OrderDetailPage() {
             ) : null}
 
             {/* Total (incl. tax) */}
-            <div className="flex items-baseline justify-between gap-4 pt-1">
-              <dt style={{ color: 'var(--text-secondary)' }}>Total (incl. tax)</dt>
-              <dd className="tabular-nums text-[0.9375rem] font-extrabold">
+            <div className="flex min-w-0 items-baseline justify-between gap-3 pt-1">
+              <dt className="shrink-0" style={{ color: 'var(--text-secondary)' }}>Total (incl. tax)</dt>
+              <dd className="shrink-0 tabular-nums text-[0.9375rem] font-extrabold">
                 {formatUsdCents(receiptSummary.netTotalCents)}
                 {receiptSummary.checkoutCurrency === 'KHR' && receiptSummary.khrTotalRiel !== null
                   ? ` (${formatMoney(receiptSummary.khrTotalRiel, 'KHR')})`
@@ -1167,9 +1242,15 @@ export function OrderDetailPage() {
                     </div>
                   ) : null}
                   <div className="flex items-center justify-between">
-                    <span style={{ color: 'var(--text-secondary)' }}>Pickup fee</span>
-                    <span className="font-semibold" style={{ color: 'var(--accent-primary)' }}>
-                      Free
+                    <span style={{ color: 'var(--text-secondary)' }}>
+                      {isDeliveryOrder ? 'Delivery fee' : 'Pickup fee'}
+                    </span>
+                    <span className="tabular-nums font-semibold" style={{ color: 'var(--accent-primary)' }}>
+                      {isDeliveryOrder
+                        ? receiptSummary.deliveryFeeCents > 0
+                          ? formatUsdCents(receiptSummary.deliveryFeeCents)
+                          : 'Free'
+                        : 'Free'}
                     </span>
                   </div>
                   <div
@@ -1188,18 +1269,18 @@ export function OrderDetailPage() {
 
                 {/* Paid With Strip */}
                 <div
-                  className="mt-3.5 flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 text-[0.8125rem]"
+                  className="mt-3.5 flex min-w-0 items-center justify-between gap-2 rounded-2xl px-3.5 py-3 text-[0.8125rem]"
                   style={{ backgroundColor: 'var(--bg-subtle)' }}
                 >
-                  <div className="flex items-center gap-2 font-semibold">
+                  <div className="flex min-w-0 items-center gap-2 font-semibold">
                     <CreditCard
                       className="h-4 w-4 shrink-0"
                       style={{ color: 'var(--text-secondary)' }}
                       aria-hidden="true"
                     />
-                    <span>{paymentStripLabel}</span>
+                    <span className="truncate">{paymentStripLabel}</span>
                   </div>
-                  <span className="tabular-nums font-bold">
+                  <span className="shrink-0 tabular-nums font-bold">
                     {formatUsdCents(receiptSummary.netTotalCents)}
                     {receiptSummary.checkoutCurrency === 'KHR' && receiptSummary.khrTotalRiel !== null
                       ? ` (${formatMoney(receiptSummary.khrTotalRiel, 'KHR')})`
@@ -1213,20 +1294,8 @@ export function OrderDetailPage() {
       </section>
 
       {/* Order Again CTA */}
-      <div className="space-y-2.5 pt-1">
-        <ReorderActionButton order={order} />
-        <Link
-          to={buildMerchantPath('/', getActiveMerchantSlug())}
-          className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full border px-5 py-2.5 text-[0.9375rem] font-semibold transition-colors hover:opacity-90"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-subtle)',
-            color: 'var(--text-primary)'
-          }}
-        >
-          <Coffee className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
-          <span>Order again from Menu</span>
-        </Link>
+      <div className="w-full pt-1">
+        <ReorderActionButton order={order} fullWidth />
       </div>
     </div>
   );
@@ -1316,6 +1385,7 @@ export function OrderDetailPage() {
               <OrderDeliveryMap
                 tracking={deliveryTrackingQuery.data}
                 refreshing={deliveryTrackingQuery.isFetching}
+                overlayTopClass="left-5 top-5"
                 onManualRefresh={() => void deliveryTrackingQuery.refetch()}
               />
             ) : hasMapCoords && matchedBranch ? (
@@ -1446,6 +1516,7 @@ export function OrderDetailPage() {
               <OrderDeliveryMap
                 tracking={deliveryTrackingQuery.data}
                 refreshing={deliveryTrackingQuery.isFetching}
+                overlayTopClass="left-4 top-[64px]"
                 onManualRefresh={() => void deliveryTrackingQuery.refetch()}
               />
             ) : hasMapCoords && matchedBranch ? (
@@ -1526,12 +1597,13 @@ export function OrderDetailPage() {
 
           {/* Draggable Pull-Down Order Detail Sheet */}
           <div
-            className={`fp-sheet-enter absolute inset-x-0 bottom-0 top-[84px] z-20 mx-auto flex max-w-xl flex-col ${
+            className={`fp-sheet-enter absolute inset-x-0 bottom-0 z-20 mx-auto flex w-full max-w-xl flex-col overflow-hidden ${
               isDragging
                 ? ''
                 : 'transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none'
             }`}
             style={{
+              top: `${mobileSheetTopOffset}px`,
               transform: `translate3d(0, ${currentTranslatePx}px, 0)`
             }}
           >
@@ -1600,7 +1672,7 @@ export function OrderDetailPage() {
 
               <div
                 ref={sheetScrollRef}
-                className="flex-1 overflow-y-auto overscroll-contain px-4 pt-1"
+                className="w-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-4 pt-1"
                 style={{
                   paddingBottom:
                     !isDeliveryOrder && order.status === 'ready_for_pickup'
@@ -1640,7 +1712,11 @@ export function OrderDetailPage() {
         open={receiptOpen}
         onOpenChange={setReceiptOpen}
         title={`Receipt · #${order.orderNumber}`}
-        description="Show this digital ticket at the pickup counter."
+        description={
+          isDeliveryOrder
+            ? 'Digital receipt for your Kampot Coffee delivery order.'
+            : 'Show this digital ticket at the pickup counter.'
+        }
         maxWidthClass="max-w-md"
       >
         <ReceiptPrinter order={order} store={store} autoAnimate />

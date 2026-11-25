@@ -15,7 +15,7 @@ import {
   inventoryLocations,
   inventoryLots,
   merchantInventoryPolicies
-} from '../../db/domain4Schema.js';
+} from '../../db/inventoryProcurementSchema.js';
 import { KAMPOT_MERCHANT_ID } from '../../db/merchantsSchema.js';
 import { pickupLocations } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
@@ -23,6 +23,7 @@ import { conflict, notFound, unauthorized } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
 import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
+import { recordSchedulerRun } from '../ops/diagnostics.js';
 import {
   computeEffectiveLotStatus,
   consumeFifoCostLayers,
@@ -704,21 +705,28 @@ export function registerDomain4InventoryRoutes(
       };
     }
 
-    const res = await db.transaction(async (tx) =>
-      expireAbandonedUnpaidOrders(tx, {
+    const runSummary = await recordSchedulerRun(db, 'expire_unpaid_orders', async () => {
+      const res = await db.transaction(async (tx) =>
+        expireAbandonedUnpaidOrders(tx, {
+          merchantId: KAMPOT_MERCHANT_ID,
+          branchId,
+          limit,
+          actorUserId: null
+        })
+      );
+      const remaining = await countAbandonedUnpaidOrdersDryRun(db, {
         merchantId: KAMPOT_MERCHANT_ID,
         branchId,
-        limit,
-        actorUserId: null
-      })
-    );
-    const remaining = await countAbandonedUnpaidOrdersDryRun(db, {
-      merchantId: KAMPOT_MERCHANT_ID,
-      branchId,
-      limit: 1
+        limit: 1
+      });
+      return {
+        res,
+        remaining,
+        processedCount: res.expiredOrderIds.length
+      };
     });
 
-    for (const sweptBranchId of res.expiredBranchIds) {
+    for (const sweptBranchId of runSummary.res.expiredBranchIds) {
       realtimeHub?.publishBranchAvailability({
         merchantId: KAMPOT_MERCHANT_ID,
         branchId: sweptBranchId,
@@ -729,10 +737,10 @@ export function registerDomain4InventoryRoutes(
     return {
       ok: true,
       dryRun: false,
-      expiredCount: res.expiredOrderIds.length,
-      expiredOrderIds: res.expiredOrderIds,
-      expiredOrderNumbers: res.expiredOrderNumbers,
-      hasMore: remaining.candidateOrderIds.length > 0
+      expiredCount: runSummary.res.expiredOrderIds.length,
+      expiredOrderIds: runSummary.res.expiredOrderIds,
+      expiredOrderNumbers: runSummary.res.expiredOrderNumbers,
+      hasMore: runSummary.remaining.candidateOrderIds.length > 0
     };
   };
 

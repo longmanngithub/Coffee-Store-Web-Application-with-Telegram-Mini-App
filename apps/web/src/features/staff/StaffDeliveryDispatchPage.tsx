@@ -30,8 +30,10 @@ import {
   type OrderDto,
   type VehicleType
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
+import { Checkbox } from '../../design-system/FormControls.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { StaffDashboardSkeleton } from '../../design-system/PageSkeletons.js';
 import { useToast } from '../../design-system/ToastContext.js';
@@ -48,7 +50,9 @@ import { filterAccessibleBranches } from './reportingUiHelpers.js';
 type DispatchTab = 'dispatch' | 'zones' | 'fleet';
 
 function FleetMap({
-  fleet
+  fleet,
+  focusCoords,
+  className = 'h-72 w-full rounded-2xl border'
 }: {
   fleet: Array<{
     assignmentId: string;
@@ -67,39 +71,66 @@ function FleetMap({
       batteryPct: number | null;
     } | null;
   }>;
+  focusCoords?: { lat: number; lng: number; nonce: number } | null;
+  className?: string;
 }) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [mapContainer, setMapContainer] = useState<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
 
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
+    if (!mapContainer) return;
     let map: maplibregl.Map | null = null;
     const markers: maplibregl.Marker[] = [];
 
     try {
       ensureMapLibreWorker();
       map = new maplibregl.Map({
-        container: el,
+        container: mapContainer,
         style: OPENFREEMAP_STYLE_URL,
         center: [104.9282, 11.5564],
-        zoom: 12,
+        zoom: 12.5,
         attributionControl: { compact: true }
+      });
+      mapRef.current = map;
+
+      map.on('load', () => {
+        map?.resize();
       });
 
       const bounds = new maplibregl.LngLatBounds();
       let count = 0;
 
+      const seenBranches = new Set<string>();
       for (const item of fleet) {
+        if (!seenBranches.has(item.branchName) && Number.isFinite(item.branchLatitude) && Number.isFinite(item.branchLongitude)) {
+          seenBranches.add(item.branchName);
+          const brDot = document.createElement('div');
+          brDot.style.width = '14px';
+          brDot.style.height = '14px';
+          brDot.style.borderRadius = '9999px';
+          brDot.style.backgroundColor = '#1F2937';
+          brDot.style.border = '2px solid #FFFFFF';
+          brDot.style.boxShadow = '0 2px 6px rgba(0,0,0,0.3)';
+          brDot.title = item.branchName;
+          markers.push(
+            new maplibregl.Marker({ element: brDot, anchor: 'center' })
+              .setLngLat([item.branchLongitude, item.branchLatitude])
+              .addTo(map)
+          );
+          bounds.extend([item.branchLongitude, item.branchLatitude]);
+          count++;
+        }
+
         if (!item.driverLocation) continue;
         const dot = document.createElement('div');
-        dot.style.padding = '4px 8px';
+        dot.style.padding = '5px 10px';
         dot.style.borderRadius = '9999px';
         dot.style.backgroundColor = '#007A3D';
         dot.style.color = '#FFFFFF';
         dot.style.fontSize = '11px';
         dot.style.fontWeight = '700';
         dot.style.border = '2px solid #FFFFFF';
-        dot.style.boxShadow = '0 3px 10px rgba(0,0,0,0.25)';
+        dot.style.boxShadow = '0 4px 12px rgba(0,0,0,0.28)';
         dot.textContent = `${item.driverName ?? 'Driver'} · #${item.orderNumber}`;
 
         const m = new maplibregl.Marker({ element: dot, anchor: 'center' })
@@ -111,25 +142,39 @@ function FleetMap({
       }
 
       if (count > 0 && !bounds.isEmpty()) {
-        map.fitBounds(bounds, { padding: 60, maxZoom: 15, duration: 0 });
+        map.fitBounds(bounds, { padding: 72, maxZoom: 15, duration: 0 });
       }
 
-      const t = window.setTimeout(() => map?.resize(), 150);
+      const t = window.setTimeout(() => map?.resize(), 180);
       return () => {
         window.clearTimeout(t);
         for (const m of markers) m.remove();
         map?.remove();
+        mapRef.current = null;
       };
     } catch {
       return undefined;
     }
-  }, [fleet]);
+  }, [mapContainer, fleet]);
+
+  useEffect(() => {
+    if (!focusCoords || !mapRef.current) return;
+    try {
+      mapRef.current.flyTo({
+        center: [focusCoords.lng, focusCoords.lat],
+        zoom: 15.2,
+        duration: 550
+      });
+    } catch {
+      // ignore in headless/test environments
+    }
+  }, [focusCoords]);
 
   return (
     <div
-      ref={containerRef}
-      className="h-72 w-full overflow-hidden rounded-2xl border"
-      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+      ref={setMapContainer}
+      className={className}
+      style={{ backgroundColor: 'var(--bg-subtle)' }}
       aria-label="Managed branches active delivery fleet map"
     />
   );
@@ -232,20 +277,22 @@ function DispatchOrderRow({
             <label className="mb-1 block text-[0.75rem] font-semibold">
               Assign / Reassign Driver
             </label>
-            <select
+            <AnimatedSelect
+              searchable
+              aria-label="Assign or reassign driver"
               value={selectedDriverId}
-              onChange={(e) => setSelectedDriverId(e.target.value)}
-              className="w-full min-h-[44px] rounded-xl border px-3 text-[0.8125rem]"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-            >
-              <option value="">Select eligible driver…</option>
-              {drivers.map((d) => (
-                <option key={d.membershipId} value={d.membershipId}>
-                  {d.displayName} ({d.availabilityStatus}, {d.activeJobsCount}/{d.maxActiveJobs})
-                  {d.eligible ? ' ✓ Ready' : ` — ${d.unavailabilityReasons.join('; ')}`}
-                </option>
-              ))}
-            </select>
+              onChange={setSelectedDriverId}
+              placeholder="Select eligible driver…"
+              options={[
+                { value: '', label: 'Select eligible driver…' },
+                ...drivers.map((d) => ({
+                  value: d.membershipId,
+                  label: `${d.displayName} (${d.availabilityStatus}, ${d.activeJobsCount}/${d.maxActiveJobs})${
+                    d.eligible ? ' ✓ Ready' : ` — ${d.unavailabilityReasons.join('; ')}`
+                  }`
+                }))
+              ]}
+            />
             {selectedDriver && !selectedDriver.eligible ? (
               <p className="mt-1 text-[0.75rem]" style={{ color: 'var(--signal-danger)' }}>
                 Unavailable: {selectedDriver.unavailabilityReasons.join('; ')}
@@ -316,6 +363,15 @@ export function StaffDeliveryDispatchPage() {
 
   const [tab, setTab] = useState<DispatchTab>(canDispatchRead ? 'dispatch' : 'zones');
   const [branchFilter, setBranchFilter] = useState('');
+  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerTab, setDrawerTab] = useState<'queue' | 'drivers'>('queue');
+  const [focusCoords, setFocusCoords] = useState<{ lat: number; lng: number; nonce: number } | null>(null);
+  const [dispatchReasonDialog, setDispatchReasonDialog] = useState<{
+    mode: 'failed' | 'return';
+    assignmentId: string;
+    reason: string;
+    scheduleRedelivery: boolean;
+  } | null>(null);
   const [pageVisible, setPageVisible] = useState(() =>
     typeof document === 'undefined' ? true : document.visibilityState === 'visible'
   );
@@ -664,19 +720,18 @@ export function StaffDeliveryDispatchPage() {
           </p>
         </div>
 
-        <select
-          value={branchFilter}
-          onChange={(e) => setBranchFilter(e.target.value)}
-          className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-        >
-          <option value="">All Managed Branches ({branches.length})</option>
-          {branches.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.name}
-            </option>
-          ))}
-        </select>
+        <div className="min-w-[240px]">
+          <AnimatedSelect
+            searchable
+            aria-label="Filter by branch"
+            value={branchFilter}
+            onChange={setBranchFilter}
+            options={[
+              { value: '', label: `All Managed Branches (${branches.length})` },
+              ...branches.map((b) => ({ value: b.id, label: b.name }))
+            ]}
+          />
+        </div>
       </div>
 
       {/* Tabs */}
@@ -710,95 +765,242 @@ export function StaffDeliveryDispatchPage() {
           })}
       </div>
 
-      {/* TAB 1: DISPATCH & LIVE FLEET */}
+      {/* TAB 1: FULL-SCREEN DISPATCH & LIVE FLEET MAP */}
       {tab === 'dispatch' ? (
         dispatchQuery.isLoading ? (
           <StaffDashboardSkeleton />
         ) : (
-          <div className="space-y-5">
-            <section className="surface-card rounded-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="font-display text-[1.125rem] font-bold">
-                  {t('dispatch.live_fleet_map')}
-                </h2>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => void dispatchQuery.refetch()}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Refresh</span>
-                </Button>
-              </div>
-              <FleetMap fleet={dispatchQuery.data?.activeFleet ?? []} />
-              {(dispatchQuery.data?.activeFleet.length ?? 0) > 0 ? (
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {dispatchQuery.data!.activeFleet.map((f) => (
-                    <div
-                      key={f.assignmentId}
-                      className="rounded-xl border p-2.5 text-[0.8125rem] space-y-1"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                    >
-                      <div className="flex items-center justify-between gap-2 font-bold">
-                        <span>
-                          #{f.orderNumber} · {f.driverName ?? 'Unassigned'}
-                        </span>
-                        <span className="text-[0.6875rem] uppercase">{f.assignmentStatus.replace(/_/g, ' ')}</span>
-                      </div>
-                      <FreshnessBadge freshnessState={f.freshnessState} lastUpdatedAt={f.lastUpdatedAt} />
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                  No active on-road assignments across managed branches.
-                </p>
-              )}
-            </section>
+          <div
+            className="relative h-[calc(100dvh-13rem)] min-h-[600px] w-full overflow-hidden rounded-3xl border shadow-sm"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              backgroundColor: 'var(--bg-subtle)'
+            }}
+          >
+            <FleetMap
+              fleet={dispatchQuery.data?.activeFleet ?? []}
+              focusCoords={focusCoords}
+              className="h-full w-full"
+            />
 
-            <section className="space-y-3">
-              <h2 className="font-display text-[1.125rem] font-bold">
-                {t('dispatch.queue_title')} ({dispatchQuery.data?.orders.length ?? 0})
-              </h2>
-              {(dispatchQuery.data?.orders ?? []).length === 0 ? (
-                <div className="surface-card rounded-2xl p-6 text-center text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-                  No delivery orders in queue.
+            {/* Floating Top-Left Live HUD Pill */}
+            <div
+              className="pointer-events-auto absolute left-3 top-3 z-10 flex flex-wrap items-center gap-2 rounded-2xl border px-3 py-2 backdrop-blur-xl shadow-md"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--bg-surface) 88%, transparent)',
+                borderColor: 'var(--border-subtle)'
+              }}
+            >
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.75rem] font-bold"
+                style={{ backgroundColor: 'var(--accent-tint)', color: 'var(--accent-primary)' }}
+              >
+                <span className="h-2 w-2 rounded-full bg-current" aria-hidden="true" />
+                <span>{dispatchQuery.data?.activeFleet.length ?? 0} Live</span>
+              </span>
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.75rem] font-bold"
+                style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
+              >
+                <Truck className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{dispatchQuery.data?.orders.length ?? 0} In Queue</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void dispatchQuery.refetch()}
+                aria-label="Refresh fleet map"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-2.5 text-[0.75rem] font-semibold transition-opacity hover:opacity-80 cursor-pointer"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-canvas)',
+                  color: 'var(--text-primary)'
+                }}
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Refresh</span>
+              </button>
+              {!drawerOpen ? (
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(true)}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-[0.75rem] font-bold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--accent-primary)',
+                    color: 'var(--on-accent)'
+                  }}
+                >
+                  <span>Open Dispatch ({dispatchQuery.data?.orders.length ?? 0})</span>
+                </button>
+              ) : null}
+            </div>
+
+            {/* Collapsible Floating Right-Side Dispatch Drawer */}
+            {drawerOpen ? (
+              <aside
+                aria-label="Dispatch queue and live drivers"
+                className="absolute inset-x-3 bottom-3 top-16 z-20 flex flex-col overflow-hidden rounded-2xl border backdrop-blur-xl shadow-xl sm:inset-y-3 sm:left-auto sm:right-3 sm:w-[400px]"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--bg-surface) 92%, transparent)',
+                  borderColor: 'var(--border-subtle)'
+                }}
+              >
+                <div
+                  className="flex items-center justify-between gap-2 border-b px-3.5 py-3"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div
+                    role="tablist"
+                    aria-label="Dispatch drawer sections"
+                    className="grid flex-1 grid-cols-2 gap-1 rounded-xl p-1"
+                    style={{ backgroundColor: 'var(--bg-subtle)' }}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={drawerTab === 'queue'}
+                      onClick={() => setDrawerTab('queue')}
+                      className="min-h-[34px] rounded-lg px-2 text-[0.75rem] font-bold cursor-pointer"
+                      style={{
+                        backgroundColor: drawerTab === 'queue' ? 'var(--bg-surface)' : 'transparent',
+                        color: drawerTab === 'queue' ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        boxShadow: drawerTab === 'queue' ? 'var(--shadow-card)' : 'none'
+                      }}
+                    >
+                      Queue ({dispatchQuery.data?.orders.length ?? 0})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={drawerTab === 'drivers'}
+                      onClick={() => setDrawerTab('drivers')}
+                      className="min-h-[34px] rounded-lg px-2 text-[0.75rem] font-bold cursor-pointer"
+                      style={{
+                        backgroundColor: drawerTab === 'drivers' ? 'var(--bg-surface)' : 'transparent',
+                        color: drawerTab === 'drivers' ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        boxShadow: drawerTab === 'drivers' ? 'var(--shadow-card)' : 'none'
+                      }}
+                    >
+                      Fleet ({dispatchQuery.data?.activeFleet.length ?? 0})
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDrawerOpen(false)}
+                    aria-label="Hide dispatch panel"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border text-[0.75rem] font-bold cursor-pointer"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-canvas)',
+                      color: 'var(--text-secondary)'
+                    }}
+                  >
+                    ×
+                  </button>
                 </div>
-              ) : (
-                dispatchQuery.data!.orders.map((ord) => (
-                  <DispatchOrderRow
-                    key={ord.id}
-                    order={ord}
-                    canManage={canDispatchManage}
-                    onAssigned={(orderId, membershipId) =>
-                      assignMutation.mutate({ orderId, membershipId })
-                    }
-                    onFailedAttempt={(assignmentId) => {
-                      const reason = window.prompt('Failed delivery attempt reason:', 'Customer unreachable by phone');
-                      if (reason) {
-                        failedAttemptMutation.mutate({
-                          assignmentId,
-                          reason,
-                          scheduleRedelivery: true
-                        });
-                      }
-                    }}
-                    onReturnToBranch={(assignmentId) => {
-                      const reason = window.prompt('Return-to-branch reason:', 'Customer unreachable after attempt');
-                      if (reason) {
-                        returnMutation.mutate({ assignmentId, reason });
-                      }
-                    }}
-                    onReissuePin={(orderId) => {
-                      reissuePinMutation.mutate({
-                        orderId,
-                        reason: 'Customer requested fresh PIN from dispatcher'
-                      });
-                    }}
-                  />
-                ))
-              )}
-            </section>
+
+                <div className="flex-1 space-y-3 overflow-y-auto p-3.5">
+                  {drawerTab === 'queue' ? (
+                    (dispatchQuery.data?.orders ?? []).length === 0 ? (
+                      <div
+                        className="rounded-2xl border p-6 text-center text-[0.875rem]"
+                        style={{
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-secondary)'
+                        }}
+                      >
+                        No delivery orders in queue.
+                      </div>
+                    ) : (
+                      dispatchQuery.data!.orders.map((ord) => (
+                        <DispatchOrderRow
+                          key={ord.id}
+                          order={ord}
+                          canManage={canDispatchManage}
+                          onAssigned={(orderId, membershipId) =>
+                            assignMutation.mutate({ orderId, membershipId })
+                          }
+                          onFailedAttempt={(assignmentId) =>
+                            setDispatchReasonDialog({
+                              mode: 'failed',
+                              assignmentId,
+                              reason: 'Customer unreachable by phone',
+                              scheduleRedelivery: true
+                            })
+                          }
+                          onReturnToBranch={(assignmentId) =>
+                            setDispatchReasonDialog({
+                              mode: 'return',
+                              assignmentId,
+                              reason: 'Customer unreachable after attempt',
+                              scheduleRedelivery: false
+                            })
+                          }
+                          onReissuePin={(orderId) => {
+                            reissuePinMutation.mutate({
+                              orderId,
+                              reason: 'Customer requested fresh PIN from dispatcher'
+                            });
+                          }}
+                        />
+                      ))
+                    )
+                  ) : (dispatchQuery.data?.activeFleet.length ?? 0) === 0 ? (
+                    <div
+                      className="rounded-2xl border p-6 text-center text-[0.875rem]"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-secondary)'
+                      }}
+                    >
+                      No active on-road assignments across managed branches.
+                    </div>
+                  ) : (
+                    dispatchQuery.data!.activeFleet.map((f) => {
+                      const coords = f.driverLocation
+                        ? { lat: f.driverLocation.latitude, lng: f.driverLocation.longitude }
+                        : { lat: f.branchLatitude, lng: f.branchLongitude };
+                      return (
+                        <button
+                          key={f.assignmentId}
+                          type="button"
+                          onClick={() =>
+                            setFocusCoords({ lat: coords.lat, lng: coords.lng, nonce: Date.now() })
+                          }
+                          className="w-full rounded-2xl border p-3 text-left space-y-1.5 transition-all hover:shadow-sm cursor-pointer"
+                          style={{
+                            borderColor: 'var(--border-subtle)',
+                            backgroundColor: 'var(--bg-canvas)'
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-2 font-bold text-[0.875rem]">
+                            <span>
+                              #{f.orderNumber} · {f.driverName ?? 'Unassigned'}
+                            </span>
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[0.6875rem] uppercase"
+                              style={{
+                                backgroundColor: 'var(--accent-tint)',
+                                color: 'var(--accent-primary)'
+                              }}
+                            >
+                              {f.assignmentStatus.replace(/_/g, ' ')}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                            <span className="truncate">{f.branchName}</span>
+                            <span style={{ color: 'var(--accent-primary)' }}>Locate pin →</span>
+                          </div>
+                          <FreshnessBadge
+                            freshnessState={f.freshnessState}
+                            lastUpdatedAt={f.lastUpdatedAt}
+                          />
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </aside>
+            ) : null}
           </div>
         )
       ) : null}
@@ -838,14 +1040,13 @@ export function StaffDeliveryDispatchPage() {
                       style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                     />
                   </div>
-                  <label className="flex min-h-[44px] items-center gap-2 text-[0.875rem] sm:pt-5">
-                    <input
-                      type="checkbox"
+                  <div className="flex items-center sm:pt-5">
+                    <Checkbox
                       checked={bulkEnable}
-                      onChange={(e) => setBulkEnable(e.target.checked)}
+                      onChange={setBulkEnable}
+                      label="Enable Delivery on Apply"
                     />
-                    <span>Enable Delivery on Apply</span>
-                  </label>
+                  </div>
                   <div className="flex items-end">
                     <Button
                       loading={bulkSetupMutation.isPending}
@@ -863,18 +1064,18 @@ export function StaffDeliveryDispatchPage() {
                     <h2 className="font-display text-[1.125rem] font-bold">
                       Branch Zones &amp; Settings
                     </h2>
-                    <select
-                      value={selectedBranchConfig.branchId}
-                      onChange={(e) => setSelectedEditBranchId(e.target.value)}
-                      className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                    >
-                      {configQuery.data.branches.map((b) => (
-                        <option key={b.branchId} value={b.branchId}>
-                          {b.branchName} ({b.deliveryEnabled ? 'Enabled' : 'Disabled'})
-                        </option>
-                      ))}
-                    </select>
+                    <div className="min-w-[240px]">
+                      <AnimatedSelect
+                        searchable
+                        aria-label="Select branch for delivery configuration"
+                        value={selectedBranchConfig.branchId}
+                        onChange={setSelectedEditBranchId}
+                        options={configQuery.data.branches.map((b) => ({
+                          value: b.branchId,
+                          label: `${b.branchName} (${b.deliveryEnabled ? 'Enabled' : 'Disabled'})`
+                        }))}
+                      />
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3">
@@ -1019,19 +1220,20 @@ export function StaffDeliveryDispatchPage() {
 
             {canFleetManage ? (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                <select
+                <AnimatedSelect
+                  searchable
+                  aria-label="Select driver for OwnTracks pairing"
                   value={pairDriverId}
-                  onChange={(e) => setPairDriverId(e.target.value)}
-                  className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                >
-                  <option value="">Select Driver…</option>
-                  {(fleetDriversQuery.data ?? []).map((d) => (
-                    <option key={d.membershipId} value={d.membershipId}>
-                      {d.displayName} ({d.pairedDeviceCount} paired)
-                    </option>
-                  ))}
-                </select>
+                  onChange={setPairDriverId}
+                  placeholder="Select Driver…"
+                  options={[
+                    { value: '', label: 'Select Driver…' },
+                    ...(fleetDriversQuery.data ?? []).map((d) => ({
+                      value: d.membershipId,
+                      label: `${d.displayName} (${d.pairedDeviceCount} paired)`
+                    }))
+                  ]}
+                />
                 <input
                   type="text"
                   value={pairDeviceLabel}
@@ -1040,16 +1242,16 @@ export function StaffDeliveryDispatchPage() {
                   className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                 />
-                <select
+                <AnimatedSelect
+                  aria-label="Device platform"
                   value={pairPlatform}
-                  onChange={(e) => setPairPlatform(e.target.value as 'android' | 'ios' | 'other')}
-                  className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                >
-                  <option value="android">Android</option>
-                  <option value="ios">iOS</option>
-                  <option value="other">Other</option>
-                </select>
+                  onChange={(v) => setPairPlatform(v as 'android' | 'ios' | 'other')}
+                  options={[
+                    { value: 'android', label: 'Android' },
+                    { value: 'ios', label: 'iOS' },
+                    { value: 'other', label: 'Other' }
+                  ]}
+                />
                 <Button
                   disabled={!pairDriverId}
                   loading={pairDeviceMutation.isPending}
@@ -1115,31 +1317,25 @@ export function StaffDeliveryDispatchPage() {
                     className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem]"
                     style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                   />
-                  <select
+                  <AnimatedSelect
+                    aria-label="Vehicle type"
                     value={vehType}
-                    onChange={(e) => setVehType(e.target.value as VehicleType)}
-                    className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem]"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                  >
-                    {VEHICLE_TYPES.map((vt) => (
-                      <option key={vt} value={vt}>
-                        {vt}
-                      </option>
-                    ))}
-                  </select>
-                  <select
+                    onChange={(v) => setVehType(v as VehicleType)}
+                    options={VEHICLE_TYPES.map((vt) => ({ value: vt, label: vt }))}
+                  />
+                  <AnimatedSelect
+                    searchable
+                    aria-label="Assigned driver"
                     value={vehDriverId}
-                    onChange={(e) => setVehDriverId(e.target.value)}
-                    className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem]"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                  >
-                    <option value="">Unassigned</option>
-                    {(fleetDriversQuery.data ?? []).map((d) => (
-                      <option key={d.membershipId} value={d.membershipId}>
-                        {d.displayName}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setVehDriverId}
+                    options={[
+                      { value: '', label: 'Unassigned' },
+                      ...(fleetDriversQuery.data ?? []).map((d) => ({
+                        value: d.membershipId,
+                        label: d.displayName
+                      }))
+                    ]}
+                  />
                   <Button
                     className="col-span-2"
                     disabled={!vehPlate.trim() || !vehModel.trim()}
@@ -1172,31 +1368,29 @@ export function StaffDeliveryDispatchPage() {
               </div>
               {canFleetManage && fleetDriversBranchId ? (
                 <div className="grid grid-cols-2 gap-2">
-                  <select
+                  <AnimatedSelect
+                    searchable
+                    aria-label="Select driver for document"
                     value={docDriverId}
-                    onChange={(e) => setDocDriverId(e.target.value)}
-                    className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem]"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                  >
-                    <option value="">Select Driver…</option>
-                    {(fleetDriversQuery.data ?? []).map((d) => (
-                      <option key={d.membershipId} value={d.membershipId}>
-                        {d.displayName}
-                      </option>
-                    ))}
-                  </select>
-                  <select
+                    onChange={setDocDriverId}
+                    placeholder="Select Driver…"
+                    options={[
+                      { value: '', label: 'Select Driver…' },
+                      ...(fleetDriversQuery.data ?? []).map((d) => ({
+                        value: d.membershipId,
+                        label: d.displayName
+                      }))
+                    ]}
+                  />
+                  <AnimatedSelect
+                    aria-label="Document type"
                     value={docType}
-                    onChange={(e) => setDocType(e.target.value as DriverDocumentType)}
-                    className="min-h-[44px] rounded-xl border px-3 text-[0.8125rem]"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                  >
-                    {DRIVER_DOCUMENT_TYPES.map((dt) => (
-                      <option key={dt} value={dt}>
-                        {dt.replace(/_/g, ' ')}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(v) => setDocType(v as DriverDocumentType)}
+                    options={DRIVER_DOCUMENT_TYPES.map((dt) => ({
+                      value: dt,
+                      label: dt.replace(/_/g, ' ')
+                    }))}
+                  />
                   <input
                     type="text"
                     value={docMasked}
@@ -1359,6 +1553,89 @@ export function StaffDeliveryDispatchPage() {
             </p>
             <div className="flex justify-end">
               <Button onClick={() => setPairedSecretDialog(null)}>I Saved These Credentials</Button>
+            </div>
+          </div>
+        ) : null}
+      </ModalDialog>
+
+      {/* Failed Attempt / Return to Branch Modal */}
+      <ModalDialog
+        open={Boolean(dispatchReasonDialog)}
+        onOpenChange={(open) => {
+          if (!open) setDispatchReasonDialog(null);
+        }}
+        title={
+          dispatchReasonDialog?.mode === 'return'
+            ? 'Return Order to Branch'
+            : 'Record Failed Delivery Attempt'
+        }
+        description="Document the operational reason before updating this delivery assignment."
+        maxWidthClass="max-w-md"
+      >
+        {dispatchReasonDialog ? (
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="dispatch-reason-input" className="block text-[0.8125rem] font-semibold">
+                Reason
+              </label>
+              <input
+                id="dispatch-reason-input"
+                type="text"
+                value={dispatchReasonDialog.reason}
+                onChange={(e) =>
+                  setDispatchReasonDialog((prev) =>
+                    prev ? { ...prev, reason: e.target.value } : null
+                  )
+                }
+                className="min-h-[42px] w-full rounded-xl border px-3 text-[0.875rem]"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-canvas)',
+                  color: 'var(--text-primary)'
+                }}
+              />
+            </div>
+
+            {dispatchReasonDialog.mode === 'failed' ? (
+              <Checkbox
+                checked={dispatchReasonDialog.scheduleRedelivery}
+                onChange={(next) =>
+                  setDispatchReasonDialog((prev) =>
+                    prev ? { ...prev, scheduleRedelivery: next } : null
+                  )
+                }
+                label="Schedule redelivery attempt"
+              />
+            ) : null}
+
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setDispatchReasonDialog(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant={dispatchReasonDialog.mode === 'return' ? 'destructive' : 'primary'}
+                disabled={!dispatchReasonDialog.reason.trim()}
+                loading={failedAttemptMutation.isPending || returnMutation.isPending}
+                onClick={() => {
+                  const trimmed = dispatchReasonDialog.reason.trim();
+                  if (!trimmed) return;
+                  if (dispatchReasonDialog.mode === 'return') {
+                    returnMutation.mutate({
+                      assignmentId: dispatchReasonDialog.assignmentId,
+                      reason: trimmed
+                    });
+                  } else {
+                    failedAttemptMutation.mutate({
+                      assignmentId: dispatchReasonDialog.assignmentId,
+                      reason: trimmed,
+                      scheduleRedelivery: dispatchReasonDialog.scheduleRedelivery
+                    });
+                  }
+                  setDispatchReasonDialog(null);
+                }}
+              >
+                {dispatchReasonDialog.mode === 'return' ? 'Confirm Return' : 'Save Failed Attempt'}
+              </Button>
             </div>
           </div>
         ) : null}

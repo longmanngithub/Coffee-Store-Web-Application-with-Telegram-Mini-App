@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import { createDb, type AppDb } from '../src/db/client.js';
-import { auditLogs } from '../src/db/domain1Schema.js';
+import { auditLogs } from '../src/db/platformTenancySchema.js';
 import {
   inventoryCostLayerConsumptions,
   inventoryCostLayers,
@@ -17,7 +17,7 @@ import {
   inventoryLocations,
   inventoryMovements,
   inventoryWasteRecords
-} from '../src/db/domain4Schema.js';
+} from '../src/db/inventoryProcurementSchema.js';
 import {
   customerPassPurchases,
   customerPasses,
@@ -25,8 +25,8 @@ import {
   passPlans,
   passRedemptions,
   paymentSettlementClaims
-} from '../src/db/domain5Schema.js';
-import { checklistRuns, checklistTemplates, checklistTemplateVersions, equipmentRepairTickets } from '../src/db/domain6Schema.js';
+} from '../src/db/loyaltyPassesSchema.js';
+import { checklistRuns, checklistTemplates, checklistTemplateVersions, equipmentRepairTickets } from '../src/db/staffOpsSchema.js';
 import { KAMPOT_MERCHANT_ID } from '../src/db/merchantsSchema.js';
 import { MIGRATIONS_DIR, runMigrations } from '../src/db/migrate.js';
 import {
@@ -38,7 +38,7 @@ import {
   pickupLocations,
   products
 } from '../src/db/schema.js';
-import { orderRefunds, posRegisterSessions } from '../src/db/domain3Schema.js';
+import { orderRefunds, posRegisterSessions } from '../src/db/operationsPosSchema.js';
 import { seedDatabase } from '../src/db/seed.js';
 import type { EmailSender } from '../src/lib/email.js';
 import type {

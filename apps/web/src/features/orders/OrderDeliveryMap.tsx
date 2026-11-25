@@ -103,12 +103,14 @@ export function OrderDeliveryMap({
   tracking,
   onManualRefresh,
   refreshing = false,
-  className = 'h-full w-full'
+  className = 'h-full w-full',
+  overlayTopClass = 'left-3 top-3'
 }: {
   tracking: CustomerDeliveryTrackingDto;
   onManualRefresh?: () => void;
   refreshing?: boolean;
   className?: string;
+  overlayTopClass?: string;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -244,7 +246,7 @@ export function OrderDeliveryMap({
       />
 
       <div
-        className="chrome-bar-bottom absolute left-3 top-3 z-10 flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-2 rounded-2xl border px-3 py-2 shadow-md"
+        className={`chrome-bar-bottom absolute ${overlayTopClass} z-10 flex max-w-[calc(100%-2rem)] flex-wrap items-center gap-2 rounded-2xl border px-3 py-2 shadow-md`}
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)'

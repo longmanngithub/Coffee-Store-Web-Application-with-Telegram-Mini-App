@@ -30,8 +30,8 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { membershipBranchScopes, merchantMemberships } from '../../db/domain1Schema.js';
-import { staffPrivateMediaFiles } from '../../db/domain6Schema.js';
+import { membershipBranchScopes, merchantMemberships } from '../../db/platformTenancySchema.js';
+import { staffPrivateMediaFiles } from '../../db/staffOpsSchema.js';
 import {
   branchDeliveryConfigs,
   branchDeliveryZones,
@@ -45,7 +45,7 @@ import {
   driverSafetyChecks,
   driverTrackingDevices,
   merchantDeliveryDefaults
-} from '../../db/domain8DeliverySchema.js';
+} from '../../db/deliveryLogisticsSchema.js';
 import {
   cartItemOptions,
   cartItems,
@@ -62,6 +62,7 @@ import { createAuthMiddleware } from '../../middleware/auth.js';
 import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { loadOrdersDtos } from '../orders/queries.js';
+import { recordSchedulerRun } from '../ops/diagnostics.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 import { ensureMerchantCustomerRecord, requireActiveMerchant } from '../tenancy/resolver.js';
@@ -2161,12 +2162,20 @@ export function registerDeliveryRoutes(
       throw badRequest('INVALID_AS_OF', 'Invalid asOf ISO timestamp.');
     }
 
-    const result = await purgeExpiredDriverLocations(db, { asOf, limit, dryRun });
+    const result = await recordSchedulerRun(db, 'cleanup_delivery_locations', async () => {
+      const purged = await purgeExpiredDriverLocations(db, { asOf, limit, dryRun });
+      return {
+        ...purged,
+        processedCount: purged.deletedCount
+      };
+    });
     return {
       ok: true,
       dryRun,
       asOf: asOf.toISOString(),
-      ...result
+      deletedCount: result.deletedCount,
+      eligibleCount: result.eligibleCount,
+      hasMore: result.hasMore
     };
   };
 

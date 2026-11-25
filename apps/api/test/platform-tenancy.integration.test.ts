@@ -19,15 +19,15 @@ import {
 } from '@coffee/shared';
 import { buildApp } from '../src/app.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
-import { reconcileDomain1State } from '../src/db/backfillDomain1.js';
+import { reconcileDomain1State } from '../src/db/backfillPlatformTenancy.js';
 import { createDb, type AppDb } from '../src/db/client.js';
 import { runMigrations } from '../src/db/migrate.js';
 import {
   merchantSubscriptions,
   paymentVerifications,
   platformRoleAssignments
-} from '../src/db/domain1Schema.js';
-import { merchantCustomDomains } from '../src/db/domain2Schema.js';
+} from '../src/db/platformTenancySchema.js';
+import { merchantCustomDomains } from '../src/db/catalogRecipesSchema.js';
 import { KAMPOT_MERCHANT_ID, merchants } from '../src/db/merchantsSchema.js';
 import {
   authUsers,
@@ -42,7 +42,7 @@ import {
 } from '../src/db/schema.js';
 import { seedDatabase } from '../src/db/seed.js';
 import type { EmailSender } from '../src/lib/email.js';
-import { generateTotpCode } from '../src/modules/auth/domain1Auth.js';
+import { generateTotpCode } from '../src/modules/auth/sessionAndMfa.js';
 import type {
   CreateCutluyPaymentInput,
   CutluyGateway,

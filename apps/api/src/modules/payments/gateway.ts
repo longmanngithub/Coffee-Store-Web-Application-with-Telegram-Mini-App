@@ -17,10 +17,31 @@ export interface StripePaymentIntentData {
   currency: string;
 }
 
+export interface CreateCheckoutSessionInput {
+  amountCents: number;
+  currency: string;
+  orderId: string;
+  orderNumber: string;
+  customerId: string;
+  customerEmail?: string | null;
+  returnUrl: string;
+  idempotencyKey: string;
+}
+
+export interface StripeCheckoutSessionData {
+  id: string;
+  clientSecret: string | null;
+  paymentIntentId: string | null;
+  status: string;
+  amountTotal: number;
+  currency: string;
+}
+
 export interface StripeGateway {
   createPaymentIntent(input: CreatePaymentIntentInput): Promise<StripePaymentIntentData>;
   retrievePaymentIntent(paymentIntentId: string): Promise<StripePaymentIntentData>;
   cancelPaymentIntent(paymentIntentId: string): Promise<StripePaymentIntentData>;
+  createCheckoutSession?(input: CreateCheckoutSessionInput): Promise<StripeCheckoutSessionData>;
   constructWebhookEvent(
     rawBody: Buffer,
     signatureHeader: string,
@@ -86,6 +107,57 @@ export class RealStripeGateway implements StripeGateway {
       status: pi.status,
       amount: pi.amount,
       currency: pi.currency.toUpperCase()
+    };
+  }
+
+  async createCheckoutSession(input: CreateCheckoutSessionInput): Promise<StripeCheckoutSessionData> {
+    const session = await this.stripe.checkout.sessions.create(
+      {
+        ui_mode: 'custom',
+        mode: 'payment',
+        return_url: input.returnUrl,
+        ...(input.customerEmail ? { customer_email: input.customerEmail } : {}),
+        line_items: [
+          {
+            price_data: {
+              currency: input.currency.toLowerCase(),
+              unit_amount: input.amountCents,
+              product_data: {
+                name: `Kampot Coffee Order ${input.orderNumber} (Sandbox)`
+              }
+            },
+            quantity: 1
+          }
+        ],
+        metadata: {
+          orderId: input.orderId,
+          orderNumber: input.orderNumber,
+          customerId: input.customerId,
+          sandbox: 'true'
+        },
+        payment_intent_data: {
+          description: `Kampot Coffee Pickup Order ${input.orderNumber} (Sandbox)`,
+          metadata: {
+            orderId: input.orderId,
+            orderNumber: input.orderNumber,
+            customerId: input.customerId,
+            sandbox: 'true'
+          }
+        }
+      },
+      { idempotencyKey: input.idempotencyKey }
+    );
+
+    return {
+      id: session.id,
+      clientSecret: session.client_secret,
+      paymentIntentId:
+        typeof session.payment_intent === 'string'
+          ? session.payment_intent
+          : (session.payment_intent?.id ?? null),
+      status: session.status ?? 'open',
+      amountTotal: session.amount_total ?? input.amountCents,
+      currency: (session.currency ?? input.currency).toUpperCase()
     };
   }
 

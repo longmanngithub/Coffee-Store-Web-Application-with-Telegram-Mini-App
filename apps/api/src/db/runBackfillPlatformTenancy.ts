@@ -1,6 +1,6 @@
 import { parseEnv } from '../config/env.js';
 import { createDb } from './client.js';
-import { reconcileDomain1State, runDomain1Backfill } from './backfillDomain1.js';
+import { reconcileDomain1State, runDomain1Backfill } from './backfillPlatformTenancy.js';
 
 const env = parseEnv(process.env);
 const { db, pool } = createDb(env.DATABASE_URL);

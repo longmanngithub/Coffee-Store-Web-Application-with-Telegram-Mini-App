@@ -19,8 +19,10 @@ import {
   type Domain1Permission,
   type MerchantRoleDto
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { Button } from '../../design-system/Button.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
+import { Checkbox } from '../../design-system/FormControls.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { StaffUsersSkeleton } from '../../design-system/PageSkeletons.js';
 import { useToast } from '../../design-system/ToastContext.js';
@@ -35,6 +37,179 @@ function getInitials(name: string): string {
   if (parts.length === 0) return 'R';
   if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
   return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
+}
+
+function BranchScopePicker({
+  locations,
+  scopeMode,
+  selectedBranchIds,
+  onScopeModeChange,
+  onBranchIdsChange
+}: {
+  locations: Array<{ id: string; name: string; district: string }>;
+  scopeMode: 'all_branches' | 'selected_branches';
+  selectedBranchIds: string[];
+  onScopeModeChange: (nextMode: 'all_branches' | 'selected_branches') => void;
+  onBranchIdsChange: (nextIds: string[]) => void;
+}) {
+  const [filterText, setFilterText] = useState('');
+  const filteredLocations = locations.filter((loc) =>
+    filterText.trim()
+      ? loc.name.toLowerCase().includes(filterText.trim().toLowerCase()) ||
+        loc.district.toLowerCase().includes(filterText.trim().toLowerCase())
+      : true
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="space-y-2">
+        <div className="text-[0.8125rem] font-semibold" style={{ color: 'var(--text-primary)' }}>
+          Access Mode
+        </div>
+        <div
+          role="radiogroup"
+          aria-label="Branch access mode"
+          className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+        >
+          {[
+            {
+              value: 'all_branches' as const,
+              title: 'All Merchant Branches',
+              subtitle: 'Access every store location'
+            },
+            {
+              value: 'selected_branches' as const,
+              title: 'Locked to Specific Branches',
+              subtitle: 'Restrict account to checked stores'
+            }
+          ].map((opt) => {
+            const selected = scopeMode === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => onScopeModeChange(opt.value)}
+                className="flex flex-col items-start rounded-2xl border p-3.5 text-left transition-all cursor-pointer"
+                style={{
+                  backgroundColor: selected ? 'var(--accent-tint)' : 'var(--bg-canvas)',
+                  borderColor: selected ? 'var(--accent-primary)' : 'var(--border-subtle)'
+                }}
+              >
+                <span
+                  className="text-[0.875rem] font-semibold"
+                  style={{
+                    color: selected ? 'var(--accent-primary)' : 'var(--text-primary)'
+                  }}
+                >
+                  {opt.title}
+                </span>
+                <span className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                  {opt.subtitle}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {scopeMode === 'selected_branches' ? (
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[0.8125rem] font-semibold">Assigned Branches</span>
+              <span
+                className="rounded-full px-2 py-0.5 text-[0.6875rem] font-bold"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  color: 'var(--text-secondary)'
+                }}
+              >
+                {selectedBranchIds.length} of {locations.length}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 text-[0.75rem] font-semibold">
+              <button
+                type="button"
+                onClick={() => onBranchIdsChange(locations.map((l) => l.id))}
+                className="rounded-lg px-2.5 py-1 hover:opacity-80 cursor-pointer"
+                style={{ color: 'var(--accent-primary)' }}
+              >
+                Select All
+              </button>
+              <button
+                type="button"
+                onClick={() => onBranchIdsChange([])}
+                className="rounded-lg px-2.5 py-1 hover:opacity-80 cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <input
+            type="search"
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            placeholder="Search branch name or district…"
+            aria-label="Filter branches"
+            className="min-h-[40px] w-full rounded-xl border px-3.5 text-[0.875rem]"
+            style={{
+              backgroundColor: 'var(--bg-canvas)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)'
+            }}
+          />
+
+          <div
+            className="max-h-60 divide-y overflow-y-auto rounded-2xl border"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              backgroundColor: 'var(--bg-canvas)'
+            }}
+          >
+            {filteredLocations.length === 0 ? (
+              <div className="px-4 py-6 text-center text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                No matching branches.
+              </div>
+            ) : (
+              filteredLocations.map((loc) => {
+                const checked = selectedBranchIds.includes(loc.id);
+                return (
+                  <div
+                    key={loc.id}
+                    className="px-4 py-3 transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <Checkbox
+                      className="w-full"
+                      checked={checked}
+                      label={loc.name}
+                      description={loc.district}
+                      onChange={(nextChecked) => {
+                        onBranchIdsChange(
+                          nextChecked
+                            ? [...selectedBranchIds, loc.id]
+                            : selectedBranchIds.filter((id) => id !== loc.id)
+                        );
+                      }}
+                    />
+                  </div>
+                );
+              })
+            )}
+          </div>
+          {selectedBranchIds.length === 0 ? (
+            <p className="text-[0.75rem] font-medium" style={{ color: 'var(--signal-danger)' }}>
+              Select at least 1 branch to lock this team member.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export function StaffRolesPage() {
@@ -99,13 +274,20 @@ export function StaffRolesPage() {
   );
   const [inviteBranchIds, setInviteBranchIds] = useState<string[]>([]);
 
-  // Confirmation dialogs
+  // Confirmation & Branch Access Edit dialogs
   const [confirmDeleteRoleOpen, setConfirmDeleteRoleOpen] = useState(false);
   const [memberToRemove, setMemberToRemove] = useState<{
     roleId: string;
     membershipId: string;
     displayName: string;
     email: string;
+  } | null>(null);
+  const [editingBranchUser, setEditingBranchUser] = useState<{
+    userId: string;
+    displayName: string;
+    email: string;
+    branchScopeMode: 'all_branches' | 'selected_branches';
+    branchIds: string[];
   } | null>(null);
 
   useEffect(() => {
@@ -244,6 +426,28 @@ export function StaffRolesPage() {
     }
   });
 
+  const updateMemberBranchScopeMutation = useMutation({
+    mutationFn: async () => {
+      if (!editingBranchUser) throw new Error('No staff member selected.');
+      return api.staffUsers.update(editingBranchUser.userId, {
+        branchScopeMode: editingBranchUser.branchScopeMode,
+        branchIds:
+          editingBranchUser.branchScopeMode === 'selected_branches'
+            ? editingBranchUser.branchIds
+            : []
+      });
+    },
+    onSuccess: async () => {
+      showToast('Updated branch access lock.');
+      setEditingBranchUser(null);
+      await qc.invalidateQueries({ queryKey: ['staff-roles'] });
+      await qc.invalidateQueries({ queryKey: ['staff-users'] });
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Unable to update branch access.', 'error');
+    }
+  });
+
   const merchantPermSet = useMemo(
     () => new Set(MERCHANT_PERMISSION_CATALOG.map((p) => p.key)),
     []
@@ -323,7 +527,7 @@ export function StaffRolesPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
+    <div className="w-full space-y-6">
       {/* Breadcrumb + Header + Save Changes */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
@@ -865,24 +1069,47 @@ export function StaffRolesPage() {
                               </div>
                             </div>
 
-                            {canManageRoles && !isSelf ? (
-                              <button
-                                type="button"
-                                disabled={removeMemberMutation.isPending}
-                                onClick={() =>
-                                  setMemberToRemove({
-                                    roleId: selectedRole.id,
-                                    membershipId: member.membershipId,
-                                    displayName: member.displayName,
-                                    email: member.email
-                                  })
-                                }
-                                className="text-[0.8125rem] font-semibold hover:underline cursor-pointer"
-                                style={{ color: 'var(--signal-danger)' }}
-                              >
-                                Remove
-                              </button>
-                            ) : null}
+                            <div className="flex shrink-0 items-center gap-3">
+                              {canManageRoles && member.userId ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!member.userId) return;
+                                    setEditingBranchUser({
+                                      userId: member.userId,
+                                      displayName: member.displayName,
+                                      email: member.email ?? '',
+                                      branchScopeMode: member.branchScopeMode,
+                                      branchIds: [...member.branchIds]
+                                    });
+                                  }}
+                                  className="text-[0.8125rem] font-semibold hover:underline cursor-pointer"
+                                  style={{ color: 'var(--accent-primary)' }}
+                                >
+                                  {member.branchScopeMode === 'selected_branches'
+                                    ? 'Edit Branch Lock'
+                                    : 'Assign Branches'}
+                                </button>
+                              ) : null}
+                              {canManageRoles && !isSelf ? (
+                                <button
+                                  type="button"
+                                  disabled={removeMemberMutation.isPending}
+                                  onClick={() =>
+                                    setMemberToRemove({
+                                      roleId: selectedRole.id,
+                                      membershipId: member.membershipId,
+                                      displayName: member.displayName,
+                                      email: member.email
+                                    })
+                                  }
+                                  className="text-[0.8125rem] font-semibold hover:underline cursor-pointer"
+                                  style={{ color: 'var(--signal-danger)' }}
+                                >
+                                  Remove
+                                </button>
+                              ) : null}
+                            </div>
                           </div>
                         );
                       })
@@ -1009,23 +1236,17 @@ export function StaffRolesPage() {
               <label htmlFor="existing-staff-select" className="block text-[0.8125rem] font-semibold">
                 Select Team Member
               </label>
-              <select
+              <AnimatedSelect
                 id="existing-staff-select"
+                searchable
+                aria-label="Select Team Member"
                 value={selectedUserId}
-                onChange={(e) => setSelectedUserId(e.target.value)}
-                className="w-full rounded-xl border px-3 py-2 text-[0.875rem]"
-                style={{
-                  backgroundColor: 'var(--bg-canvas)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
-              >
-                {assignableExistingStaff.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.displayName} ({u.email}) — currently {u.roleKey ?? u.role}
-                  </option>
-                ))}
-              </select>
+                onChange={setSelectedUserId}
+                options={assignableExistingStaff.map((u) => ({
+                  value: u.id,
+                  label: `${u.displayName} (${u.email}) — currently ${u.roleKey ?? u.role}`
+                }))}
+              />
             </div>
           ) : (
             <div className="space-y-3">
@@ -1065,44 +1286,13 @@ export function StaffRolesPage() {
                   color: 'var(--text-primary)'
                 }}
               />
-              <select
-                value={inviteScopeMode}
-                onChange={(e) =>
-                  setInviteScopeMode(e.target.value as 'all_branches' | 'selected_branches')
-                }
-                className="w-full rounded-xl border px-3 py-2 text-[0.875rem]"
-                style={{
-                  backgroundColor: 'var(--bg-canvas)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
-              >
-                <option value="all_branches">All Merchant Branches</option>
-                <option value="selected_branches">Selected Branches Only</option>
-              </select>
-              {inviteScopeMode === 'selected_branches' ? (
-                <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl border p-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-                  {(storeQuery.data?.locations ?? []).map((loc) => {
-                    const checked = inviteBranchIds.includes(loc.id);
-                    return (
-                      <label key={loc.id} className="flex items-center gap-2 text-[0.8125rem]">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            setInviteBranchIds((prev) =>
-                              e.target.checked
-                                ? [...prev, loc.id]
-                                : prev.filter((id) => id !== loc.id)
-                            );
-                          }}
-                        />
-                        <span>{loc.name}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              ) : null}
+              <BranchScopePicker
+                locations={storeQuery.data?.locations ?? []}
+                scopeMode={inviteScopeMode}
+                selectedBranchIds={inviteBranchIds}
+                onScopeModeChange={setInviteScopeMode}
+                onBranchIdsChange={setInviteBranchIds}
+              />
             </div>
           )}
 
@@ -1121,6 +1311,56 @@ export function StaffRolesPage() {
             </Button>
           </div>
         </div>
+      </ModalDialog>
+
+      {/* Edit Team Member Branch Access Lock */}
+      <ModalDialog
+        open={Boolean(editingBranchUser)}
+        onOpenChange={(open) => {
+          if (!open) setEditingBranchUser(null);
+        }}
+        title={
+          editingBranchUser
+            ? `Branch Assignment · ${editingBranchUser.displayName}`
+            : 'Branch Assignment'
+        }
+        description="Lock this team member to specific branches or grant access across all Kampot Coffee branches."
+      >
+        {editingBranchUser ? (
+          <div className="space-y-5">
+            <BranchScopePicker
+              locations={storeQuery.data?.locations ?? []}
+              scopeMode={editingBranchUser.branchScopeMode}
+              selectedBranchIds={editingBranchUser.branchIds}
+              onScopeModeChange={(nextMode) =>
+                setEditingBranchUser((prev) =>
+                  prev ? { ...prev, branchScopeMode: nextMode } : null
+                )
+              }
+              onBranchIdsChange={(nextIds) =>
+                setEditingBranchUser((prev) =>
+                  prev ? { ...prev, branchIds: nextIds } : null
+                )
+              }
+            />
+
+            <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
+              <Button variant="secondary" onClick={() => setEditingBranchUser(null)}>
+                Cancel
+              </Button>
+              <Button
+                loading={updateMemberBranchScopeMutation.isPending}
+                disabled={
+                  editingBranchUser.branchScopeMode === 'selected_branches' &&
+                  editingBranchUser.branchIds.length === 0
+                }
+                onClick={() => updateMemberBranchScopeMutation.mutate()}
+              >
+                Save Branch Access
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </ModalDialog>
 
       <ModalDialog

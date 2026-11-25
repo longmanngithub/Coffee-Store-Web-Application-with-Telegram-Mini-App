@@ -27,8 +27,8 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { merchantMemberships, merchantRoles } from '../../db/domain1Schema.js';
-import { orderRefunds, posRegisterSessions } from '../../db/domain3Schema.js';
+import { merchantMemberships, merchantRoles } from '../../db/platformTenancySchema.js';
+import { orderRefunds, posRegisterSessions } from '../../db/operationsPosSchema.js';
 import {
   staffTimeEntries,
   staffTimesheetExportItems,
@@ -38,7 +38,7 @@ import {
   tipPoolAllocations,
   tipPoolSourceOrders,
   tipPools
-} from '../../db/domain6Schema.js';
+} from '../../db/staffOpsSchema.js';
 import { orders, payments } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';

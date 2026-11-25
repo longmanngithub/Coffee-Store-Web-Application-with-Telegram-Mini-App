@@ -15,12 +15,12 @@ import {
   type InventoryValuationMethod,
   type RecipeUnit
 } from '@coffee/shared';
-import { auditLogs } from '../../db/domain1Schema.js';
-import { branchIngredientStocks } from '../../db/domain2Schema.js';
+import { auditLogs } from '../../db/platformTenancySchema.js';
+import { branchIngredientStocks } from '../../db/catalogRecipesSchema.js';
 import {
   kdsOrderItemTickets,
   orderPackagingItems
-} from '../../db/domain3Schema.js';
+} from '../../db/operationsPosSchema.js';
 import {
   inventoryCostLayerConsumptions,
   inventoryCostLayers,
@@ -32,7 +32,7 @@ import {
   merchantInventoryPolicies,
   orderInventoryAllocations,
   orderInventoryRequirements
-} from '../../db/domain4Schema.js';
+} from '../../db/inventoryProcurementSchema.js';
 import {
   categories,
   optionGroups,

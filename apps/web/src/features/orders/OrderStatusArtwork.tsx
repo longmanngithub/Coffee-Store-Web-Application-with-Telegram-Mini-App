@@ -37,8 +37,89 @@ const RING_CONFIG: Record<
   }
 };
 
-export function OrderStatusRing({ status }: { status: OrderStatus }) {
-  const cfg = RING_CONFIG[status];
+function getDeliveryRingConfig(
+  orderStatus: OrderStatus,
+  deliveryStatus?: string | null
+): { progress: number; stroke: string; trackTint: string; isLive: boolean } {
+  if (orderStatus === 'pending_payment' || orderStatus === 'canceled') {
+    const cfg = RING_CONFIG[orderStatus];
+    return { ...cfg, isLive: false };
+  }
+
+  switch (deliveryStatus) {
+    case 'delivered':
+      return {
+        progress: 1,
+        stroke: 'var(--accent-primary)',
+        trackTint: 'var(--bg-subtle)',
+        isLive: false
+      };
+    case 'arrived':
+      return {
+        progress: 0.94,
+        stroke: 'var(--accent-primary)',
+        trackTint: 'var(--bg-subtle)',
+        isLive: true
+      };
+    case 'en_route':
+      return {
+        progress: 0.82,
+        stroke: 'var(--accent-primary)',
+        trackTint: 'var(--bg-subtle)',
+        isLive: true
+      };
+    case 'collected':
+      return {
+        progress: 0.66,
+        stroke: 'var(--accent-primary)',
+        trackTint: 'var(--bg-subtle)',
+        isLive: true
+      };
+    case 'assigned':
+      return {
+        progress: 0.5,
+        stroke: 'var(--accent-primary)',
+        trackTint: 'var(--bg-subtle)',
+        isLive: true
+      };
+    case 'failed_attempt':
+    case 'redelivery_scheduled':
+    case 'returning_to_branch':
+    case 'returned_to_branch':
+      return {
+        progress: 0.72,
+        stroke: '#F5B731',
+        trackTint: 'var(--bg-subtle)',
+        isLive: false
+      };
+    case 'pending_dispatch':
+    default: {
+      const isPreparing = orderStatus === 'preparing';
+      return {
+        progress: isPreparing ? 0.38 : 0.25,
+        stroke: isPreparing ? '#F5B731' : 'var(--accent-primary)',
+        trackTint: 'var(--bg-subtle)',
+        isLive: true
+      };
+    }
+  }
+}
+
+export function OrderStatusRing({
+  status,
+  isDelivery = false,
+  deliveryStatus = null
+}: {
+  status: OrderStatus;
+  isDelivery?: boolean;
+  deliveryStatus?: string | null;
+}) {
+  const cfg = isDelivery
+    ? getDeliveryRingConfig(status, deliveryStatus)
+    : {
+        ...RING_CONFIG[status],
+        isLive: status === 'paid' || status === 'preparing' || status === 'ready_for_pickup'
+      };
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -52,7 +133,7 @@ export function OrderStatusRing({ status }: { status: OrderStatus }) {
   const circumference = 2 * Math.PI * radius;
   const targetOffset = circumference * (1 - cfg.progress);
   const dashOffset = mounted ? targetOffset : circumference;
-  const isLive = status === 'paid' || status === 'preparing' || status === 'ready_for_pickup';
+  const glyphKey = isDelivery ? `${status}:${deliveryStatus ?? 'pending_dispatch'}` : status;
 
   return (
     <div
@@ -83,20 +164,28 @@ export function OrderStatusRing({ status }: { status: OrderStatus }) {
           strokeDasharray={circumference}
           strokeDashoffset={dashOffset}
           className={`transition-[stroke-dashoffset,stroke] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            isLive ? 'animate-gentle-pulse origin-center' : ''
+            cfg.isLive ? 'animate-gentle-pulse origin-center' : ''
           }`}
         />
       </svg>
 
       {/* Center Status Artwork */}
-      <div key={status} className="animate-pop absolute inset-0 flex items-center justify-center">
-        <CenterGlyph status={status} />
+      <div key={glyphKey} className="animate-pop absolute inset-0 flex items-center justify-center">
+        <CenterGlyph status={status} isDelivery={isDelivery} deliveryStatus={deliveryStatus} />
       </div>
     </div>
   );
 }
 
-function CenterGlyph({ status }: { status: OrderStatus }) {
+function CenterGlyph({
+  status,
+  isDelivery = false,
+  deliveryStatus = null
+}: {
+  status: OrderStatus;
+  isDelivery?: boolean;
+  deliveryStatus?: string | null;
+}) {
   if (status === 'canceled') {
     return (
       <svg viewBox="0 0 36 36" className="h-8 w-8" fill="none">
@@ -125,6 +214,61 @@ function CenterGlyph({ status }: { status: OrderStatus }) {
         />
         <path d="M6 15.5H30" stroke="#D97706" strokeWidth="2.2" />
         <rect x="10" y="20" width="7" height="2.5" rx="1.25" fill="#F5B731" />
+      </svg>
+    );
+  }
+
+  if (isDelivery && deliveryStatus === 'delivered') {
+    return (
+      <svg viewBox="0 0 36 36" className="h-8 w-8" fill="none">
+        <path
+          d="M10.5 18.5L15.5 23.5L25.5 13"
+          stroke="var(--accent-primary)"
+          strokeWidth="3.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="fp-check-draw"
+        />
+      </svg>
+    );
+  }
+
+  if (
+    isDelivery &&
+    deliveryStatus &&
+    ['assigned', 'collected', 'en_route', 'arrived'].includes(deliveryStatus)
+  ) {
+    return (
+      <svg viewBox="0 0 36 36" className="fp-float-soft h-9 w-9" fill="none">
+        <circle
+          cx="11.5"
+          cy="24.5"
+          r="3.8"
+          fill="var(--accent-tint)"
+          stroke="var(--accent-primary)"
+          strokeWidth="2.1"
+        />
+        <circle
+          cx="25"
+          cy="24.5"
+          r="3.8"
+          fill="var(--accent-tint)"
+          stroke="var(--accent-primary)"
+          strokeWidth="2.1"
+        />
+        <path
+          d="M11.5 24.5L16.5 14H22.2L25 24.5M14.5 18.5H23"
+          stroke="var(--accent-primary)"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M21 11.5H24.5"
+          stroke="var(--accent-primary)"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+        />
       </svg>
     );
   }

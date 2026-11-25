@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
+  Award,
   CheckCircle2,
   ChevronRight,
   Copy,
@@ -8,8 +9,10 @@ import {
   ExternalLink,
   Heart,
   Loader2,
+  LogOut,
   Mail,
   MailCheck,
+  MapPin,
   Pencil,
   Phone,
   Send,
@@ -34,10 +37,12 @@ import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatform } from '../../platform/context.js';
+import { CustomerAddressesPanel } from './CustomerAddressesPanel.js';
 import { useCustomerAuth } from './CustomerAuthContext.js';
-import { Domain1AccountPanels } from './Domain1AccountPanels.js';
+import { AccountSecurityAndPrivacyPanels } from './AccountSecurityAndPrivacyPanels.js';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter.js';
 import { SavedFavoritesSection } from '../favorites/SavedFavoritesSection.js';
+import { LoyaltyPage } from '../loyalty/LoyaltyPage.js';
 
 const PHONE_REGEX = /^[+\d][\d\s()-]{5,31}$/;
 
@@ -431,6 +436,8 @@ function AccountLinkingSection({
   );
 }
 
+type AccountTab = 'account' | 'rewards' | 'addresses' | 'favorites';
+
 function AuthenticatedAccountView({
   platform,
   customer,
@@ -444,8 +451,8 @@ function AuthenticatedAccountView({
 }: {
   platform: 'web' | 'telegram';
   customer: CustomerDto;
-  activeTab?: 'account' | 'favorites';
-  onTabChange?: (tab: 'account' | 'favorites') => void;
+  activeTab?: AccountTab;
+  onTabChange?: (tab: AccountTab) => void;
   onLinked: (next: CustomerDto) => Promise<void>;
   onResendVerification: () => Promise<void>;
   onUpdateProfile: (payload: { displayName?: string; phone?: string | null }) => Promise<CustomerDto>;
@@ -467,8 +474,14 @@ function AuthenticatedAccountView({
     setPhoneInput(customer.phone ?? '');
   }, [customer.phone]);
 
-  const isStaff = customer.role === 'staff' || customer.role === 'admin';
   const hasEmailAuth = customer.authMethods.includes('email');
+
+  const accountTabs: Array<{ id: AccountTab; label: string; icon: typeof User }> = [
+    { id: 'account', label: 'Account', icon: User },
+    { id: 'rewards', label: 'Rewards & Passes', icon: Award },
+    { id: 'addresses', label: 'Addresses', icon: MapPin },
+    { id: 'favorites', label: 'Favorites', icon: Heart }
+  ];
 
   async function handleSavePhone(e: React.FormEvent) {
     e.preventDefault();
@@ -517,172 +530,177 @@ function AuthenticatedAccountView({
     }
   }
 
+  const signOutAction =
+    platform === 'web' ? (
+      <button
+        type="button"
+        onClick={async () => {
+          await onLogout();
+          showToast('Signed out');
+          navigate(buildMerchantPath('/', getActiveMerchantSlug()));
+        }}
+        className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl text-[0.9375rem] font-semibold transition-colors hover:opacity-90 active:scale-[0.99] cursor-pointer"
+        style={{
+          backgroundColor: 'var(--signal-danger-bg)',
+          color: 'var(--signal-danger)'
+        }}
+      >
+        <LogOut className="h-4 w-4" aria-hidden="true" />
+        <span>Sign Out</span>
+      </button>
+    ) : (
+      <Button
+        variant="secondary"
+        className="w-full"
+        onClick={() => navigate(buildMerchantPath('/', getActiveMerchantSlug()))}
+      >
+        Back to Menu
+      </Button>
+    );
+
   return (
     <div className="w-full py-2">
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start lg:gap-6">
-        {/* Left Identity Column on Desktop */}
-        <div className="space-y-4 lg:col-span-4 lg:sticky lg:top-20">
-          <div className="surface-card rounded-3xl p-4 sm:p-5 lg:p-6">
-            {/* Compact horizontal summary on mobile, centered Apple Account card on desktop */}
-            <header className="flex items-center gap-3.5 text-left lg:flex-col lg:text-center">
-              {customer.image ? (
-                <img
-                  src={customer.image}
-                  alt={customer.displayName}
-                  className="h-12 w-12 shrink-0 rounded-full border object-cover lg:h-[72px] lg:w-[72px]"
-                  style={{ borderColor: 'var(--border-subtle)' }}
-                />
-              ) : (
-                <div
-                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full font-display text-[1.125rem] font-semibold lg:h-[72px] lg:w-[72px] lg:text-[1.5rem]"
-                  style={{
-                    backgroundColor: 'var(--bg-subtle)',
-                    color: 'var(--text-primary)',
-                    border: '1px solid var(--border-subtle)'
-                  }}
-                  aria-hidden="true"
-                >
-                  {getInitials(customer.displayName)}
-                </div>
-              )}
-
-              <div className="min-w-0 flex-1 lg:w-full">
-                <h1 className="truncate font-display text-[1.125rem] font-semibold tracking-tight lg:mt-3.5 lg:text-[1.375rem]">
-                  {platform === 'telegram' ? 'Telegram Account' : customer.displayName}
-                </h1>
-
-                <p className="mt-0.5 truncate text-[0.875rem] lg:text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
-                  {platform === 'telegram'
-                    ? customer.telegramUsername
-                      ? `${customer.displayName} · @${customer.telegramUsername}`
-                      : customer.displayName
-                    : customer.email ??
-                      (customer.telegramUsername ? `@${customer.telegramUsername}` : 'Kampot Coffee Account')}
-                </p>
-
-                {customer.email ? (
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5 lg:mt-2.5 lg:justify-center lg:gap-2">
-                    <span
-                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold"
-                      style={{
-                        backgroundColor: customer.emailVerified
-                          ? 'var(--signal-ready-bg)'
-                          : 'var(--signal-preparing-bg)',
-                        color: customer.emailVerified
-                          ? 'var(--signal-ready)'
-                          : 'var(--signal-preparing)'
-                      }}
-                    >
-                      {customer.emailVerified ? (
-                        <>
-                          <MailCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Verified</span>
-                        </>
-                      ) : (
-                        <>
-                          <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Unverified</span>
-                        </>
-                      )}
-                    </span>
-
-                    {isStaff ? (
-                      <span
-                        className="rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold"
-                        style={{
-                          backgroundColor: 'var(--bg-subtle)',
-                          color: 'var(--text-secondary)'
-                        }}
-                      >
-                        {customer.role === 'admin' ? 'Admin' : 'Staff'}
-                      </span>
-                    ) : null}
-                  </div>
-                ) : null}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start lg:gap-8">
+        {/* Left Identity & Desktop Navigation Column (Borderless Profile Header) */}
+        <div className="space-y-5 lg:col-span-4 lg:sticky lg:top-20">
+          <header className="flex flex-col items-center px-2 pt-2 text-center">
+            {customer.image ? (
+              <img
+                src={customer.image}
+                alt={customer.displayName}
+                className="h-20 w-20 shrink-0 rounded-full border object-cover"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              />
+            ) : (
+              <div
+                className="flex h-20 w-20 shrink-0 items-center justify-center rounded-full font-display text-[1.625rem] font-semibold"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-subtle)'
+                }}
+                aria-hidden="true"
+              >
+                {getInitials(customer.displayName)}
               </div>
-            </header>
+            )}
 
-            {/* Sign Out (Web) or Back to Menu (Telegram) */}
-            <div className="mt-4 border-t pt-3.5 lg:mt-5 lg:pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
-              {platform === 'web' ? (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await onLogout();
-                    showToast('Signed out');
-                    navigate(buildMerchantPath('/', getActiveMerchantSlug()));
-                  }}
-                  className="flex min-h-[44px] w-full items-center justify-center rounded-xl text-[0.9375rem] font-semibold transition-colors hover:bg-black/[0.03] active:scale-[0.99] dark:hover:bg-white/[0.04] cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--signal-danger-bg)',
-                    color: 'var(--signal-danger)'
-                  }}
-                >
-                  Sign Out
-                </button>
-              ) : (
-                <Button
-                  variant="secondary"
-                  className="w-full"
-                  onClick={() => navigate(buildMerchantPath('/', getActiveMerchantSlug()))}
-                >
-                  Back to Menu
-                </Button>
-              )}
+            <div className="mt-3 w-full min-w-0">
+              <h1 className="truncate font-display text-[1.375rem] font-bold tracking-tight lg:text-[1.5rem]">
+                {platform === 'telegram' ? 'Telegram Account' : customer.displayName}
+              </h1>
+
+              <p className="mt-0.5 truncate text-[0.875rem] lg:text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
+                {platform === 'telegram'
+                  ? customer.telegramUsername
+                    ? `${customer.displayName} · @${customer.telegramUsername}`
+                    : customer.displayName
+                  : customer.email ??
+                    (customer.telegramUsername ? `@${customer.telegramUsername}` : 'Kampot Coffee Account')}
+              </p>
+
+              {customer.email ? (
+                <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5 lg:hidden">
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[0.75rem] font-semibold"
+                    style={{
+                      backgroundColor: customer.emailVerified
+                        ? 'var(--signal-ready-bg)'
+                        : 'var(--signal-preparing-bg)',
+                      color: customer.emailVerified
+                        ? 'var(--signal-ready)'
+                        : 'var(--signal-preparing)'
+                    }}
+                  >
+                    {customer.emailVerified ? (
+                      <>
+                        <MailCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Verified</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Unverified</span>
+                      </>
+                    )}
+                  </span>
+                </div>
+              ) : null}
             </div>
-          </div>
+          </header>
+
+          {/* Desktop Sidebar Vertical Section Nav */}
+          <nav
+            aria-label="Account sections desktop"
+            className="hidden lg:block surface-card space-y-1 rounded-2xl p-2"
+          >
+            {accountTabs.map((item) => {
+              const Icon = item.icon;
+              const selected = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onTabChange?.(item.id)}
+                  className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3.5 text-[0.875rem] font-semibold transition-all cursor-pointer"
+                  style={
+                    selected
+                      ? {
+                          backgroundColor: 'var(--accent-tint)',
+                          color: 'var(--accent-primary)'
+                        }
+                      : { color: 'var(--text-secondary)' }
+                  }
+                >
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Desktop Sign Out Button */}
+          <div className="hidden lg:block">{signOutAction}</div>
         </div>
 
-        {/* Right Details, Linking, Favorites & Legal Column on Desktop */}
-        <div className="space-y-5 lg:col-span-8">
-          {/* Responsive Account / Favorites Tab Switcher */}
+        {/* Right Details, Rewards, Addresses, Favorites & Legal Column */}
+        <div className="min-w-0 space-y-5 lg:col-span-8">
+          {/* Mobile Horizontal Tab Switcher */}
           <div
             role="tablist"
             aria-label="Account sections"
-            className="grid w-full grid-cols-2 gap-1 rounded-2xl border p-1 sm:inline-grid sm:w-auto sm:min-w-[290px]"
+            className="no-scrollbar flex w-full items-center gap-1 overflow-x-auto rounded-2xl border p-1 lg:hidden"
             style={{
               backgroundColor: 'var(--bg-subtle)',
               borderColor: 'var(--border-subtle)'
             }}
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'account'}
-              onClick={() => onTabChange?.('account')}
-              className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl px-4 text-[0.875rem] font-semibold transition-all cursor-pointer"
-              style={
-                activeTab === 'account'
-                  ? {
-                      backgroundColor: 'var(--bg-surface)',
-                      color: 'var(--text-primary)',
-                      boxShadow: '0 1px 3px rgba(0,0,0,0.08)'
-                    }
-                  : { color: 'var(--text-secondary)' }
-              }
-            >
-              <User className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Account</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'favorites'}
-              onClick={() => onTabChange?.('favorites')}
-              className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl px-4 text-[0.875rem] font-semibold transition-all cursor-pointer"
-              style={
-                activeTab === 'favorites'
-                  ? {
-                      backgroundColor: 'var(--bg-surface)',
-                      color: 'var(--text-primary)',
-                      boxShadow: '0 1px 3px rgba(0,0,0,0.08)'
-                    }
-                  : { color: 'var(--text-secondary)' }
-              }
-            >
-              <Heart className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Favorites</span>
-            </button>
+            {accountTabs.map((item) => {
+              const Icon = item.icon;
+              const selected = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => onTabChange?.(item.id)}
+                  className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl px-3.5 text-[0.8125rem] font-semibold transition-all cursor-pointer"
+                  style={
+                    selected
+                      ? {
+                          backgroundColor: 'var(--bg-surface)',
+                          color: 'var(--text-primary)',
+                          boxShadow: '0 1px 3px rgba(0,0,0,0.08)'
+                        }
+                      : { color: 'var(--text-secondary)' }
+                  }
+                >
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="whitespace-nowrap">{item.label}</span>
+                </button>
+              );
+            })}
           </div>
 
           {activeTab === 'favorites' ? (
@@ -693,6 +711,14 @@ function AuthenticatedAccountView({
                 hideWhenEmpty={false}
                 title="Saved Favorites"
               />
+            </div>
+          ) : activeTab === 'rewards' ? (
+            <div role="tabpanel" aria-label="Rewards and Passes">
+              <LoyaltyPage embedded />
+            </div>
+          ) : activeTab === 'addresses' ? (
+            <div role="tabpanel" aria-label="Delivery Addresses">
+              <CustomerAddressesPanel customer={customer} />
             </div>
           ) : (
             <div role="tabpanel" aria-label="Account" className="space-y-6">
@@ -894,11 +920,6 @@ function AuthenticatedAccountView({
                   <DisclosureRowLink to={buildMerchantPath('/auth/forgot-password', getActiveMerchantSlug())} label="Password" value="Reset" />
                 </div>
               ) : null}
-              {isStaff ? (
-                <div style={{ borderColor: 'var(--border-subtle)' }}>
-                  <DisclosureRowLink to={buildMerchantPath('/staff/dashboard', getActiveMerchantSlug())} label="Staff Portal" />
-                </div>
-              ) : null}
             </div>
           </section>
 
@@ -910,7 +931,7 @@ function AuthenticatedAccountView({
           />
 
           {/* Domain 1: Multi-business memberships, TOTP MFA, Active Sessions & Privacy Controls */}
-          <Domain1AccountPanels
+          <AccountSecurityAndPrivacyPanels
             customer={customer}
             onRefreshCustomer={onRefreshCustomer}
           />
@@ -919,6 +940,11 @@ function AuthenticatedAccountView({
           <LegalSection />
             </div>
           )}
+
+          {/* Mobile Sign Out Footer (strictly in Account tab on mobile) */}
+          {activeTab === 'account' ? (
+            <div className="pt-2 lg:hidden">{signOutAction}</div>
+          ) : null}
         </div>
       </div>
     </div>
@@ -946,23 +972,26 @@ export function AuthPage() {
   const { showToast } = useToast();
 
   const rawRedirect = searchParams.get('redirect');
-  const activeTab: 'account' | 'favorites' =
-    searchParams.get('tab') === 'favorites' ? 'favorites' : 'account';
+  const rawTab = searchParams.get('tab');
+  const activeTab: AccountTab =
+    rawTab === 'favorites' || rawTab === 'rewards' || rawTab === 'addresses'
+      ? rawTab
+      : 'account';
   const redirectTo = toTenant(
     rawRedirect
       ? getSafeRedirect(rawRedirect)
-      : activeTab === 'favorites'
-        ? '/auth?tab=favorites'
+      : activeTab !== 'account'
+        ? `/auth?tab=${activeTab}`
         : '/'
   );
   const verifiedParam = searchParams.get('verified') === '1';
 
-  function handleTabChange(nextTab: 'account' | 'favorites') {
+  function handleTabChange(nextTab: AccountTab) {
     const next = new URLSearchParams(searchParams);
-    if (nextTab === 'favorites') {
-      next.set('tab', 'favorites');
-    } else {
+    if (nextTab === 'account') {
       next.delete('tab');
+    } else {
+      next.set('tab', nextTab);
     }
     setSearchParams(next, { replace: true });
   }
@@ -1067,6 +1096,12 @@ export function AuthPage() {
             Back to Menu
           </Button>
         </div>
+        <section aria-label="Rewards and loyalty" className="space-y-2">
+          <SectionLabel>Rewards &amp; Passes</SectionLabel>
+          <div className="surface-card overflow-hidden rounded-2xl">
+            <DisclosureRowLink to={toTenant('/rewards')} label="Kampot Rewards & Drink Passes" value="View" />
+          </div>
+        </section>
         <LegalSection />
       </div>
     );

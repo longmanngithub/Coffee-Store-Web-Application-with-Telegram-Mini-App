@@ -1,23 +1,23 @@
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import * as coreSchema from './schema.js';
-import * as domain1Schema from './domain1Schema.js';
-import * as domain2Schema from './domain2Schema.js';
-import * as domain3Schema from './domain3Schema.js';
-import * as domain4Schema from './domain4Schema.js';
-import * as domain5Schema from './domain5Schema.js';
-import * as domain6Schema from './domain6Schema.js';
-import * as domain8DeliverySchema from './domain8DeliverySchema.js';
+import * as platformTenancySchema from './platformTenancySchema.js';
+import * as catalogRecipesSchema from './catalogRecipesSchema.js';
+import * as operationsPosSchema from './operationsPosSchema.js';
+import * as inventoryProcurementSchema from './inventoryProcurementSchema.js';
+import * as loyaltyPassesSchema from './loyaltyPassesSchema.js';
+import * as staffOpsSchema from './staffOpsSchema.js';
+import * as deliveryLogisticsSchema from './deliveryLogisticsSchema.js';
 
 const schema = {
   ...coreSchema,
-  ...domain1Schema,
-  ...domain2Schema,
-  ...domain3Schema,
-  ...domain4Schema,
-  ...domain5Schema,
-  ...domain6Schema,
-  ...domain8DeliverySchema
+  ...platformTenancySchema,
+  ...catalogRecipesSchema,
+  ...operationsPosSchema,
+  ...inventoryProcurementSchema,
+  ...loyaltyPassesSchema,
+  ...staffOpsSchema,
+  ...deliveryLogisticsSchema
 };
 
 export type AppDb = NodePgDatabase<typeof schema>;

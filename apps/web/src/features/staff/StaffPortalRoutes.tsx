@@ -12,6 +12,7 @@ import {
 } from '../../design-system/PageSkeletons.js';
 import { StaffShell } from '../../layouts/StaffShell.js';
 import { StaffAuthProvider } from './StaffAuthContext.js';
+import { StaffBranchProvider } from './StaffBranchContext.js';
 
 const LazyStaffLoginPage = lazy(async () => {
   const mod = await import('./StaffLoginPage.js');
@@ -121,7 +122,13 @@ export function StaffPortalRoutes() {
           <StaffAuthProvider>
             <Routes>
               <Route path="login" element={withStaffLazy(<LazyStaffLoginPage />, <AuthPageSkeleton />)} />
-              <Route element={<StaffShell />}>
+              <Route
+                element={
+                  <StaffBranchProvider>
+                    <StaffShell />
+                  </StaffBranchProvider>
+                }
+              >
                 <Route index element={<Navigate to="dashboard" replace />} />
                 <Route path="dashboard" element={withStaffLazy(<LazyStaffDashboardPage />, <StaffDashboardSkeleton />)} />
                 <Route path="orders" element={withStaffLazy(<LazyStaffOrdersPage />, <StaffOrdersSkeleton />)} />

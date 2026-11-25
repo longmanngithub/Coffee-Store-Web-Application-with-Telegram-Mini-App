@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { parseEnv } from '../config/env.js';
 import { createDb } from './client.js';
 import { authUsers } from './schema.js';
-import { auditLogs, platformRoleAssignments } from './domain1Schema.js';
+import { auditLogs, platformRoleAssignments } from './platformTenancySchema.js';
 
 const email = process.argv[2]?.trim().toLowerCase();
 const role = process.argv[3]?.trim() || 'platform_super_admin';

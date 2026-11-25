@@ -28,8 +28,8 @@ import type {
   VehicleType
 } from '@coffee/shared';
 import { KAMPOT_MERCHANT_ID, merchants } from './merchantsSchema.js';
-import { merchantMemberships } from './domain1Schema.js';
-import { staffPrivateMediaFiles } from './domain6Schema.js';
+import { merchantMemberships } from './platformTenancySchema.js';
+import { staffPrivateMediaFiles } from './staffOpsSchema.js';
 import { authUsers, customers, orders, pickupLocations } from './schema.js';
 
 export const merchantDeliveryDefaults = pgTable(

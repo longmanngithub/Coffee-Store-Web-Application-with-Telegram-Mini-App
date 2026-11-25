@@ -6,7 +6,7 @@ import { parseEnv, type AppEnv } from '../config/env.js';
 import { createBetterAuth, hashBetterAuthPassword } from '../lib/auth.js';
 import { noopEmailSender } from '../lib/email.js';
 import { resolveBannerImagePath, resolveProductImagePath } from '../lib/storage.js';
-import { ensureKampotMerchant, runDomain1Backfill } from './backfillDomain1.js';
+import { ensureKampotMerchant, runDomain1Backfill } from './backfillPlatformTenancy.js';
 import { KAMPOT_MERCHANT_ID } from './merchantsSchema.js';
 import { createDb, type AppDb } from './client.js';
 import { BANNER_SEEDS, CATEGORY_SEEDS, DRINK_SEEDS } from './drinksCatalog.js';
@@ -17,7 +17,13 @@ import {
 } from './seedInventory.js';
 import { seedDomain5LoyaltyDefaults } from '../modules/loyalty/service.js';
 import { seedDomain6Defaults } from '../modules/staffOps/helpers.js';
-import { merchantDeliveryDefaults } from './domain8DeliverySchema.js';
+import { merchantDeliveryDefaults } from './deliveryLogisticsSchema.js';
+import {
+  productBundles,
+  productBundleSlotItems,
+  productBundleSlots,
+  storefrontCollections
+} from './catalogRecipesSchema.js';
 import {
   DEFAULT_BANNERS_SEED_ASSETS_DIR,
   DEFAULT_DRINKS_SEED_ASSETS_DIR,
@@ -1256,6 +1262,7 @@ export async function seedDatabase(
     })
     .onConflictDoNothing({ target: merchantDeliveryDefaults.merchantId });
   await seedCatalogRecipesAndInventoryItems(db, valueIdByKey, productIdBySlug);
+  await seedStorefrontCollectionsAndBundles(db, productIdBySlug);
   const shouldSeedLedger =
     options.seedRealisticInventory !== undefined
       ? options.seedRealisticInventory
@@ -1264,6 +1271,291 @@ export async function seedDatabase(
     await seedRealisticBranchInventoryLedger(db, {
       maxBranches: options.maxInventoryBranches
     });
+  }
+}
+
+async function seedStorefrontCollectionsAndBundles(
+  db: AppDb,
+  productIdBySlug: Map<string, string>
+): Promise<void> {
+  const resolveIds = (slugs: string[]) =>
+    slugs.map((s) => productIdBySlug.get(s)).filter((id): id is string => Boolean(id));
+
+  const collectionSeeds: Array<{
+    slug: string;
+    title: string;
+    subtitle: string;
+    description: string;
+    productSlugs: string[];
+    sortOrder: number;
+  }> = [
+    {
+      slug: 'kampot-signature-iced',
+      title: 'Kampot Signature Iced Craft',
+      subtitle: 'Shaken espresso, palm sugar crema & tropical botanical coolers.',
+      description: 'Hand-shaken iced espresso and signature Phnom Penh favorites.',
+      productSlugs: [
+        'iced-brown-sugar-espresso',
+        'kampot-palm-sugar-latte',
+        'iced-kampot-pepper-tonic-espresso',
+        'shaken-hazelnut-oat-espresso'
+      ],
+      sortOrder: 1
+    },
+    {
+      slug: 'morning-espresso-ritual',
+      title: 'Morning Espresso Classics',
+      subtitle: 'Small-batch Cambodian roast pulled fresh for early commuters.',
+      description: 'Classic flat whites, velvet cortados, and rich single-origin shots.',
+      productSlugs: ['flat-white', 'cappuccino', 'caffe-latte', 'cortado-gold'],
+      sortOrder: 2
+    },
+    {
+      slug: 'matcha-tea-bar',
+      title: 'Kyoto Matcha & Tea Bar',
+      subtitle: 'Stone-milled ceremonial matcha whisked over oat, crema & pandan.',
+      description: 'Vibrant hot & iced matcha blends crafted for smooth afternoon energy.',
+      productSlugs: [
+        'uji-ceremonial-matcha-latte',
+        'iced-strawberry-foam-matcha',
+        'pandan-creme-matcha-latte',
+        'coconut-cloud-matcha'
+      ],
+      sortOrder: 3
+    },
+    {
+      slug: 'artisan-bakery-pairings',
+      title: 'Artisan Bakery & Bistro',
+      subtitle: 'Flaky French-butter croissants & warm savory melts baked daily.',
+      description: 'Pair your daily brew with warm laminated pastries or hot breakfast.',
+      productSlugs: [
+        'french-cultured-butter-croissant',
+        'dark-cacao-baton-pain-au-chocolat',
+        'smoked-bacon-gouda-ciabatta',
+        'toasted-almond-frangipane-croissant'
+      ],
+      sortOrder: 4
+    }
+  ];
+
+  for (const col of collectionSeeds) {
+    const productIds = resolveIds(col.productSlugs);
+    if (productIds.length === 0) continue;
+    await db
+      .insert(storefrontCollections)
+      .values({
+        merchantId: KAMPOT_MERCHANT_ID,
+        slug: col.slug,
+        title: col.title,
+        subtitle: col.subtitle,
+        description: col.description,
+        heroImagePath: null,
+        productIdsJson: productIds,
+        status: 'published',
+        sortOrder: col.sortOrder
+      })
+      .onConflictDoNothing({
+        target: [storefrontCollections.merchantId, storefrontCollections.slug]
+      });
+  }
+
+  const bundleSeeds: Array<{
+    slug: string;
+    name: string;
+    description: string;
+    bundlePriceCents: number;
+    sortOrder: number;
+    slots: Array<{
+      slotCode: string;
+      slotName: string;
+      items: Array<{ slug: string; isDefault?: boolean; surchargeCents?: number }>;
+    }>;
+  }> = [
+    {
+      slug: 'kampot-morning-pairing',
+      name: 'Kampot Morning Pairing',
+      description: 'Choose any morning espresso or signature latte plus a fresh-baked pastry.',
+      bundlePriceCents: 590,
+      sortOrder: 1,
+      slots: [
+        {
+          slotCode: 'drink',
+          slotName: 'Choose Drink',
+          items: [
+            { slug: 'flat-white', isDefault: true, surchargeCents: 0 },
+            { slug: 'caffe-latte', surchargeCents: 0 },
+            { slug: 'kampot-palm-sugar-latte', surchargeCents: 50 }
+          ]
+        },
+        {
+          slotCode: 'pastry',
+          slotName: 'Choose Pastry',
+          items: [
+            { slug: 'french-cultured-butter-croissant', isDefault: true, surchargeCents: 0 },
+            { slug: 'dark-cacao-baton-pain-au-chocolat', surchargeCents: 35 },
+            { slug: 'toasted-almond-frangipane-croissant', surchargeCents: 50 }
+          ]
+        }
+      ]
+    },
+    {
+      slug: 'iced-duo-for-two',
+      name: 'Iced Signature Duo',
+      description: 'Two chilled craft drinks for coffee runs with a friend or coworker.',
+      bundlePriceCents: 750,
+      sortOrder: 2,
+      slots: [
+        {
+          slotCode: 'first_drink',
+          slotName: 'First Drink',
+          items: [
+            { slug: 'iced-brown-sugar-espresso', isDefault: true, surchargeCents: 0 },
+            { slug: 'shaken-hazelnut-oat-espresso', surchargeCents: 25 },
+            { slug: 'americano', surchargeCents: 0 }
+          ]
+        },
+        {
+          slotCode: 'second_drink',
+          slotName: 'Second Drink',
+          items: [
+            { slug: 'spanish-latte', isDefault: true, surchargeCents: 0 },
+            { slug: 'uji-ceremonial-matcha-latte', surchargeCents: 50 },
+            { slug: 'pandan-coconut-latte', surchargeCents: 25 }
+          ]
+        }
+      ]
+    },
+    {
+      slug: 'afternoon-matcha-treat',
+      name: 'Matcha & Bakehouse Break',
+      description: 'Ceremonial matcha paired with an artisan pastry for a balanced afternoon pick-me-up.',
+      bundlePriceCents: 680,
+      sortOrder: 3,
+      slots: [
+        {
+          slotCode: 'matcha',
+          slotName: 'Choose Matcha or Tea',
+          items: [
+            { slug: 'uji-ceremonial-matcha-latte', isDefault: true, surchargeCents: 0 },
+            { slug: 'iced-strawberry-foam-matcha', surchargeCents: 40 },
+            { slug: 'pandan-creme-matcha-latte', surchargeCents: 40 }
+          ]
+        },
+        {
+          slotCode: 'treat',
+          slotName: 'Choose Treat',
+          items: [
+            { slug: 'whipped-ricotta-vanilla-danish', isDefault: true, surchargeCents: 0 },
+            { slug: 'roasted-banana-walnut-pecan-loaf', surchargeCents: 0 }
+          ]
+        }
+      ]
+    },
+    {
+      slug: 'workday-bistro-box',
+      name: 'Workday Brunch & Brew',
+      description: 'Hearty hot breakfast paired with a classic espresso to power through your morning.',
+      bundlePriceCents: 790,
+      sortOrder: 4,
+      slots: [
+        {
+          slotCode: 'coffee',
+          slotName: 'Choose Coffee',
+          items: [
+            { slug: 'americano', isDefault: true, surchargeCents: 0 },
+            { slug: 'cappuccino', surchargeCents: 0 },
+            { slug: 'iced-brown-sugar-espresso', surchargeCents: 50 }
+          ]
+        },
+        {
+          slotCode: 'bistro',
+          slotName: 'Choose Hot Breakfast',
+          items: [
+            { slug: 'smoked-bacon-gouda-ciabatta', isDefault: true, surchargeCents: 0 },
+            { slug: 'sausage-cheddar-brioche-melt', surchargeCents: 0 },
+            { slug: 'truffle-mushroom-gruyere-egg-bites', surchargeCents: 40 }
+          ]
+        }
+      ]
+    }
+  ];
+
+  for (const b of bundleSeeds) {
+    const [existing] = await db
+      .select({ id: productBundles.id })
+      .from(productBundles)
+      .where(and(eq(productBundles.merchantId, KAMPOT_MERCHANT_ID), eq(productBundles.slug, b.slug)))
+      .limit(1);
+    if (existing) continue;
+
+    const resolvedSlots = b.slots
+      .map((s, sIdx) => ({
+        slotCode: s.slotCode,
+        slotName: s.slotName,
+        sortOrder: sIdx,
+        items: s.items
+          .map((item, iIdx) => {
+            const productId = productIdBySlug.get(item.slug);
+            return productId
+              ? {
+                  productId,
+                  isDefault: Boolean(item.isDefault),
+                  surchargeCents: item.surchargeCents ?? 0,
+                  sortOrder: iIdx
+                }
+              : null;
+          })
+          .filter((item): item is NonNullable<typeof item> => Boolean(item))
+      }))
+      .filter((s) => s.items.length > 0);
+
+    if (resolvedSlots.length !== b.slots.length) continue;
+
+    const [createdBundle] = await db
+      .insert(productBundles)
+      .values({
+        merchantId: KAMPOT_MERCHANT_ID,
+        slug: b.slug,
+        name: b.name,
+        description: b.description,
+        imagePath: null,
+        bundleType: 'configurable',
+        bundlePriceCents: b.bundlePriceCents,
+        isActive: true,
+        sortOrder: b.sortOrder
+      })
+      .returning({ id: productBundles.id });
+
+    if (!createdBundle) continue;
+
+    for (const slot of resolvedSlots) {
+      const [createdSlot] = await db
+        .insert(productBundleSlots)
+        .values({
+          merchantId: KAMPOT_MERCHANT_ID,
+          bundleId: createdBundle.id,
+          slotCode: slot.slotCode,
+          slotName: slot.slotName,
+          minSelect: 1,
+          maxSelect: 1,
+          sortOrder: slot.sortOrder
+        })
+        .returning({ id: productBundleSlots.id });
+
+      if (!createdSlot) continue;
+
+      await db.insert(productBundleSlotItems).values(
+        slot.items.map((item) => ({
+          merchantId: KAMPOT_MERCHANT_ID,
+          slotId: createdSlot.id,
+          productId: item.productId,
+          isDefault: item.isDefault,
+          surchargeCents: item.surchargeCents,
+          allowModifiers: true,
+          sortOrder: item.sortOrder
+        }))
+      );
+    }
   }
 }
 

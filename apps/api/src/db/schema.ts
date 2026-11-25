@@ -594,6 +594,7 @@ export const orders = pgTable(
     pickupLocationAddressSnapshot: text('pickup_location_address_snapshot'),
     telegramChatId: text('telegram_chat_id'),
     telegramMessageId: integer('telegram_message_id'),
+    telegramReceiptSequence: integer('telegram_receipt_sequence').notNull().default(0),
     status: text('status').notNull(),
     cancelReason: text('cancel_reason'),
     subtotalCents: integer('subtotal_cents').notNull(),

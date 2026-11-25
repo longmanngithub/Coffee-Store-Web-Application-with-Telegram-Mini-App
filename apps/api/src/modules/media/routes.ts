@@ -9,7 +9,7 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { mediaAssets, storefrontCollections } from '../../db/domain2Schema.js';
+import { mediaAssets, storefrontCollections } from '../../db/catalogRecipesSchema.js';
 import { products, promoBanners } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { conflict, notFound } from '../../lib/errors.js';

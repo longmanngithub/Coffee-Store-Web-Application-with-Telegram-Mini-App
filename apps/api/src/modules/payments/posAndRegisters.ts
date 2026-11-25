@@ -8,26 +8,29 @@ import {
   createPosOrderSchema,
   generateOrderInvoiceSchema,
   openRegisterSessionSchema,
+  type CutluyPaymentResponseDto,
   type PaymentReconciliationSummaryDto,
+  type PaymentStatus,
   type PosCashMovementDto,
   type PosRegisterSessionDto,
+  type SupportedCurrency,
   type TemperatureMode
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { paymentVerifications } from '../../db/domain1Schema.js';
+import { paymentVerifications } from '../../db/platformTenancySchema.js';
 import {
   pricingAdjustmentApprovals,
   productBundles,
   productBundleSlots
-} from '../../db/domain2Schema.js';
+} from '../../db/catalogRecipesSchema.js';
 import {
   orderReceiptsInvoices,
   orderRefunds,
   posCashMovements,
   posRegisterSessions
-} from '../../db/domain3Schema.js';
-import { customerPassPurchases } from '../../db/domain5Schema.js';
+} from '../../db/operationsPosSchema.js';
+import { customerPassPurchases } from '../../db/loyaltyPassesSchema.js';
 import {
   customers,
   orderItemOptions,
@@ -68,6 +71,7 @@ import {
 } from '../inventory/ledger.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import { ensureMerchantCustomerRecord } from '../tenancy/resolver.js';
+import type { CutluyGateway } from './cutluyGateway.js';
 import { claimVerifiedPaymentSettlement } from './settlements.js';
 
 function resolveDefaultOptionValueIds(
@@ -219,7 +223,8 @@ export function registerPosAndRegisterRoutes(
   db: AppDb,
   env: AppEnv,
   betterAuth: BetterAuthInstance,
-  realtimeHub?: OrderRealtimeHub
+  realtimeHub?: OrderRealtimeHub,
+  cutluyGateway?: CutluyGateway
 ): void {
   // 1. Branch Counter POS Order Entry
   fastify.post('/api/staff/pos/orders', async (request, reply) => {
@@ -231,12 +236,14 @@ export function registerPosAndRegisterRoutes(
     if (!scoped) return;
 
     if (
-      (body.paymentMethod === 'cash' || body.paymentMethod === 'external_khqr') &&
+      (body.paymentMethod === 'cash' ||
+        body.paymentMethod === 'external_khqr' ||
+        body.paymentMethod === 'demo_payment') &&
       !scoped.access.permissions.has('payments.record_manual')
     ) {
       throw conflict(
         'PERMISSION_DENIED',
-        'Recording counter cash or external KHQR requires payments.record_manual permission.'
+        'Recording counter cash, external KHQR, or demo payment requires payments.record_manual permission.'
       );
     }
 
@@ -628,13 +635,59 @@ export function registerPosAndRegisterRoutes(
         throwOnBlockedSyntheticTax: true
       });
 
+      let cashTender:
+        | {
+            receivedCents: number;
+            changeDueCents: number;
+            receivedMinor: number;
+            changeDueMinor: number;
+            currency: SupportedCurrency;
+          }
+        | undefined;
+
+      if (
+        body.paymentMethod === 'cash' &&
+        (body.cashReceivedCents !== undefined || body.cashReceivedMinor !== undefined)
+      ) {
+        const rate = pricingCtx.exchangeRate.rate;
+        const receivedMinor =
+          body.cashReceivedMinor !== undefined
+            ? body.cashReceivedMinor
+            : body.checkoutCurrency === 'KHR'
+              ? Math.round(((body.cashReceivedCents ?? 0) / 100) * rate)
+              : (body.cashReceivedCents ?? 0);
+        const receivedCents =
+          body.cashReceivedCents !== undefined
+            ? body.cashReceivedCents
+            : body.checkoutCurrency === 'KHR'
+              ? Math.round((receivedMinor / rate) * 100)
+              : receivedMinor;
+
+        const requiredMinor =
+          body.checkoutCurrency === 'KHR' ? breakdown.checkoutTotalMinor : breakdown.totalCents;
+        if (receivedMinor < requiredMinor) {
+          throw badRequest('INSUFFICIENT_CASH', 'Cash received is less than the order total.');
+        }
+
+        cashTender = {
+          receivedCents,
+          changeDueCents: Math.max(0, receivedCents - breakdown.totalCents),
+          receivedMinor,
+          changeDueMinor: Math.max(0, receivedMinor - requiredMinor),
+          currency: body.checkoutCurrency
+        };
+      }
+
       const seqRes = await tx.execute<{ seq: string | number }>(
         sql`SELECT nextval('order_number_seq') AS seq`
       );
       const seqNum = seqRes.rows[0]?.seq;
       const orderNumber = `KC-${seqNum}`;
 
-      const isImmediateReal = body.paymentMethod === 'cash' || body.paymentMethod === 'external_khqr';
+      const isImmediateReal =
+        body.paymentMethod === 'cash' ||
+        body.paymentMethod === 'external_khqr' ||
+        body.paymentMethod === 'demo_payment';
       const isSandbox = body.paymentMethod === 'sandbox_test';
       const inventoryPolicy = await getOrCreateInventoryPolicy(tx, scoped.merchant.merchantId);
       const unpaidExpiresAt =
@@ -785,7 +838,10 @@ export function registerPosAndRegisterRoutes(
               amountCents: breakdown.totalCents,
               currency: 'USD',
               externalReference: body.externalReference ?? null,
-              note: `POS counter ${body.paymentMethod} payment`,
+              note:
+                body.paymentMethod === 'demo_payment'
+                  ? 'POS counter demo payment (recorded as verified real payment)'
+                  : `POS counter ${body.paymentMethod} payment`,
               actorUserId: scoped.staff.staffUserId
             })
             .returning();
@@ -874,8 +930,63 @@ export function registerPosAndRegisterRoutes(
       });
 
       const dto = await loadOrderDtoById(tx, insertedOrder!.id, true, scoped.merchant.merchantId, false);
-      return { order: dto!, receipt };
+      return { order: dto!, receipt, cashTender };
     });
+
+    let cutluyPayment: CutluyPaymentResponseDto | undefined;
+    if (body.paymentMethod === 'cutluy_khqr') {
+      const idempotencyKey = `pos:${result.order.id}:cutluy:attempt:1`;
+      let cutluyId = `demo_cutluy_${randomUUID()}`;
+      let checkoutUrl = '';
+      let qrString = `00020101021229300012kh.com.cutluy0114${result.order.orderNumber}5204581453038405404${(result.order.totalCents / 100).toFixed(2)}5802KH5913Kampot Coffee6010Phnom Penh6304DEMO`;
+      let mappedStatus: PaymentStatus = 'requires_action';
+      let createdCurrency = 'USD';
+
+      if (cutluyGateway?.isConfigured()) {
+        const created = await cutluyGateway.createPayment({
+          amountCents: result.order.totalCents,
+          orderId: result.order.id,
+          orderNumber: result.order.orderNumber,
+          customerId: result.order.customerId,
+          idempotencyKey
+        });
+        cutluyId = created.id;
+        checkoutUrl = created.checkoutUrl;
+        qrString = created.qrString;
+        createdCurrency = created.currency || 'USD';
+        mappedStatus = created.status === 'paid' ? 'succeeded' : 'requires_action';
+      }
+
+      const [insertedPayment] = await db
+        .insert(payments)
+        .values({
+          merchantId: scoped.merchant.merchantId,
+          orderId: result.order.id,
+          provider: 'cutluy',
+          stripePaymentIntentId: null,
+          cutluyPaymentId: cutluyId,
+          checkoutUrl,
+          qrString,
+          idempotencyKey,
+          amountCents: result.order.totalCents,
+          currency: createdCurrency,
+          status: mappedStatus,
+          paymentClassification: 'real_external',
+          verificationStatus: 'unverified',
+          providerEvidenceStatus: 'webhook_pending'
+        })
+        .returning({ id: payments.id });
+
+      cutluyPayment = {
+        paymentId: insertedPayment?.id ?? cutluyId,
+        cutluyPaymentId: cutluyId,
+        status: mappedStatus,
+        amountCents: result.order.totalCents,
+        currency: createdCurrency,
+        checkoutUrl,
+        qrString
+      };
+    }
 
     realtimeHub?.publishOrderEvent({
       type: 'order.created',
@@ -888,8 +999,286 @@ export function registerPosAndRegisterRoutes(
       updatedAt: result.order.updatedAt
     });
 
-    return reply.status(201).send(result);
+    return reply.status(201).send({
+      order: result.order,
+      receipt: result.receipt,
+      ...(cutluyPayment ? { cutluyPayment } : {}),
+      ...(result.cashTender ? { cashTender: result.cashTender } : {})
+    });
   });
+
+  fastify.get<{ Params: { orderId: string } }>(
+    '/api/staff/pos/orders/:orderId/cutluy-status',
+    async (request, reply) => {
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['payments.read', 'payments.record_manual', 'orders.fulfill']
+      });
+      if (!scoped) return;
+
+      const [orderRow] = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.id, orderId), eq(orders.merchantId, scoped.merchant.merchantId)))
+        .limit(1);
+      if (!orderRow) {
+        throw notFound('ORDER_NOT_FOUND', 'Order was not found.');
+      }
+      if (orderRow.pickupLocationId && !canAccessBranch(scoped.access, orderRow.pickupLocationId)) {
+        throw notFound('LOCATION_NOT_FOUND', 'Order belongs to a branch outside your authorized scope.');
+      }
+
+      const [latestPayment] = await db
+        .select()
+        .from(payments)
+        .where(and(eq(payments.orderId, orderId), eq(payments.provider, 'cutluy')))
+        .orderBy(desc(payments.createdAt))
+        .limit(1);
+
+      if (orderRow.status === 'paid') {
+        const dto = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
+        return { order: dto!, paymentStatus: 'succeeded' as PaymentStatus };
+      }
+
+      if (
+        cutluyGateway?.isConfigured() &&
+        latestPayment?.cutluyPaymentId &&
+        !latestPayment.cutluyPaymentId.startsWith('demo_cutluy_')
+      ) {
+        const remote = await cutluyGateway.retrievePayment(latestPayment.cutluyPaymentId);
+        if (remote.status === 'paid') {
+          const now = new Date();
+          const settledDto = await db.transaction(async (tx) => {
+            await tx
+              .update(orders)
+              .set({
+                status: 'paid',
+                paidAt: now,
+                unpaidExpiresAt: null,
+                paymentClassification: 'real_external',
+                verificationStatus: 'provider_verified',
+                providerEvidenceStatus: 'webhook_verified',
+                verifiedAt: now,
+                updatedAt: now
+              })
+              .where(eq(orders.id, orderId));
+
+            await tx
+              .update(payments)
+              .set({
+                status: 'succeeded',
+                paymentClassification: 'real_external',
+                verificationStatus: 'provider_verified',
+                providerEvidenceStatus: 'webhook_verified',
+                verifiedAt: now,
+                updatedAt: now
+              })
+              .where(eq(payments.id, latestPayment.id));
+
+            await tx.insert(paymentVerifications).values({
+              merchantId: scoped.merchant.merchantId,
+              orderId,
+              paymentId: latestPayment.id,
+              action: 'verify_real',
+              method: 'cutluy_khqr',
+              classification: 'real_external',
+              verificationStatus: 'provider_verified',
+              amountCents: orderRow.totalCents,
+              currency: 'USD',
+              externalReference: latestPayment.cutluyPaymentId,
+              note: 'CutLuy KHQR confirmed via POS status check',
+              actorUserId: scoped.staff.staffUserId
+            });
+
+            await ensureOrderReceiptSnapshot(tx, {
+              merchantId: scoped.merchant.merchantId,
+              orderId,
+              documentType: 'receipt',
+              issuedByUserId: scoped.staff.staffUserId
+            });
+
+            return loadOrderDtoById(tx, orderId, true, scoped.merchant.merchantId, false);
+          });
+
+          realtimeHub?.publishOrderEvent({
+            type: 'order.updated',
+            merchantId: scoped.merchant.merchantId,
+            pickupLocationId: settledDto!.pickupLocationId,
+            orderId: settledDto!.id,
+            orderNumber: settledDto!.orderNumber,
+            customerId: settledDto!.customerId,
+            status: settledDto!.status,
+            updatedAt: settledDto!.updatedAt
+          });
+
+          return { order: settledDto!, paymentStatus: 'succeeded' as PaymentStatus };
+        }
+
+        const currentDto = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
+        const remoteStatus: PaymentStatus =
+          remote.status === 'scanned'
+            ? 'scanned'
+            : remote.status === 'expired'
+              ? 'expired'
+              : remote.status === 'failed'
+                ? 'failed'
+                : 'requires_action';
+        return { order: currentDto!, paymentStatus: remoteStatus };
+      }
+
+      const currentDto = await loadOrderDtoById(db, orderId, true, scoped.merchant.merchantId, false);
+      return {
+        order: currentDto!,
+        paymentStatus: (latestPayment?.status as PaymentStatus | undefined) ?? 'requires_action'
+      };
+    }
+  );
+
+  fastify.post<{ Params: { orderId: string } }>(
+    '/api/staff/pos/orders/:orderId/complete-demo-payment',
+    async (request, reply) => {
+      const orderId = parseUuid(request.params.orderId, 'orderId');
+      const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
+        permission: ['payments.record_manual', 'orders.fulfill']
+      });
+      if (!scoped) return;
+
+      const settled = await db.transaction(async (tx) => {
+        const [orderRow] = await tx
+          .select()
+          .from(orders)
+          .where(and(eq(orders.id, orderId), eq(orders.merchantId, scoped.merchant.merchantId)))
+          .limit(1);
+        if (!orderRow) {
+          throw notFound('ORDER_NOT_FOUND', 'Order was not found.');
+        }
+        if (orderRow.pickupLocationId && !canAccessBranch(scoped.access, orderRow.pickupLocationId)) {
+          throw notFound('LOCATION_NOT_FOUND', 'Order belongs to a branch outside your authorized scope.');
+        }
+
+        const now = new Date();
+        if (orderRow.status !== 'paid') {
+          await tx
+            .update(orders)
+            .set({
+              status: 'paid',
+              paidAt: now,
+              unpaidExpiresAt: null,
+              paymentClassification: 'real_external',
+              verificationStatus: 'staff_verified',
+              providerEvidenceStatus: 'none',
+              verifiedByUserId: scoped.staff.staffUserId,
+              verifiedAt: now,
+              updatedAt: now
+            })
+            .where(eq(orders.id, orderId));
+
+          const [latestPayment] = await tx
+            .select()
+            .from(payments)
+            .where(eq(payments.orderId, orderId))
+            .orderBy(desc(payments.createdAt))
+            .limit(1);
+
+          let paymentId = latestPayment?.id ?? null;
+          if (latestPayment) {
+            await tx
+              .update(payments)
+              .set({
+                status: 'succeeded',
+                paymentClassification: 'real_external',
+                verificationStatus: 'staff_verified',
+                verifiedByUserId: scoped.staff.staffUserId,
+                verifiedAt: now,
+                updatedAt: now
+              })
+              .where(eq(payments.id, latestPayment.id));
+          } else {
+            const [createdPayment] = await tx
+              .insert(payments)
+              .values({
+                merchantId: scoped.merchant.merchantId,
+                orderId,
+                provider: 'external_khqr',
+                idempotencyKey: `pos-demo-${orderId}-${randomUUID()}`,
+                amountCents: orderRow.totalCents,
+                currency: 'USD',
+                status: 'succeeded',
+                paymentClassification: 'real_external',
+                verificationStatus: 'staff_verified',
+                providerEvidenceStatus: 'none',
+                verifiedByUserId: scoped.staff.staffUserId,
+                verifiedAt: now
+              })
+              .returning({ id: payments.id });
+            paymentId = createdPayment?.id ?? null;
+          }
+
+          await tx.insert(paymentVerifications).values({
+            merchantId: scoped.merchant.merchantId,
+            orderId,
+            paymentId,
+            action: 'verify_real',
+            method: 'cutluy_khqr',
+            classification: 'real_external',
+            verificationStatus: 'staff_verified',
+            amountCents: orderRow.totalCents,
+            currency: 'USD',
+            externalReference: latestPayment?.cutluyPaymentId ?? null,
+            note: 'POS CutLuy / Demo checkout completed (recorded as verified real payment)',
+            actorUserId: scoped.staff.staffUserId
+          });
+
+          await tx.insert(orderStatusEvents).values({
+            merchantId: scoped.merchant.merchantId,
+            orderId,
+            fromStatus: orderRow.status,
+            toStatus: 'paid',
+            actorType: 'staff',
+            actorId: scoped.staff.staffUserId,
+            note: 'POS demo payment completed'
+          });
+
+          await recordAuditLog(tx as unknown as AppDb, {
+            merchantId: scoped.merchant.merchantId,
+            branchId: orderRow.pickupLocationId,
+            actorUserId: scoped.staff.staffUserId,
+            actorType: 'merchant_staff',
+            action: 'pos.order.demo_payment_completed',
+            targetType: 'order',
+            targetId: orderId,
+            metadata: {
+              orderNumber: orderRow.orderNumber,
+              totalCents: orderRow.totalCents
+            }
+          });
+        }
+
+        const receipt = await ensureOrderReceiptSnapshot(tx, {
+          merchantId: scoped.merchant.merchantId,
+          orderId,
+          documentType: 'receipt',
+          issuedByUserId: scoped.staff.staffUserId
+        });
+
+        const dto = await loadOrderDtoById(tx, orderId, true, scoped.merchant.merchantId, false);
+        return { order: dto!, receipt };
+      });
+
+      realtimeHub?.publishOrderEvent({
+        type: 'order.updated',
+        merchantId: scoped.merchant.merchantId,
+        pickupLocationId: settled.order.pickupLocationId,
+        orderId: settled.order.id,
+        orderNumber: settled.order.orderNumber,
+        customerId: settled.order.customerId,
+        status: settled.order.status,
+        updatedAt: settled.order.updatedAt
+      });
+
+      return settled;
+    }
+  );
 
   // 2. Register Sessions & Cash Close
   fastify.get<{ Querystring: { branchId?: string } }>(

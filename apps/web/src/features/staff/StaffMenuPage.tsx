@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, Pencil, Plus, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { ChevronDown, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   ALLERGEN_TAGS,
@@ -29,8 +29,16 @@ import { InfiniteScrollSentinel, useInfiniteScroll } from '../../hooks/useInfini
 import { api, ApiClientError, type StaffMenuResponse } from '../../lib/apiClient.js';
 import { useI18n } from '../../lib/i18n.js';
 import { ImageUploadField } from './ImageUploadField.js';
-import { StaffCatalogTools } from './StaffCatalogTools.js';
-import { StaffCommerceTools } from './StaffCommerceTools.js';
+import {
+  CatalogBannersPanel,
+  CatalogCsvPanel,
+  CatalogReorderPanel
+} from './StaffCatalogTools.js';
+import {
+  CommerceCombosAndCollectionsPanel,
+  CommerceMediaLibraryPanel,
+  CommercePricingAndPromosPanel
+} from './StaffCommerceTools.js';
 import {
   getRealWorldDefaultValueId,
   isGroupLockedByTemp,
@@ -39,6 +47,11 @@ import {
   type StaffOptionGroup
 } from './OptionCatalogEditor.js';
 import { useStaffAuth } from './StaffAuthContext.js';
+import {
+  StaffMetricCard,
+  StaffPageHeader,
+  StaffSubTabs
+} from '../../design-system/StaffLayoutPrimitives.js';
 
 type StaffMenuProduct = StaffMenuResponse['products'][number];
 
@@ -249,10 +262,12 @@ export function StaffMenuPage() {
     queryFn: () => api.staffMenu.list()
   });
 
+  const [menuTab, setMenuTab] = useState<
+    'items' | 'options' | 'banners_combos' | 'pricing_promos' | 'import_media'
+  >('items');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
-  const [optionsModalOpen, setOptionsModalOpen] = useState(false);
   const [optionsModalTab, setOptionsModalTab] = useState<'groups' | 'categories'>('groups');
   const [activeSheetTab, setActiveSheetTab] = useState<'details' | 'options'>('details');
   const [slugEditorOpen, setSlugEditorOpen] = useState(false);
@@ -692,71 +707,58 @@ export function StaffMenuPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-[1.625rem] font-extrabold tracking-tight">
-            Menu & Pricing
-          </h1>
-          <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-            Manage coffee drinks, custom option groups, choices, pricing, and drink photos.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <StaffCatalogTools
-            categories={data?.categories ?? []}
-            products={data?.products ?? []}
-            disabled={!data}
-          />
-          <StaffCommerceTools
-            products={data?.products ?? []}
-            locations={activeLocations}
-            disabled={!data}
-          />
-          <Button
-            variant="secondary"
-            className="rounded-full"
-            onClick={() => {
-              setOptionsModalTab('groups');
-              setOptionsModalOpen(true);
-            }}
-            disabled={!data}
-          >
-            <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-            <span>Customize Options</span>
-          </Button>
+    <div className="w-full space-y-6">
+      <StaffPageHeader
+        title="Menu & Pricing"
+        subtitle="Manage drinks and food items, custom option groups, promo banners, combo deals, and media assets."
+        actions={
           <Button className="rounded-full" onClick={openCreateModal} disabled={!data}>
             <Plus className="h-4 w-4" aria-hidden="true" />
             <span>Add Drink</span>
           </Button>
-        </div>
-      </div>
+        }
+      />
 
-      {/* Summary Metrics Strip */}
-      {data ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <StatMiniCard index={0} label="Active Drinks" value={String(stats.total)} />
-          <StatMiniCard
-            index={1}
-            label="In Stock"
-            value={String(stats.available)}
-            accent="var(--accent-primary)"
-          />
-          <StatMiniCard
-            index={2}
-            label="Sold Out"
-            value={String(stats.soldOut)}
-            accent={stats.soldOut > 0 ? 'var(--signal-danger)' : undefined}
-          />
-          <StatMiniCard
-            index={3}
-            label="Avg Base Price"
-            value={formatUsdCents(stats.avgPriceCents)}
-            accent="var(--price-accent)"
-          />
-        </div>
-      ) : null}
+      <StaffSubTabs
+        ariaLabel="Menu and pricing sections"
+        activeTab={menuTab}
+        onChange={setMenuTab}
+        tabs={[
+          { id: 'items', label: 'Items', badge: data ? stats.total : undefined },
+          {
+            id: 'options',
+            label: 'Options & Categories',
+            badge: data ? data.optionGroups.length + data.categories.length : undefined
+          },
+          { id: 'banners_combos', label: 'Banners & Combos' },
+          { id: 'pricing_promos', label: 'Pricing & Promos' },
+          { id: 'import_media', label: 'CSV & Media' }
+        ]}
+      />
+
+      {menuTab === 'items' ? (
+        <div className="space-y-6">
+          {/* Summary Metrics Strip */}
+          {data ? (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <StaffMetricCard label="Active Drinks" value={String(stats.total)} />
+              <StaffMetricCard
+                label="In Stock"
+                value={String(stats.available)}
+                accentColor="var(--accent-primary)"
+              />
+              <StaffMetricCard
+                label="Sold Out"
+                value={String(stats.soldOut)}
+                accentColor={stats.soldOut > 0 ? 'var(--signal-danger)' : undefined}
+              />
+              <StaffMetricCard
+                label="Avg Base Price"
+                value={formatUsdCents(stats.avgPriceCents)}
+                accentColor="var(--price-accent)"
+              />
+            </div>
+          ) : null}
 
       {/* Filter & Search Bar */}
       {data ? (
@@ -963,6 +965,208 @@ export function StaffMenuPage() {
             />
           </div>
         )
+      ) : null}
+        </div>
+      ) : null}
+
+      {menuTab === 'options' && data ? (
+        <div className="space-y-6">
+          <div className="surface-card rounded-3xl p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="font-display text-[1.125rem] font-bold tracking-tight">
+                  Option Groups &amp; Categories
+                </h2>
+                <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                  Add, rename, reprice, or remove option groups, drink choices, and menu categories.
+                </p>
+              </div>
+              <div
+                role="tablist"
+                aria-label="Global option manager sections"
+                className="relative grid w-full max-w-sm grid-cols-2 rounded-2xl p-1"
+                style={{ backgroundColor: 'var(--bg-subtle)' }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xl transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    boxShadow: 'var(--shadow-card)',
+                    transform:
+                      optionsModalTab === 'categories' ? 'translateX(100%)' : 'translateX(0%)'
+                  }}
+                />
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={optionsModalTab === 'groups'}
+                  onClick={() => setOptionsModalTab('groups')}
+                  className="relative z-10 min-h-[40px] rounded-xl px-3 text-[0.8125rem] font-semibold transition-colors duration-150 active:scale-[0.98] cursor-pointer"
+                  style={{
+                    color:
+                      optionsModalTab === 'groups' ? 'var(--text-primary)' : 'var(--text-secondary)'
+                  }}
+                >
+                  Option Groups &amp; Choices
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={optionsModalTab === 'categories'}
+                  onClick={() => setOptionsModalTab('categories')}
+                  className="relative z-10 min-h-[40px] rounded-xl px-3 text-[0.8125rem] font-semibold transition-colors duration-150 active:scale-[0.98] cursor-pointer"
+                  style={{
+                    color:
+                      optionsModalTab === 'categories'
+                        ? 'var(--text-primary)'
+                        : 'var(--text-secondary)'
+                  }}
+                >
+                  Categories ({data.categories.length})
+                </button>
+              </div>
+            </div>
+
+            {optionsModalTab === 'groups' ? (
+              <div key="panel-groups" className="animate-tab-panel">
+                <OptionCatalogEditor mode="global" optionGroups={data.optionGroups} />
+              </div>
+            ) : (
+              <div key="panel-categories" className="animate-tab-panel space-y-3">
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                  {data.categories.map((cat, idx) => (
+                    <div
+                      key={cat.id}
+                      className="animate-card-reveal flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 transition-all duration-150"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-subtle)',
+                        animationDelay: `${Math.min(idx * 35, 175)}ms`
+                      }}
+                    >
+                      {editingCategoryId === cat.id ? (
+                        <div className="animate-disclosure flex flex-1 flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={editCategoryName}
+                            onChange={(e) => setEditCategoryName(e.target.value)}
+                            className="min-h-[40px] flex-1 rounded-xl border px-3 text-[0.875rem]"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)'
+                            }}
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={!editCategoryName.trim()}
+                            loading={updateCategoryMutation.isPending}
+                            onClick={() => updateCategoryMutation.mutate(cat)}
+                          >
+                            Save
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setEditingCategoryId(null)}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      ) : (
+                        <>
+                          <div>
+                            <div className="text-[0.9375rem] font-semibold">{cat.name}</div>
+                            <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                              {data.products.filter((p) => p.categoryId === cat.id && !p.isArchived).length}{' '}
+                              active items
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label={`Rename ${cat.name}`}
+                              onClick={() => {
+                                setEditingCategoryId(cat.id);
+                                setEditCategoryName(cat.name);
+                              }}
+                              className="flex h-10 w-10 items-center justify-center rounded-xl transition-all duration-150 active:scale-[0.94] hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                              style={{ color: 'var(--text-secondary)' }}
+                            >
+                              <Pencil className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${cat.name}`}
+                              onClick={() => deleteCategoryMutation.mutate(cat.id)}
+                              className="flex h-10 w-10 items-center justify-center rounded-xl transition-all duration-150 active:scale-[0.94] hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                              style={{ color: 'var(--signal-danger)' }}
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div
+                  className="flex flex-col gap-2 rounded-2xl border p-3.5 sm:flex-row sm:items-center"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-subtle)'
+                  }}
+                >
+                  <input
+                    type="text"
+                    placeholder="New category name (e.g. Matcha & Tea)"
+                    value={newCategoryName}
+                    onChange={(e) => setNewCategoryName(e.target.value)}
+                    className="min-h-[42px] flex-1 rounded-xl border px-3 text-[0.875rem]"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)'
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    disabled={!newCategoryName.trim()}
+                    loading={createCategoryMutation.isPending}
+                    onClick={() => createCategoryMutation.mutate()}
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <span>Add Category</span>
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <CatalogReorderPanel categories={data.categories} products={data.products} />
+        </div>
+      ) : null}
+
+      {menuTab === 'banners_combos' && data ? (
+        <div className="space-y-6">
+          <CatalogBannersPanel categories={data.categories} />
+          <CommerceCombosAndCollectionsPanel products={data.products} />
+        </div>
+      ) : null}
+
+      {menuTab === 'pricing_promos' && data ? (
+        <CommercePricingAndPromosPanel products={data.products} locations={activeLocations} />
+      ) : null}
+
+      {menuTab === 'import_media' && data ? (
+        <div className="space-y-6">
+          <CatalogCsvPanel />
+          <CommerceMediaLibraryPanel />
+        </div>
       ) : null}
 
       {/* Apple-HIG Redesigned Modular Add / Edit Drink Sheet */}
@@ -1760,30 +1964,24 @@ export function StaffMenuPage() {
                             >
                               Unit
                             </label>
-                            <select
+                            <AnimatedSelect
                               id={`recipe-unit-${idx}`}
+                              size="sm"
+                              aria-label={`Recipe unit ${idx + 1}`}
                               value={row.unit}
-                              onChange={(e) => {
-                                const val = e.target.value as RecipeUnit;
+                              onChange={(val) => {
+                                const unit = val as RecipeUnit;
                                 setRecipeItems((prev) =>
                                   prev.map((item, i) =>
-                                    i === idx ? { ...item, unit: val } : item
+                                    i === idx ? { ...item, unit } : item
                                   )
                                 );
                               }}
-                              className="min-h-[38px] w-full rounded-xl border px-2.5 text-[0.8125rem]"
-                              style={{
-                                backgroundColor: 'var(--bg-canvas)',
-                                borderColor: 'var(--border-subtle)',
-                                color: 'var(--text-primary)'
-                              }}
-                            >
-                              {RECIPE_UNITS.map((u) => (
-                                <option key={u} value={u}>
-                                  {u}
-                                </option>
-                              ))}
-                            </select>
+                              options={RECIPE_UNITS.map((unitOption) => ({
+                                value: unitOption,
+                                label: unitOption
+                              }))}
+                            />
                           </div>
                           <div className="flex justify-end sm:col-span-1">
                             <button
@@ -1969,181 +2167,6 @@ export function StaffMenuPage() {
         </form>
       </ModalDialog>
 
-      {/* Standalone Global Option Groups & Categories Manager */}
-      <ModalDialog
-        open={optionsModalOpen}
-        onOpenChange={setOptionsModalOpen}
-        title="Customize Menu Options"
-        description="Add, rename, reprice, or remove option groups, drink choices, and categories across your menu."
-        maxWidthClass="max-w-2xl"
-      >
-        <div className="space-y-4">
-          <div
-            role="tablist"
-            aria-label="Global option manager sections"
-            className="relative grid grid-cols-2 rounded-2xl p-1"
-            style={{ backgroundColor: 'var(--bg-subtle)' }}
-          >
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xl transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                boxShadow: 'var(--shadow-card)',
-                transform:
-                  optionsModalTab === 'categories' ? 'translateX(100%)' : 'translateX(0%)'
-              }}
-            />
-            <button
-              type="button"
-              role="tab"
-              aria-selected={optionsModalTab === 'groups'}
-              onClick={() => setOptionsModalTab('groups')}
-              className="relative z-10 min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-colors duration-150 active:scale-[0.98] cursor-pointer sm:min-h-[38px]"
-              style={{
-                color:
-                  optionsModalTab === 'groups' ? 'var(--text-primary)' : 'var(--text-secondary)'
-              }}
-            >
-              Option Groups &amp; Choices
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={optionsModalTab === 'categories'}
-              onClick={() => setOptionsModalTab('categories')}
-              className="relative z-10 min-h-[44px] rounded-xl px-3 text-[0.875rem] font-semibold transition-colors duration-150 active:scale-[0.98] cursor-pointer sm:min-h-[38px]"
-              style={{
-                color:
-                  optionsModalTab === 'categories'
-                    ? 'var(--text-primary)'
-                    : 'var(--text-secondary)'
-              }}
-            >
-              Categories ({data?.categories.length ?? 0})
-            </button>
-          </div>
-
-          {optionsModalTab === 'groups' && data ? (
-            <div key="modal-groups" className="animate-tab-panel">
-              <OptionCatalogEditor mode="global" optionGroups={data.optionGroups} />
-            </div>
-          ) : data ? (
-            <div key="modal-categories" className="animate-tab-panel space-y-3">
-              <div className="space-y-2">
-                {data.categories.map((cat, idx) => (
-                  <div
-                    key={cat.id}
-                    className="animate-card-reveal flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 transition-all duration-150"
-                    style={{
-                      backgroundColor: 'var(--bg-canvas)',
-                      borderColor: 'var(--border-subtle)',
-                      animationDelay: `${Math.min(idx * 35, 175)}ms`
-                    }}
-                  >
-                    {editingCategoryId === cat.id ? (
-                      <div className="animate-disclosure flex flex-1 flex-wrap items-center gap-2">
-                        <input
-                          type="text"
-                          value={editCategoryName}
-                          onChange={(e) => setEditCategoryName(e.target.value)}
-                          className="min-h-[40px] flex-1 rounded-xl border px-3 text-[0.875rem]"
-                          style={{
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'var(--border-subtle)',
-                            color: 'var(--text-primary)'
-                          }}
-                        />
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={!editCategoryName.trim()}
-                          loading={updateCategoryMutation.isPending}
-                          onClick={() => updateCategoryMutation.mutate(cat)}
-                        >
-                          Save
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => setEditingCategoryId(null)}
-                        >
-                          Cancel
-                        </Button>
-                      </div>
-                    ) : (
-                      <>
-                        <div>
-                          <div className="text-[0.9375rem] font-semibold">{cat.name}</div>
-                          <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                            {data.products.filter((p) => p.categoryId === cat.id && !p.isArchived).length}{' '}
-                            active drinks
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            aria-label={`Rename ${cat.name}`}
-                            onClick={() => {
-                              setEditingCategoryId(cat.id);
-                              setEditCategoryName(cat.name);
-                            }}
-                            className="flex h-11 w-11 items-center justify-center rounded-xl transition-all duration-150 active:scale-[0.94] hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
-                            style={{ color: 'var(--text-secondary)' }}
-                          >
-                            <Pencil className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Delete ${cat.name}`}
-                            onClick={() => deleteCategoryMutation.mutate(cat.id)}
-                            className="flex h-11 w-11 items-center justify-center rounded-xl transition-all duration-150 active:scale-[0.94] hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer sm:h-9 sm:w-9"
-                            style={{ color: 'var(--signal-danger)' }}
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              <div
-                className="flex flex-col gap-2 rounded-2xl border p-3.5 sm:flex-row sm:items-center"
-                style={{
-                  backgroundColor: 'var(--bg-subtle)',
-                  borderColor: 'var(--border-subtle)'
-                }}
-              >
-                <input
-                  type="text"
-                  placeholder="New category name (e.g. Matcha & Tea)"
-                  value={newCategoryName}
-                  onChange={(e) => setNewCategoryName(e.target.value)}
-                  className="min-h-[42px] flex-1 rounded-xl border px-3 text-[0.875rem]"
-                  style={{
-                    backgroundColor: 'var(--bg-canvas)',
-                    borderColor: 'var(--border-subtle)',
-                    color: 'var(--text-primary)'
-                  }}
-                />
-                <Button
-                  type="button"
-                  disabled={!newCategoryName.trim()}
-                  loading={createCategoryMutation.isPending}
-                  onClick={() => createCategoryMutation.mutate()}
-                >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  <span>Add Category</span>
-                </Button>
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </ModalDialog>
-
       {/* Confirm Archive Drink Modal */}
       <ModalDialog
         open={Boolean(archiveTarget)}
@@ -2170,35 +2193,6 @@ export function StaffMenuPage() {
           </Button>
         </div>
       </ModalDialog>
-    </div>
-  );
-}
-
-function StatMiniCard({
-  index = 0,
-  label,
-  value,
-  accent
-}: {
-  index?: number;
-  label: string;
-  value: string;
-  accent?: string;
-}) {
-  return (
-    <div
-      className="animate-card-reveal surface-card rounded-2xl p-4 transition-transform duration-200 hover:-translate-y-0.5"
-      style={{ animationDelay: `${index * 45}ms` }}
-    >
-      <div className="text-[0.75rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
-        {label}
-      </div>
-      <div
-        className="tabular-nums mt-1 text-[1.375rem] font-extrabold tracking-tight"
-        style={{ color: accent ?? 'var(--text-primary)' }}
-      >
-        {value}
-      </div>
     </div>
   );
 }

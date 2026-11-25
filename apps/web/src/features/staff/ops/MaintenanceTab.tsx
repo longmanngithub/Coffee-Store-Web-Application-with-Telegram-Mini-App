@@ -10,7 +10,9 @@ import {
   type MaintenanceTaskType,
   type RepairTicketPriority
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../../design-system/AnimatedSelect.js';
 import { SectionCard } from '../../../design-system/Feedback.js';
+import { Checkbox } from '../../../design-system/FormControls.js';
 import { ModalDialog } from '../../../design-system/ModalDialog.js';
 import { useToast } from '../../../design-system/ToastContext.js';
 import { api } from '../../../lib/apiClient.js';
@@ -227,19 +229,15 @@ export function MaintenanceTab({ activeBranchId }: { activeBranchId: string }) {
               className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
             />
-            <select
+            <AnimatedSelect
               aria-label="Ticket priority"
               value={priority}
-              onChange={(e) => setPriority(e.target.value as RepairTicketPriority)}
-              className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-            >
-              {REPAIR_TICKET_PRIORITIES.map((p) => (
-                <option key={p} value={p}>
-                  {p.toUpperCase()}
-                </option>
-              ))}
-            </select>
+              onChange={(v) => setPriority(v as RepairTicketPriority)}
+              options={REPAIR_TICKET_PRIORITIES.map((p) => ({
+                value: p,
+                label: p.toUpperCase()
+              }))}
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -276,14 +274,11 @@ export function MaintenanceTab({ activeBranchId }: { activeBranchId: string }) {
             />
           </div>
 
-          <label className="inline-flex min-h-[44px] items-center gap-2 text-[0.875rem] font-semibold cursor-pointer">
-            <input
-              type="checkbox"
-              checked={outOfService}
-              onChange={(e) => setOutOfService(e.target.checked)}
-            />
-            <span>Takes Equipment Out of Service (locks dependent drinks until closed)</span>
-          </label>
+          <Checkbox
+            checked={outOfService}
+            onChange={setOutOfService}
+            label="Takes Equipment Out of Service (locks dependent drinks until closed)"
+          />
 
           <div>
             <button
@@ -371,20 +366,18 @@ export function MaintenanceTab({ activeBranchId }: { activeBranchId: string }) {
                 style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
               />
             </div>
-            <div className="flex flex-wrap gap-2">
-              <select
-                aria-label="PM task type"
-                value={pmType}
-                onChange={(e) => setPmType(e.target.value as MaintenanceTaskType)}
-                className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-              >
-                {MAINTENANCE_TASK_TYPES.map((mt) => (
-                  <option key={mt} value={mt}>
-                    {mt.replace(/_/g, ' ')}
-                  </option>
-                ))}
-              </select>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="min-w-[180px] flex-1">
+                <AnimatedSelect
+                  aria-label="PM task type"
+                  value={pmType}
+                  onChange={(v) => setPmType(v as MaintenanceTaskType)}
+                  options={MAINTENANCE_TASK_TYPES.map((mt) => ({
+                    value: mt,
+                    label: mt.replace(/_/g, ' ')
+                  }))}
+                />
+              </div>
               <button
                 type="submit"
                 className="min-h-[44px] rounded-xl border px-4 text-[0.875rem] font-semibold cursor-pointer"
@@ -416,19 +409,15 @@ export function MaintenanceTab({ activeBranchId }: { activeBranchId: string }) {
             }}
           >
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <select
+              <AnimatedSelect
                 aria-label="Inspection outcome"
                 value={inspOutcome}
-                onChange={(e) => setInspOutcome(e.target.value as InspectionOutcome)}
-                className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-              >
-                {INSPECTION_OUTCOMES.map((io) => (
-                  <option key={io} value={io}>
-                    {io.replace(/_/g, ' ')}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => setInspOutcome(v as InspectionOutcome)}
+                options={INSPECTION_OUTCOMES.map((io) => ({
+                  value: io,
+                  label: io.replace(/_/g, ' ')
+                }))}
+              />
               <button
                 type="submit"
                 disabled={inspSummary.trim().length < 3}

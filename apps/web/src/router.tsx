@@ -19,6 +19,11 @@ const LazyDrinkDetailPage = lazy(async () => {
   return { default: mod.DrinkDetailPage };
 });
 
+const LazyComboDetailPage = lazy(async () => {
+  const mod = await import('./features/menu/ComboDetailPage.js');
+  return { default: mod.ComboDetailPage };
+});
+
 const LazyCartPage = lazy(async () => {
   const mod = await import('./features/cart/CartPage.js');
   return { default: mod.CartPage };
@@ -101,6 +106,7 @@ function renderCustomerOutletRoutes() {
       <Route index element={<MenuPage />} />
       <Route path="discover" element={<Navigate to="/" replace />} />
       <Route path="drink/:slug" element={withLazy(<LazyDrinkDetailPage />, <DrinkDetailSkeleton />)} />
+      <Route path="combo/:slug" element={withLazy(<LazyComboDetailPage />, <DrinkDetailSkeleton />)} />
       <Route path="cart" element={withLazy(<LazyCartPage />, <CartPageSkeleton />)} />
       <Route path="checkout" element={withLazy(<LazyCheckoutPage />, <CheckoutPageSkeleton />)} />
       <Route path="orders" element={withLazy(<LazyOrdersPage />, <OrdersPageSkeleton />)} />

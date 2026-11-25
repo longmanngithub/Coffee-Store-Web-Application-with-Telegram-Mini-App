@@ -11,11 +11,13 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { hasPermission } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { EmptyState } from '../../design-system/Feedback.js';
 import { StaffInventorySkeleton } from '../../design-system/PageSkeletons.js';
 import { api } from '../../lib/apiClient.js';
 import { useI18n } from '../../lib/i18n.js';
 import { useStaffAuth } from './StaffAuthContext.js';
+import { useOptionalStaffBranch } from './StaffBranchContext.js';
 import { ChecklistsTab } from './ops/ChecklistsTab.js';
 import { MaintenanceTab } from './ops/MaintenanceTab.js';
 import { MyShiftAndKioskTab } from './ops/MyShiftAndKioskTab.js';
@@ -56,8 +58,13 @@ export function StaffOperationsPage() {
     return all.filter((b) => allowed.has(b.id));
   }, [branchesQuery.data?.locations, staff]);
 
+  const staffBranch = useOptionalStaffBranch();
+  const workspaceBranchId = staffBranch?.activeBranchId ?? '';
+  const isBranchLocked = staffBranch?.isLocked ?? false;
   const [selectedBranchId, setSelectedBranchId] = useState('');
-  const activeBranchId = selectedBranchId || accessibleBranches[0]?.id || '';
+  const activeBranchId = isBranchLocked
+    ? workspaceBranchId
+    : selectedBranchId || workspaceBranchId || accessibleBranches[0]?.id || '';
 
   useEffect(() => {
     if (!selectedBranchId && accessibleBranches[0]?.id) {
@@ -135,19 +142,20 @@ export function StaffOperationsPage() {
           >
             Branch
           </label>
-          <select
-            id="ops-branch-selector"
-            value={activeBranchId}
-            onChange={(e) => setSelectedBranchId(e.target.value)}
-            className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-2xl border px-3 text-[0.875rem] font-semibold sm:flex-initial"
-            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-          >
-            {accessibleBranches.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
+          <div className="min-w-[220px] flex-1 sm:flex-initial">
+            <AnimatedSelect
+              id="ops-branch-selector"
+              searchable
+              disabled={isBranchLocked}
+              aria-label="Branch"
+              value={activeBranchId}
+              onChange={(val) => {
+                setSelectedBranchId(val);
+                staffBranch?.setActiveBranchId(val);
+              }}
+              options={accessibleBranches.map((b) => ({ value: b.id, label: b.name }))}
+            />
+          </div>
         </div>
       </div>
 

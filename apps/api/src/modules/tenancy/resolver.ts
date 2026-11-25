@@ -9,8 +9,8 @@ import {
 } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
 import { KAMPOT_MERCHANT_ID, KAMPOT_MERCHANT_SLUG, merchants } from '../../db/merchantsSchema.js';
-import { merchantCustomers } from '../../db/domain1Schema.js';
-import { merchantCustomDomains } from '../../db/domain2Schema.js';
+import { merchantCustomers } from '../../db/platformTenancySchema.js';
+import { merchantCustomDomains } from '../../db/catalogRecipesSchema.js';
 import { AppError } from '../../lib/errors.js';
 
 export interface ResolvedMerchantContext {

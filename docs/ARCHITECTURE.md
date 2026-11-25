@@ -1,6 +1,6 @@
 # System Architecture — Kampot Coffee
 
-> Status: **Single-Business Kampot Coffee Release (Domains 1–7 + Delivery & Logistics Modules 27–29 Built & Hardened; Migrations `0000`–`0026` [shared/live DB `0018`–`0026` & live deploy/delivery activation pending separate approval]; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding, Shared Marketplace, Live Statutory Tax & Unapproved Live Loyalty Accrual Deferred)**
+> Status: **Single-Business Kampot Coffee Release (Domains 1–7, Delivery & Logistics Modules 27–29, and Production Concurrency Hardening Built & Verified Locally; Migrations `0000`–`0027` [shared/live DB `0018`–`0027`, Redis provisioning, worker runtime & live deploy/delivery activation pending separate approval]; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding, Shared Marketplace, Live Statutory Tax & Unapproved Live Loyalty Accrual Deferred)**
 > Scale target: Kampot Coffee (multi-branch Phnom Penh pickup network across 55 locations) across a unified **Telegram Mini App**, **Standalone Web Storefront** (`/`, `/m/kampot-coffee/*`), **Telegram Bot**, and **Staff & Roles Portal** (`/staff/*`, `/m/kampot-coffee/staff/*`).
 > Deployment lock: `ACTIVE_MERCHANT_SLUG=kampot-coffee` resolves all storefront and staff requests strictly to Kampot Coffee (`00000000-0000-4000-8000-000000000001`), blocks foreign merchant selectors across paths/headers/queries/hosts (`404`), bypasses SaaS plan/renewal gating, and deactivates `/api/platform/*` and `/api/discovery/*` (`404 ENDPOINT_DISABLED`).
 
@@ -32,7 +32,7 @@ flowchart TD
         PAY["Payment & Verification Ledger\n(Stripe Sandbox [simulated_sandbox] +\nCutLuy Evidence + Staff Cash/KHQR Verification)"]
         SSE["Order & Branch Availability Streams\n(Merchant/Branch-Isolated SSE)"]
         REP["Reporting & Intelligence Engine\n(ICT Windows, Reconciliation,\nFIFO Margin & Forecast)"]
-        BOT["Telegram Bot & Notification Outbox\n(Editable Single Receipt · Barista Alerts · SMTP)"]
+        BOT["Telegram Bot & Notification Outbox\n(Durable PG Queue · Worker · Editable Receipts · SMTP)"]
     end
 
     subgraph External["External Services"]
@@ -43,8 +43,9 @@ flowchart TD
         SMTP["Gmail SMTP (Nodemailer)"]
     end
 
-    subgraph Data["Supabase / PostgreSQL 16"]
-        DB[("PostgreSQL 16\n(RLS-Enabled Schema +\nDrizzle Migrations 0000–0026 + pg_trgm)")]
+    subgraph Data["Supabase / PostgreSQL 16 + Redis 7 / Valkey"]
+        DB[("PostgreSQL 16\n(RLS-Enabled Schema +\nDrizzle Migrations 0000–0027 + pg_trgm +\nnotification_deliveries Outbox)")]
+        REDIS[("Redis 7 / Valkey\n(Shared Rate Limits, Lockouts &\nOne-Time Replay Guards)")]
         STORAGE["Supabase Storage + sharp WebP\n(drink-images: drinks/, foods/, banners/ +\nPrivate Evidence Storage)"]
     end
 
@@ -74,8 +75,10 @@ flowchart TD
     PAY --> SSE
     PAY --> BOT
 
+    API -->|"Lua Counters"| REDIS
     OPA --> DB
     AUTH --> DB
+    AUTH -->|"Lockouts & Replay Guards"| REDIS
     AUTH <--> OAUTH
     AUTH --> SMTP
     ORD --> DB
@@ -87,13 +90,14 @@ flowchart TD
     PAY <-->|"Bakong KHQR Payments"| CUTLUY
     STRIPE -->|"Signed Webhooks"| PAY
     CUTLUY -->|"HMAC-SHA256 Webhooks"| PAY
+    BOT -->|"FOR UPDATE SKIP LOCKED"| DB
     BOT -->|"Editable Receipt DMs & Alerts"| TGAPI
     BOT -->|"HTML Order & Alert Emails"| SMTP
     TGAPI -->|"Bot Commands & Contact Share"| API
 ```
 
-**Why a Modular Monolith + Single PostgreSQL Instance:**
-Preserving ACID transactions inside one Node.js Fastify process and PostgreSQL database guarantees atomic tenant-scoped order creation + snapshot generation, atomic payment verification ledger updates, idempotent cross-platform account merging, and direct merchant/branch-scoped SSE fanout without distributed queue overhead.
+**Why a Modular Monolith + Single PostgreSQL Database (+ Shared Redis Store):**
+Preserving ACID transactions inside Fastify and PostgreSQL guarantees atomic tenant-scoped order creation + snapshot generation, atomic payment verification ledger updates, idempotent cross-platform account merging, and durable outbox enqueueing (`notification_deliveries`) alongside the originating business mutation. Multi-instance API deployments share rate-limit, lockout, and replay-guard state through Redis/Valkey (`REDIS_URL`, failing closed on sensitive auth paths) while a bounded outbox worker (`apps/api/src/worker.ts`) claims and delivers Telegram/SMTP jobs outside DB transactions using `FOR UPDATE SKIP LOCKED`, deferring RabbitMQ.
 
 ---
 
@@ -107,9 +111,9 @@ telegram-bot/
 │   └── ci.yml                           # GitHub Actions CI (typecheck, build, Postgres test) -> Vercel CD
 ├── package.json                         # pnpm workspace scripts (dev, build, typecheck, test, db:*, telegram:setup)
 ├── pnpm-workspace.yaml
-├── docker-compose.yml                   # Local PostgreSQL 16 (+ coffee_test DB init)
+├── docker-compose.yml                   # Local PostgreSQL 16 (+ coffee_test DB init) & Redis 7
 ├── vercel.json                          # Vercel static build, security headers, API/SPA rewrites
-├── .env.example                         # Environment template (includes optional OPA_URL / OPA_POLICY_PATH)
+├── .env.example                         # Environment template (Redis/Valkey, worker, optional OPA_URL / OPA_POLICY_PATH)
 ├── GLOSSARY.md                          # Domain ubiquitous language definitions
 ├── LICENSE                              # MIT License
 ├── docs/                                # Architecture, Design System, Deployment, Testing, Audit, Decisions, Legal docs
@@ -118,19 +122,19 @@ telegram-bot/
 ├── apps/
 │   ├── api/                             # Fastify 5 + TypeScript + Drizzle ORM backend
 │   │   └── src/
-│   │       ├── config/env.ts            # Zod env validation + Stripe Sandbox, OPA, synthetic tax & staging loyalty guards
+│   │       ├── config/env.ts            # Zod env validation + Stripe Sandbox, Redis/Valkey, OPA, synthetic tax & staging loyalty guards
 │   │       ├── db/
 │   │       │   ├── schema.ts            # Core storefront, catalog, cart, order, payment & auth Drizzle tables (.enableRLS())
 │   │       │   ├── merchantsSchema.ts   # merchants table + KAMPOT_MERCHANT_ID constant
-│   │       │   ├── domain1Schema.ts     # Applications, SaaS plans/subscriptions, RBAC roles/memberships, verification ledger, MFA, privacy, audit
-│   │       │   ├── domain2Schema.ts     # Recipes (BOM), pricing policies/taxes/schedules/adjustments, bundles/slots, availability, media, CMS, favorites
-│   │       │   ├── domain3Schema.ts     # Capacity configs, KDS station tickets, packaging items, pickup PIN/QR credentials, POS register sessions & cash movements, receipts/invoices, exceptions, refunds
-│   │       │   ├── domain4Schema.ts     # Inventory items/locations/lots/movements, persisted FIFO cost layers, POs/receipts, transfers, batch prep, counts/waste, equipment telemetry
-│   │       │   ├── domain5Schema.ts     # Loyalty program configs/wallets/txns/stamps/vouchers/reservations, drink pass plans/purchases/redemptions, payment_settlements & pass_refund_claims
-│   │       │   ├── domain6Schema.ts     # Schedules, leave, swaps, kiosks/credentials, immutable punches/corrections, timesheets/exports, tip pools, training/reviews, SOP checklists, maintenance lockouts
-│   │       │   ├── domain8DeliverySchema.ts # Delivery defaults, 55-branch configs/zones, addresses, assignments/events, PIN handoff credentials, fleet, OwnTracks devices/latest GPS, expenses
-│   │       │   ├── migrations/          # SQL migrations 0000 through 0026
-│   │       │   ├── backfillDomain1.ts   # Idempotent Kampot Coffee backfill + reconciliation checks
+│   │       │   ├── platformTenancySchema.ts # Applications, SaaS plans/subscriptions, RBAC roles/memberships, verification ledger, MFA, privacy, audit, scheduler_runs
+│   │       │   ├── catalogRecipesSchema.ts # Recipes (BOM), pricing policies/taxes/schedules/adjustments, bundles/slots, availability, media, CMS, favorites
+│   │       │   ├── operationsPosSchema.ts # Capacity configs, KDS station tickets, packaging items, pickup PIN/QR credentials, POS register sessions & cash movements, receipts/invoices, exceptions, refunds
+│   │       │   ├── inventoryProcurementSchema.ts # Inventory items/locations/lots/movements, persisted FIFO cost layers, POs/receipts, transfers, batch prep, counts/waste, equipment telemetry
+│   │       │   ├── loyaltyPassesSchema.ts # Loyalty program configs/wallets/txns/stamps/vouchers/reservations, drink pass plans/purchases/redemptions, payment_settlements & pass_refund_claims
+│   │       │   ├── staffOpsSchema.ts    # Schedules, leave, swaps, kiosks/credentials, immutable punches/corrections, timesheets/exports, tip pools, training/reviews, SOP checklists, maintenance lockouts
+│   │       │   ├── deliveryLogisticsSchema.ts # Delivery defaults, 55-branch configs/zones, addresses, assignments/events, PIN handoff credentials, fleet, OwnTracks devices/latest GPS, expenses
+│   │       │   ├── migrations/          # SQL migrations 0000 through 0027 (incl. durable notification outbox & scheduler_runs)
+│   │       │   ├── backfillPlatformTenancy.ts # Idempotent Kampot Coffee backfill + reconciliation checks
 │   │       │   ├── grantPlatformOperator.ts # Explicit CLI grant tool for Platform Operators
 │   │       │   ├── drinksCatalog.ts     # 13 categories, 3 promo banners, 160 drink & food items
 │   │       │   ├── seedInventory.ts     # Realistic 43-item ingredient/packaging catalog, 160-item BOMs, equipment links & branch FEFO lots
@@ -139,10 +143,11 @@ telegram-bot/
 │   │       │   └── client.ts            # pg Pool + Drizzle instance
 │   │       ├── lib/
 │   │       │   ├── auth.ts              # Better Auth config (Drizzle adapter, admin plugin, OAuth, scrypt)
+│   │       │   ├── rateLimitStore.ts    # Shared Redis/Valkey Lua + Memory rate-limit, auth lockout & replay-guard store
 │   │       │   ├── email.ts             # Nodemailer Gmail SMTP sender (verification, OTP, reset, order status, alerts)
 │   │       │   ├── storage.ts           # sharp WebP processing, public catalog CDN uploader & dedicated private bucket / db_private evidence storage + revocation
 │   │       │   ├── pricing.ts           # Authoritative USD/KHR pricing, bundle allocation, synthetic tax gate & iced-only option enforcement
-│   │       │   ├── availability.ts      # Unified Domain 2 availability engine (branch overrides, ICT windows, restrictions, pilot equipment/stock)
+│   │       │   ├── availability.ts      # Unified catalog availability engine (branch overrides, ICT windows, restrictions, pilot equipment/stock)
 │   │       │   ├── crypto.ts            # Session tokens & SHA-256 hashing
 │   │       │   ├── validation.ts        # Zod body/query & UUID helpers
 │   │       │   └── errors.ts            # AppError hierarchy
@@ -150,32 +155,35 @@ telegram-bot/
 │   │       ├── modules/
 │   │       │   ├── access/              # guard.ts, opaEngine.ts, policies/rbac.rego + rbac.wasm + rbacWasmBundle.ts
 │   │       │   ├── audit/               # Sensitive platform, merchant, role & verification audit logger
-│   │       │   ├── auth/                # routes.ts, domain1Auth.ts (OTP/MFA/sessions/guest), linking.ts, security.ts
+│   │       │   ├── auth/                # routes.ts, sessionAndMfa.ts (OTP/MFA/sessions/guest), linking.ts, security.ts
 │   │       │   ├── cart/                # Merchant-scoped cart CRUD, combo unit integrity (PUT/DELETE /bundles), guest merge & validation
-│   │       │   ├── catalog/             # queries.ts (pg_trgm search), routes.ts, domain2Routes.ts (CSV, reorder, banners), pricingBundlesRoutes.ts
+│   │       │   ├── catalog/             # queries.ts (pg_trgm search), routes.ts, catalogAdminRoutes.ts (CSV, reorder, banners), pricingBundlesRoutes.ts
 │   │       │   ├── delivery/            # Modules 27-29 (geo.ts, quoteEngine.ts, dispatchService.ts, owntracksIngest.ts, driverOpsService.ts, routes.ts)
 │   │       │   ├── entitlements/        # Active-deployment single-business bypass & legacy SaaS plan helpers
 │   │       │   ├── favorites/           # Saved custom drink favorites & 1-tap add-to-cart validation
-│   │       │   ├── inventory/           # Domain 4 ledger (FEFO/reserves/servings), FIFO costingAndBatch, suppliers/POs/transfers procurement, telemetry equipment, routes
-│   │       │   ├── loyalty/             # Domain 5 loyalty wallet, stamps/vouchers, drink passes, allowance reservations & verified grant/refund service & routes
+│   │       │   ├── inventory/           # Ledger (FEFO/reserves/servings), FIFO costingAndBatch, suppliers/POs/transfers procurement, telemetry equipment, routes
+│   │       │   ├── loyalty/             # Loyalty wallet, stamps/vouchers, drink passes, allowance reservations & verified grant/refund service & routes
 │   │       │   ├── media/               # Staff Media Library with sharp WebP variants & in-use checks
-│   │       │   ├── notifications/       # Localized outbox + delivery status persistence
-│   │       │   ├── orders/              # Order creation (KC-1001+), operations.ts (FOR NO KEY UPDATE capacity lock, KDS/packaging/PIN-QR, receipts), exceptions.ts (cancel/modify/refund/disruption), stockLedger.ts (Domain 4 adapter), queries.ts
+│   │       │   ├── notifications/       # Durable PG outbox (orderNotificationOutbox.ts), providerErrors.ts & bounded worker (worker.ts)
+│   │       │   ├── ops/                 # PII/secret-free operational diagnostics & scheduler telemetry (diagnostics.ts)
+│   │       │   ├── orders/              # Order creation (KC-1001+), operations.ts (FOR NO KEY UPDATE capacity lock, KDS/packaging/PIN-QR, receipts), exceptions.ts (cancel/modify/refund/disruption), stockLedger.ts, queries.ts
 │   │       │   ├── payments/            # routes.ts, verification.ts, settlements.ts (canonical order/pass settlements & pass refund claims), posAndRegisters.ts (POS counter, sessions, invoices, reconciliation)
 │   │       │   ├── platform/            # Deferred Platform Operator routes (disabled under single-business Kampot mode)
 │   │       │   ├── privacy/             # Consent tracking, verified export & PII anonymization
 │   │       │   ├── realtime/            # OrderRealtimeHub + tenant/branch-scoped SSE routes
-│   │       │   ├── reporting/           # Domain 7 (definitions.ts, forecast.ts, queries.ts, csv.ts, routes.ts)
+│   │       │   ├── reporting/           # Definitions, forecast, queries, csv, routes
 │   │       │   ├── staff/               # routes.ts, capacityAndKds.ts (capacity, KDS bumps, packaging), rbacRoutes.ts, customers.ts
-│   │       │   ├── staffOps/            # Domain 6 (scheduling.ts, attendance.ts, payrollAndTips.ts, trainingAndPerformance.ts, checklists.ts, maintenance.ts, helpers.ts, routes.ts)
+│   │       │   ├── staffOps/            # Scheduling, attendance, payrollAndTips, trainingAndPerformance, checklists, maintenance, helpers, routes
 │   │       │   ├── store/               # /api/store, /api/locations, branch settings & exchange rates
 │   │       │   ├── storefront/          # CMS collections, published pages, redirects, XML sitemap & custom domain DNS/HTTPS
 │   │       │   ├── telegram/            # initData/widget HMAC verify, bot webhook, editable receipt notifier, setupBot.ts
 │   │       │   └── tenancy/             # resolver.ts (single-business ACTIVE_MERCHANT_SLUG=kampot-coffee enforcement)
 │   │       ├── scripts/
-│   │       │   ├── expireUnpaidOrders.ts    # CLI scheduled cleanup for abandoned unpaid checkout reservations
-│   │       │   └── rehearseDeliveryLoad.ts  # Scoped 55-branch, 110-driver OwnTracks load rehearsal CLI (disposable _test DB only)
-│   │       ├── app.ts                   # Fastify composition root (Helmet CSP, CORS, gzip, rate limit, URL rewrite)
+│   │       │   ├── expireUnpaidOrders.ts          # CLI scheduled cleanup for abandoned unpaid checkout reservations
+│   │       │   ├── rehearseDeliveryLoad.ts        # Scoped 55-branch, 110-driver OwnTracks load rehearsal CLI (disposable _test DB only)
+│   │       │   └── rehearseProductionConcurrency.ts # Multi-instance API + PG + Redis concurrency & outbox drain rehearsal CLI
+│   │       ├── app.ts                   # Fastify composition root (Helmet CSP, CORS, gzip, Redis rate limit, URL rewrite)
+│   │       ├── worker.ts                # Standalone bounded PostgreSQL notification outbox worker process
 │   │       ├── vercel.ts                # Serverless Fastify handler wrapper
 │   │       └── server.ts                # Standalone Node.js server + graceful shutdown
 │   └── web/                             # React 19 + Vite 6 + TypeScript shared SPA
@@ -206,7 +214,7 @@ Only `apps/web/src/platform/telegram.ts` may access `window.Telegram.WebApp`. Al
 
 ---
 
-## 3. PostgreSQL Schema Specification (Migrations `0000`–`0026`, RLS Enabled)
+## 3. PostgreSQL Schema Specification (Migrations `0000`–`0027`, RLS Enabled)
 
 All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD` cents + converted `KHR` riel snapshots). All domain tables enable PostgreSQL Row-Level Security (`.enableRLS()`) to block unauthorized PostgREST/anon access on Supabase.
 
@@ -236,6 +244,8 @@ All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD
    - `0022_domain7_reporting_indexes.sql` adds non-destructive reporting composite indexes over orders, payment verifications, canonical settlements/pass purchases, inventory movements/FIFO consumptions, loyalty/pass redemptions, register sessions, checklist runs, and repair tickets (additive only; execution on shared/live DB pending approval).
 10. **Delivery & Logistics Schema (`0023`–`0026`):**
    - `0023_delivery_and_logistics.sql`, `0024_delivery_audit_hardening.sql`, `0025_delivery_location_cleanup.sql`, and `0026_delivery_primary_tracking_window.sql` add 14 RLS-enabled tables (`merchant_delivery_defaults`, `branch_delivery_configs`, `branch_delivery_zones`, `customer_delivery_addresses`, `delivery_vehicles`, `driver_profiles`, `delivery_assignments`, `delivery_assignment_events`, `delivery_handoff_credentials`, `driver_tracking_devices`, `driver_latest_locations`, `driver_documents`, `driver_safety_checks`, `driver_expenses`) plus additive delivery snapshot columns on `orders`, retaining `last_accepted_fix_at` on tracking devices, indexing `driver_latest_locations(expires_at)`, and adding `primary_tracking_started_at` on `delivery_assignments`.
+11. **Durable Notification Outbox & Scheduler Telemetry (`0027`):**
+   - `0027_durable_notification_outbox.sql` adds `notification_event_seq`, `orders.telegram_receipt_sequence`, additive durable queue/retry/lease/dedupe columns and `notification_deliveries_dedupe_key_uq` on `notification_deliveries`, plus the RLS-enabled `scheduler_runs` table recording cleanup, expiry, checklist, and notification sweep runs.
 
 ---
 
@@ -349,6 +359,7 @@ stateDiagram-v2
 
 ## 11. Security Controls & Production Operations
 
-- **Security Hardening:** Helmet CSP (`frame-ancestors` `'self'`, `https://web.telegram.org`, `https://*.telegram.org`), CORS + CSRF Origin checks, `pino` redaction, auth rate limiting & lockout, `sharp` EXIF stripping & WebP sanitization (`storage.ts`), `DOMPurify` banner sanitization, and PostgreSQL RLS on all application tables.
+- **Security Hardening:** Helmet CSP (`frame-ancestors` `'self'`, `https://web.telegram.org`, `https://*.telegram.org`), CORS + CSRF Origin checks, `pino` redaction, Redis/Valkey shared auth rate limiting, lockout & replay protection (failing closed `503 RATE_LIMIT_STORE_UNAVAILABLE` on auth/OTP/Telegram/linking routes when Redis is down in production), `sharp` EXIF stripping & WebP sanitization (`storage.ts`), `DOMPurify` banner sanitization, and PostgreSQL RLS on all application tables.
+- **Durable Notifications & Diagnostics:** Transactionally enqueued PostgreSQL `notification_deliveries` outbox processed by the bounded worker (`apps/api/src/worker.ts` using `FOR UPDATE SKIP LOCKED`, exponential backoff, `dead_letter`, and monotonic `telegram_receipt_sequence` stale-edit guards) alongside PII/credential-free `GET /api/staff/ops/diagnostics` and `POST /api/staff/notifications/:deliveryId/retry`. See [docs/OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md).
 - **Performance:** Gzip response compression (Node server), route-level code splitting (`React.lazy`), `Cache-Control: no-store` on `/api/auth/*`, and `pg_trgm` GIN indexes for fast EN/KM menu & branch filtering.
 - **CI/CD:** GitHub Actions (`.github/workflows/ci.yml`) runs `pnpm typecheck`, `pnpm build`, and `pnpm test` against PostgreSQL 16 on every push/PR to `main`, gating Vercel production deployments.

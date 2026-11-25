@@ -132,6 +132,7 @@ import type {
   PaymentIntentResponseDto,
   PaymentProvidersConfigDto,
   PaymentReconciliationSummaryDto,
+  PaymentStatus,
   PaymentVerificationRecordDto,
   PerformanceReviewType,
   PerformanceReviewVisibility,
@@ -173,6 +174,7 @@ import type {
   StaffSkillDto,
   StaffTimeEntryDto,
   StaffTimesheetDto,
+  StripeCheckoutSessionResponseDto,
   StaffTimesheetExportBatchDto,
   StaffTimesheetExportRowDto,
   StaffTrainingAssignmentDto,
@@ -695,6 +697,11 @@ export const api = {
       request<PaymentIntentResponseDto>(`/api/orders/${orderId}/payment-intent`, {
         method: 'POST'
       }),
+    createStripeCheckoutSession: (orderId: string) =>
+      request<StripeCheckoutSessionResponseDto>(`/api/orders/${orderId}/stripe-checkout-session`, {
+        method: 'POST',
+        body: JSON.stringify({})
+      }),
     createCutluyPayment: (orderId: string) =>
       request<CutluyPaymentResponseDto>(`/api/orders/${orderId}/cutluy-payment`, {
         method: 'POST'
@@ -1105,7 +1112,15 @@ export const api = {
       pickupName?: string;
       contactPhone?: string;
       checkoutCurrency?: SupportedCurrency;
-      paymentMethod?: 'cash' | 'external_khqr' | 'cutluy_khqr' | 'unpaid_hold' | 'sandbox_test';
+      paymentMethod?:
+        | 'cash'
+        | 'external_khqr'
+        | 'cutluy_khqr'
+        | 'demo_payment'
+        | 'unpaid_hold'
+        | 'sandbox_test';
+      cashReceivedCents?: number;
+      cashReceivedMinor?: number;
       externalReference?: string;
       registerSessionId?: string;
       tipCents?: number;
@@ -1129,10 +1144,30 @@ export const api = {
         }>;
       }>;
     }) =>
-      request<{ order: OrderDto; receipt: OrderReceiptInvoiceDto }>('/api/staff/pos/orders', {
+      request<{
+        order: OrderDto;
+        receipt: OrderReceiptInvoiceDto;
+        cutluyPayment?: CutluyPaymentResponseDto | null;
+        cashTender?: {
+          receivedCents: number;
+          changeDueCents: number;
+          receivedMinor: number;
+          changeDueMinor: number;
+          currency: SupportedCurrency;
+        } | null;
+      }>('/api/staff/pos/orders', {
         method: 'POST',
         body: JSON.stringify(payload)
       }),
+    getCutluyStatus: (orderId: string) =>
+      request<{ order: OrderDto; paymentStatus: PaymentStatus }>(
+        `/api/staff/pos/orders/${orderId}/cutluy-status`
+      ),
+    completeDemoPayment: (orderId: string) =>
+      request<{ order: OrderDto; receipt: OrderReceiptInvoiceDto }>(
+        `/api/staff/pos/orders/${orderId}/complete-demo-payment`,
+        { method: 'POST', body: JSON.stringify({}) }
+      ),
     reconciliation: (branchId?: string) =>
       request<{ reconciliation: PaymentReconciliationSummaryDto }>(
         branchId

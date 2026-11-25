@@ -24,8 +24,8 @@ import {
   loyaltyTiers,
   passPlans,
   passRedemptions
-} from '../../db/domain5Schema.js';
-import { posCashMovements } from '../../db/domain3Schema.js';
+} from '../../db/loyaltyPassesSchema.js';
+import { posCashMovements } from '../../db/operationsPosSchema.js';
 import {
   cartItemOptions,
   cartItems,

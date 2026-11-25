@@ -15,12 +15,12 @@ import {
 } from '@coffee/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
-import { branchEquipmentStatus } from '../../db/domain2Schema.js';
+import { branchEquipmentStatus } from '../../db/catalogRecipesSchema.js';
 import {
   equipmentInspectionLogs,
   equipmentMaintenanceSchedules,
   equipmentRepairTickets
-} from '../../db/domain6Schema.js';
+} from '../../db/staffOpsSchema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { notFound } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';

@@ -13,8 +13,10 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { PickupLocationDto, StaffRole } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
+import { Checkbox, ToggleSwitch } from '../../design-system/FormControls.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { Skeleton, StaffSettingsSkeleton } from '../../design-system/PageSkeletons.js';
 import { SelectField } from '../../design-system/SelectField.js';
@@ -63,7 +65,16 @@ export function StaffSettingsPage() {
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState<StaffRole>('staff');
   const [newPassword, setNewPassword] = useState('');
+  const [newScopeMode, setNewScopeMode] = useState<'all_branches' | 'selected_branches'>('all_branches');
+  const [newBranchIds, setNewBranchIds] = useState<string[]>([]);
   const [newStaffError, setNewStaffError] = useState<string | null>(null);
+  const [editingStaffBranch, setEditingStaffBranch] = useState<{
+    id: string;
+    displayName: string;
+    branchScopeMode: 'all_branches' | 'selected_branches';
+    branchIds: string[];
+  } | null>(null);
+  const [staffBranchFilter, setStaffBranchFilter] = useState('');
   const [disableTarget, setDisableTarget] = useState<{ id: string; displayName: string } | null>(
     null
   );
@@ -194,7 +205,9 @@ export function StaffSettingsPage() {
         email: newEmail.trim(),
         displayName: newName.trim(),
         role: newRole,
-        password: newPassword
+        password: newPassword,
+        branchScopeMode: newScopeMode,
+        branchIds: newScopeMode === 'selected_branches' ? newBranchIds : []
       }),
     onSuccess: () => {
       showToast('Staff account created');
@@ -202,8 +215,11 @@ export function StaffSettingsPage() {
       setNewEmail('');
       setNewName('');
       setNewPassword('');
+      setNewScopeMode('all_branches');
+      setNewBranchIds([]);
       setNewStaffError(null);
       void qc.invalidateQueries({ queryKey: ['staff-users'] });
+      void qc.invalidateQueries({ queryKey: ['staff-roles'] });
     },
     onError: (err) => {
       setNewStaffError(err instanceof ApiClientError ? err.message : 'Unable to create user.');
@@ -211,12 +227,21 @@ export function StaffSettingsPage() {
   });
 
   const updateStaffMutation = useMutation({
-    mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) =>
-      api.staffUsers.update(id, { isActive }),
+    mutationFn: ({
+      id,
+      ...payload
+    }: {
+      id: string;
+      isActive?: boolean;
+      branchScopeMode?: 'all_branches' | 'selected_branches';
+      branchIds?: string[];
+    }) => api.staffUsers.update(id, payload),
     onSuccess: () => {
       setDisableTarget(null);
+      setEditingStaffBranch(null);
       showToast('Staff account updated');
       void qc.invalidateQueries({ queryKey: ['staff-users'] });
+      void qc.invalidateQueries({ queryKey: ['staff-roles'] });
     },
     onError: (err) => {
       showToast(err instanceof ApiClientError ? err.message : 'Unable to update user.', 'error');
@@ -514,6 +539,23 @@ export function StaffSettingsPage() {
                 >
                   {u.roleName ?? (u.roleKey ? u.role : 'Unassigned')}
                 </span>
+                <span
+                  className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                  style={{
+                    backgroundColor:
+                      u.branchScopeMode === 'selected_branches'
+                        ? 'var(--signal-preparing-bg)'
+                        : 'var(--accent-tint)',
+                    color:
+                      u.branchScopeMode === 'selected_branches'
+                        ? 'var(--signal-preparing)'
+                        : 'var(--accent-primary)'
+                  }}
+                >
+                  {u.branchScopeMode === 'selected_branches'
+                    ? `Locked (${u.branchIds?.length ?? 0} branch${(u.branchIds?.length ?? 0) === 1 ? '' : 'es'})`
+                    : 'All branches'}
+                </span>
                 {!u.isActive ? (
                   <span className="text-[0.75rem] font-semibold" style={{ color: 'var(--signal-danger)' }}>
                     Disabled
@@ -525,25 +567,42 @@ export function StaffSettingsPage() {
               </div>
             </div>
 
-            {u.id !== staff.id ? (
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 size="sm"
-                variant={u.isActive ? 'secondary' : 'primary'}
+                variant="secondary"
                 onClick={() => {
-                  if (u.isActive) {
-                    setDisableTarget({ id: u.id, displayName: u.displayName });
-                  } else {
-                    updateStaffMutation.mutate({ id: u.id, isActive: true });
-                  }
+                  setStaffBranchFilter('');
+                  setEditingStaffBranch({
+                    id: u.id,
+                    displayName: u.displayName,
+                    branchScopeMode: u.branchScopeMode ?? 'all_branches',
+                    branchIds: [...(u.branchIds ?? [])]
+                  });
                 }}
               >
-                {u.isActive ? 'Disable' : 'Activate'}
+                Branches
               </Button>
-            ) : (
-              <span className="text-[0.75rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                Current session
-              </span>
-            )}
+              {u.id !== staff.id ? (
+                <Button
+                  size="sm"
+                  variant={u.isActive ? 'secondary' : 'primary'}
+                  onClick={() => {
+                    if (u.isActive) {
+                      setDisableTarget({ id: u.id, displayName: u.displayName });
+                    } else {
+                      updateStaffMutation.mutate({ id: u.id, isActive: true });
+                    }
+                  }}
+                >
+                  {u.isActive ? 'Disable' : 'Activate'}
+                </Button>
+              ) : (
+                <span className="text-[0.75rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Current session
+                </span>
+              )}
+            </div>
           </div>
         ))}
       </div>
@@ -749,7 +808,7 @@ export function StaffSettingsPage() {
   );
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
+    <div className="w-full space-y-6">
       {/* Header & Sticky Apple-Style Settings Toolbar */}
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -973,12 +1032,45 @@ export function StaffSettingsPage() {
             </div>
           </div>
 
+          <div className="space-y-2">
+            <label className="block text-[0.8125rem] font-semibold">Branch Assignment</label>
+            <AnimatedSelect
+              aria-label="New staff branch assignment"
+              value={newScopeMode}
+              onChange={(v) => setNewScopeMode(v as 'all_branches' | 'selected_branches')}
+              options={[
+                { value: 'all_branches', label: 'All Branches' },
+                { value: 'selected_branches', label: 'Lock to Specific Branch(es)' }
+              ]}
+            />
+            {newScopeMode === 'selected_branches' ? (
+              <div
+                className="max-h-36 space-y-1.5 overflow-y-auto rounded-xl border p-2.5"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                {locations.map((loc) => (
+                  <Checkbox
+                    key={loc.id}
+                    checked={newBranchIds.includes(loc.id)}
+                    label={loc.name}
+                    onChange={(checked) =>
+                      setNewBranchIds((prev) =>
+                        checked ? [...prev, loc.id] : prev.filter((id) => id !== loc.id)
+                      )
+                    }
+                  />
+                ))}
+              </div>
+            ) : null}
+          </div>
+
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setNewStaffOpen(false)}>
               Cancel
             </Button>
             <Button
               type="submit"
+              disabled={newScopeMode === 'selected_branches' && newBranchIds.length === 0}
               loading={createStaffMutation.isPending}
               loadingLabel="Creating…"
             >
@@ -986,6 +1078,117 @@ export function StaffSettingsPage() {
             </Button>
           </div>
         </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={Boolean(editingStaffBranch)}
+        onOpenChange={(open) => {
+          if (!open) setEditingStaffBranch(null);
+        }}
+        title={
+          editingStaffBranch
+            ? `Branch Lock · ${editingStaffBranch.displayName}`
+            : 'Branch Assignment'
+        }
+        description="Assign this staff account to specific branch(es) or allow access across all branches."
+      >
+        {editingStaffBranch ? (
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="block text-[0.8125rem] font-semibold">Access Mode</label>
+              <AnimatedSelect
+                aria-label="Staff branch access mode"
+                value={editingStaffBranch.branchScopeMode}
+                onChange={(v) =>
+                  setEditingStaffBranch((prev) =>
+                    prev
+                      ? { ...prev, branchScopeMode: v as 'all_branches' | 'selected_branches' }
+                      : null
+                  )
+                }
+                options={[
+                  { value: 'all_branches', label: 'All Branches (Unlocked)' },
+                  { value: 'selected_branches', label: 'Locked to Specific Branch(es)' }
+                ]}
+              />
+            </div>
+
+            {editingStaffBranch.branchScopeMode === 'selected_branches' ? (
+              <div className="space-y-2">
+                <input
+                  type="search"
+                  value={staffBranchFilter}
+                  onChange={(e) => setStaffBranchFilter(e.target.value)}
+                  placeholder="Filter branches…"
+                  aria-label="Filter branches"
+                  className="min-h-[38px] w-full rounded-xl border px-3 text-[0.8125rem]"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                />
+                <div
+                  className="max-h-52 space-y-1.5 overflow-y-auto rounded-xl border p-3"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  {locations
+                    .filter((loc) =>
+                      staffBranchFilter.trim()
+                        ? loc.name.toLowerCase().includes(staffBranchFilter.trim().toLowerCase()) ||
+                          loc.district.toLowerCase().includes(staffBranchFilter.trim().toLowerCase())
+                        : true
+                    )
+                    .map((loc) => (
+                      <Checkbox
+                        key={loc.id}
+                        checked={editingStaffBranch.branchIds.includes(loc.id)}
+                        label={loc.name}
+                        description={loc.district}
+                        onChange={(checked) =>
+                          setEditingStaffBranch((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  branchIds: checked
+                                    ? [...prev.branchIds, loc.id]
+                                    : prev.branchIds.filter((id) => id !== loc.id)
+                                }
+                              : null
+                          )
+                        }
+                      />
+                    ))}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setEditingStaffBranch(null)}>
+                Cancel
+              </Button>
+              <Button
+                loading={updateStaffMutation.isPending}
+                disabled={
+                  editingStaffBranch.branchScopeMode === 'selected_branches' &&
+                  editingStaffBranch.branchIds.length === 0
+                }
+                onClick={() =>
+                  updateStaffMutation.mutate({
+                    id: editingStaffBranch.id,
+                    branchScopeMode: editingStaffBranch.branchScopeMode,
+                    branchIds:
+                      editingStaffBranch.branchScopeMode === 'selected_branches'
+                        ? editingStaffBranch.branchIds
+                        : []
+                  })
+                }
+              >
+                Save Branch Access
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </ModalDialog>
 
       <ModalDialog
@@ -1121,15 +1324,11 @@ export function StaffSettingsPage() {
             />
           </div>
 
-          <label className="flex items-center gap-2.5 text-[0.875rem] font-medium cursor-pointer">
-            <input
-              type="checkbox"
-              checked={branchIsOpen}
-              onChange={(e) => setBranchIsOpen(e.target.checked)}
-              className="h-4 w-4 accent-[#007A3D]"
-            />
-            <span>Branch is open for pickup orders</span>
-          </label>
+          <ToggleSwitch
+            checked={branchIsOpen}
+            onChange={setBranchIsOpen}
+            label="Branch is open for pickup orders"
+          />
 
           <div className="flex justify-end gap-2 pt-1">
             <Button

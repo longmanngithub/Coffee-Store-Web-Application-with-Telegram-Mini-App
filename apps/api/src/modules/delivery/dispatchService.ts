@@ -6,15 +6,15 @@ import type {
   OrderStatus
 } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
-import { merchantMemberships } from '../../db/domain1Schema.js';
-import { kdsOrderItemTickets } from '../../db/domain3Schema.js';
+import { merchantMemberships } from '../../db/platformTenancySchema.js';
+import { kdsOrderItemTickets } from '../../db/operationsPosSchema.js';
 import {
   deliveryAssignmentEvents,
   deliveryAssignments,
   deliveryHandoffCredentials,
   deliveryVehicles,
   driverProfiles
-} from '../../db/domain8DeliverySchema.js';
+} from '../../db/deliveryLogisticsSchema.js';
 import { orders, orderStatusEvents } from '../../db/schema.js';
 import type { EmailSender } from '../../lib/email.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
@@ -28,8 +28,8 @@ import { ensureOrderReceiptSnapshot } from '../orders/operations.js';
 import type { DbOrTx } from '../orders/queries.js';
 import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
-import type { TelegramNotifier } from '../telegram/notifier.js';
-import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
+import type { NotifiableOrderStatus, TelegramNotifier } from '../telegram/notifier.js';
+import { enqueueOrderStatusNotifications } from '../notifications/orderNotificationOutbox.js';
 import { evaluateDriverEligibility } from './driverOpsService.js';
 import {
   ACTIVE_TRACKABLE_STATUSES,
@@ -844,6 +844,16 @@ export async function reissueDeliveryHandoffPin(
       }
     });
 
+    if (orderRow.status !== 'pending_payment') {
+      await enqueueOrderStatusNotifications(tx, {
+        merchantId: params.merchantId,
+        orderId: orderRow.id,
+        status: orderRow.status as NotifiableOrderStatus,
+        dedupeKey: `order:${orderRow.id}:delivery-pin:${created!.id}`,
+        appBaseUrl: params.appBaseUrl
+      });
+    }
+
     return {
       orderId: orderRow.id,
       orderNumber: orderRow.orderNumber,
@@ -855,17 +865,6 @@ export async function reissueDeliveryHandoffPin(
       updatedAt: now
     };
   });
-
-  if (params.telegramNotifier && txResult.status !== 'pending_payment') {
-    await notifyAndPersistOrderReceipt({
-      db,
-      telegramNotifier: params.telegramNotifier,
-      emailSender: params.emailSender,
-      appBaseUrl: params.appBaseUrl,
-      orderId: txResult.orderId,
-      status: txResult.status as Exclude<OrderStatus, 'pending_payment'>
-    });
-  }
 
   params.realtimeHub?.publishOrderEvent({
     type: 'order.updated',
@@ -1265,6 +1264,14 @@ export async function completeDeliveryWithPin(
       }
     });
 
+    await enqueueOrderStatusNotifications(tx, {
+      merchantId: params.merchantId,
+      orderId: orderRow.id,
+      status: 'completed',
+      dedupeKey: `order:${orderRow.id}:delivery-handoff:${assignment.id}`,
+      appBaseUrl: params.appBaseUrl
+    });
+
     return { ok: true, orderRow: updatedOrder, assignment: updatedAssignment!, handoffAt: now };
   });
 
@@ -1273,17 +1280,6 @@ export async function completeDeliveryWithPin(
     if (txOutcome.statusCode === 403) throw forbidden(txOutcome.code, txOutcome.message);
     if (txOutcome.statusCode === 409) throw conflict(txOutcome.code, txOutcome.message, txOutcome.details);
     throw badRequest(txOutcome.code, txOutcome.message, txOutcome.details);
-  }
-
-  if (params.telegramNotifier) {
-    await notifyAndPersistOrderReceipt({
-      db,
-      telegramNotifier: params.telegramNotifier,
-      emailSender: params.emailSender,
-      appBaseUrl: params.appBaseUrl,
-      orderId: txOutcome.orderRow.id,
-      status: 'completed'
-    });
   }
 
   params.realtimeHub?.publishOrderEvent({
@@ -1537,19 +1533,18 @@ export async function recordFailedAttemptOrReturn(
       }
     });
 
+    if (params.mode === 'returned_to_branch') {
+      await enqueueOrderStatusNotifications(tx, {
+        merchantId: params.merchantId,
+        orderId: orderRow.id,
+        status: 'canceled',
+        dedupeKey: `order:${orderRow.id}:delivery-returned:${assignment.id}`,
+        appBaseUrl: params.appBaseUrl
+      });
+    }
+
     return { orderRow, updatedAssignment: updatedAssignment!, nextOrderStatus, updatedAt: now };
   });
-
-  if (params.mode === 'returned_to_branch' && params.telegramNotifier) {
-    await notifyAndPersistOrderReceipt({
-      db,
-      telegramNotifier: params.telegramNotifier,
-      emailSender: params.emailSender,
-      appBaseUrl: params.appBaseUrl,
-      orderId: txResult.orderRow.id,
-      status: 'canceled'
-    });
-  }
 
   params.realtimeHub?.publishOrderEvent({
     type: 'order.updated',

@@ -489,6 +489,15 @@ export interface PaymentIntentResponseDto {
   sandbox: true;
 }
 
+export interface StripeCheckoutSessionResponseDto {
+  paymentId: string;
+  sessionId: string;
+  clientSecret: string;
+  amountCents: number;
+  currency: string;
+  sandbox: boolean;
+}
+
 export interface CutluyPaymentResponseDto {
   paymentId: string;
   cutluyPaymentId: string;

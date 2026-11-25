@@ -15,6 +15,7 @@ import {
   type StaffTimesheetDto,
   type TipAllocationMethod
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../../design-system/AnimatedSelect.js';
 import { SectionCard } from '../../../design-system/Feedback.js';
 import { ModalDialog } from '../../../design-system/ModalDialog.js';
 import { useToast } from '../../../design-system/ToastContext.js';
@@ -595,19 +596,17 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
         ) : null}
 
         <div className="flex flex-wrap items-center gap-3 pt-2">
-          <select
-            aria-label="Tip allocation method"
-            value={tipMethod}
-            onChange={(e) => setTipMethod(e.target.value as TipAllocationMethod)}
-            className="min-h-[44px] rounded-xl border px-3 text-[0.875rem]"
-            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-          >
-            {TIP_ALLOCATION_METHODS.map((m) => (
-              <option key={m} value={m}>
-                {m.replace(/_/g, ' ')}
-              </option>
-            ))}
-          </select>
+          <div className="min-w-[210px]">
+            <AnimatedSelect
+              aria-label="Tip allocation method"
+              value={tipMethod}
+              onChange={(v) => setTipMethod(v as TipAllocationMethod)}
+              options={TIP_ALLOCATION_METHODS.map((m) => ({
+                value: m,
+                label: m.replace(/_/g, ' ')
+              }))}
+            />
+          </div>
           <button
             type="button"
             disabled={!activeBranchId || createPoolMutation.isPending}
@@ -783,22 +782,24 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
                     {entry.localShiftDate} · {formatDurationMinutes(entry.regularMinutes)} reg /{' '}
                     {formatDurationMinutes(entry.overtimeMinutes)} OT
                   </div>
-                  <select
+                  <AnimatedSelect
+                    size="sm"
                     aria-label={`Target period for attendance ${entry.localShiftDate}`}
                     value={attTargets[entry.timeEntryId] ?? ''}
-                    onChange={(e) =>
-                      setAttTargets((prev) => ({ ...prev, [entry.timeEntryId]: e.target.value }))
+                    onChange={(val) =>
+                      setAttTargets((prev) => ({ ...prev, [entry.timeEntryId]: val }))
                     }
-                    className="min-h-[38px] w-full rounded-xl border px-2.5 text-[0.8125rem]"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                  >
-                    {entry.eligiblePeriods.map((ep) => (
-                      <option key={ep.timesheetId} value={ep.timesheetId}>
-                        Assign to {ep.periodStart}..{ep.periodEnd} ({ep.status} rev {ep.revisionNumber})
-                      </option>
-                    ))}
-                    <option value="__exclude__">Leave unassigned / exclude from payroll</option>
-                  </select>
+                    options={[
+                      ...entry.eligiblePeriods.map((ep) => ({
+                        value: ep.timesheetId,
+                        label: `Assign to ${ep.periodStart}..${ep.periodEnd} (${ep.status} rev ${ep.revisionNumber})`
+                      })),
+                      {
+                        value: '__exclude__',
+                        label: 'Leave unassigned / exclude from payroll'
+                      }
+                    ]}
+                  />
                   <input
                     type="text"
                     required
@@ -832,22 +833,24 @@ export function TimesheetsAndTipsTab({ activeBranchId }: { activeBranchId: strin
                     Pool {alloc.poolPeriodStart}..{alloc.poolPeriodEnd} ·{' '}
                     {formatMoney(alloc.finalAllocatedCents)}
                   </div>
-                  <select
+                  <AnimatedSelect
+                    size="sm"
                     aria-label={`Target period for tip pool ${alloc.poolPeriodStart}..${alloc.poolPeriodEnd}`}
                     value={tipTargets[alloc.allocationId] ?? ''}
-                    onChange={(e) =>
-                      setTipTargets((prev) => ({ ...prev, [alloc.allocationId]: e.target.value }))
+                    onChange={(val) =>
+                      setTipTargets((prev) => ({ ...prev, [alloc.allocationId]: val }))
                     }
-                    className="min-h-[38px] w-full rounded-xl border px-2.5 text-[0.8125rem]"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                  >
-                    {alloc.eligiblePeriods.map((ep) => (
-                      <option key={ep.timesheetId} value={ep.timesheetId}>
-                        Assign to {ep.periodStart}..{ep.periodEnd} ({ep.status} rev {ep.revisionNumber})
-                      </option>
-                    ))}
-                    <option value="__exclude__">Leave unassigned / exclude from payroll</option>
-                  </select>
+                    options={[
+                      ...alloc.eligiblePeriods.map((ep) => ({
+                        value: ep.timesheetId,
+                        label: `Assign to ${ep.periodStart}..${ep.periodEnd} (${ep.status} rev ${ep.revisionNumber})`
+                      })),
+                      {
+                        value: '__exclude__',
+                        label: 'Leave unassigned / exclude from payroll'
+                      }
+                    ]}
+                  />
                   <input
                     type="text"
                     required

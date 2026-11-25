@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { formatMoney, type NotificationChannel, type SupportedLocale } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
-import { merchantCustomers, notificationDeliveries } from '../../db/domain1Schema.js';
+import { merchantCustomers, notificationDeliveries } from '../../db/platformTenancySchema.js';
 import type { EmailSender } from '../../lib/email.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 

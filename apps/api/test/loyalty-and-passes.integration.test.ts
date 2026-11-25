@@ -22,8 +22,8 @@ import {
 import { buildApp } from '../src/app.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import { createDb, type AppDb } from '../src/db/client.js';
-import { orderInventoryAllocations } from '../src/db/domain4Schema.js';
-import { orderPickupCredentials, orderReceiptsInvoices, posCashMovements } from '../src/db/domain3Schema.js';
+import { orderInventoryAllocations } from '../src/db/inventoryProcurementSchema.js';
+import { orderPickupCredentials, orderReceiptsInvoices, posCashMovements } from '../src/db/operationsPosSchema.js';
 import {
   customerPassPurchases,
   customerPasses,
@@ -32,7 +32,7 @@ import {
   passRedemptions,
   passRefundClaims,
   paymentSettlementClaims
-} from '../src/db/domain5Schema.js';
+} from '../src/db/loyaltyPassesSchema.js';
 import { KAMPOT_MERCHANT_ID } from '../src/db/merchantsSchema.js';
 import { MIGRATIONS_DIR, runMigrations } from '../src/db/migrate.js';
 import { orders, payments } from '../src/db/schema.js';

@@ -12,9 +12,9 @@ import {
   merchantMemberships,
   merchantRoles,
   membershipBranchScopes
-} from '../src/db/domain1Schema.js';
-import { inventoryMovements } from '../src/db/domain4Schema.js';
-import { staffShifts } from '../src/db/domain6Schema.js';
+} from '../src/db/platformTenancySchema.js';
+import { inventoryMovements } from '../src/db/inventoryProcurementSchema.js';
+import { staffShifts } from '../src/db/staffOpsSchema.js';
 import {
   branchDeliveryConfigs,
   branchDeliveryZones,
@@ -22,7 +22,7 @@ import {
   deliveryHandoffCredentials,
   driverLatestLocations,
   merchantDeliveryDefaults
-} from '../src/db/domain8DeliverySchema.js';
+} from '../src/db/deliveryLogisticsSchema.js';
 import { KAMPOT_MERCHANT_ID } from '../src/db/merchantsSchema.js';
 import { MIGRATIONS_DIR, runMigrations } from '../src/db/migrate.js';
 import { customers, orders, pickupLocations, products } from '../src/db/schema.js';
@@ -2627,6 +2627,11 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       const d1Basic = `Basic ${Buffer.from(`${d1.paired.device.deviceCode}:${d1.paired.deviceSecret}`).toString('base64')}`;
       const d2Basic = `Basic ${Buffer.from(`${d2.paired.device.deviceCode}:${d2.paired.deviceSecret}`).toString('base64')}`;
       let tstCursor = Math.floor(Date.now() / 1000);
+      const nextTst = () => {
+        // Ensure fix tst stays strictly greater than any sub-second primaryTrackingStartedAt DB timestamp.
+        tstCursor = Math.max(tstCursor + 1, Math.floor(Date.now() / 1000) + 1);
+        return tstCursor;
+      };
 
       // 1) Completion deletes GPS row cleanly & still rejects out-of-order replay
       const ord1 = await makeReadyOrder('+85512900001');
@@ -2651,7 +2656,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         payload: { status: 'en_route' }
       });
 
-      const fixTst1 = ++tstCursor;
+      const fixTst1 = nextTst();
       await app.inject({
         method: 'POST',
         url: '/api/delivery/tracking/owntracks',

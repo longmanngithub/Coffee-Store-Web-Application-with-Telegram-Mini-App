@@ -14,8 +14,8 @@ import type { AppEnv } from '../../config/env.js';
 import type { AppDb } from '../../db/client.js';
 import {
   pricingAdjustmentApprovals
-} from '../../db/domain2Schema.js';
-import { customerDeliveryAddresses } from '../../db/domain8DeliverySchema.js';
+} from '../../db/catalogRecipesSchema.js';
+import { customerDeliveryAddresses } from '../../db/deliveryLogisticsSchema.js';
 import {
   authUsers,
   cartItemOptions,
@@ -54,7 +54,6 @@ import {
 } from '../cart/routes.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
-import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
 import { ensureMerchantCustomerRecord, requireActiveMerchant } from '../tenancy/resolver.js';
 import {
   acknowledgePickupByCustomer,

@@ -259,4 +259,32 @@ describe('AuthPage', () => {
       'https://t.me/KampotCoffeeBot?start=login_tg_login_tok_1234567890'
     );
   });
+
+  it('shows mobile Sign Out button strictly inside Account tab and centers profile header', async () => {
+    const user = userEvent.setup();
+    renderAuthPage({
+      customer: {
+        id: 'cust-tab-check',
+        displayName: 'Dara Coffee',
+        email: 'dara@example.com',
+        emailVerified: true,
+        image: null,
+        phone: null,
+        role: 'customer',
+        platform: 'web',
+        hasWebAccount: true,
+        hasTelegramAccount: false,
+        authMethods: ['email'],
+        telegramUsername: null,
+        allowsWriteToPm: false
+      }
+    });
+
+    // Account tab active initially: both desktop sidebar Sign Out & mobile Account tab Sign Out exist
+    expect(screen.getAllByRole('button', { name: 'Sign Out' }).length).toBe(2);
+
+    // Switch to Addresses tab via mobile tablist: mobile Sign Out is no longer rendered (only desktop sidebar remains)
+    await user.click(screen.getByRole('tab', { name: /Addresses/i }));
+    expect(screen.getAllByRole('button', { name: 'Sign Out' }).length).toBe(1);
+  });
 });

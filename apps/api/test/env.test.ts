@@ -113,6 +113,15 @@ describe('parseEnv sandbox guard', () => {
       })
     ).toThrow(/placeholder credentials/i);
 
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        BETTER_AUTH_SECRET: 'a_very_secure_32_plus_char_secret_key_for_prod',
+        TELEGRAM_WEBHOOK_SECRET: 'prod_telegram_webhook_secret_32chars'
+      })
+    ).toThrow(/REDIS_URL/);
+
     const { COOKIE_SECURE: _omittedCookieSecure, ...prodSourceWithoutCookieSecure } = baseEnv;
     const prod = parseEnv({
       ...prodSourceWithoutCookieSecure,
@@ -120,6 +129,7 @@ describe('parseEnv sandbox guard', () => {
       NODE_ENV: 'production',
       BETTER_AUTH_SECRET: 'a_very_secure_32_plus_char_secret_key_for_prod',
       TELEGRAM_WEBHOOK_SECRET: 'prod_telegram_webhook_secret_32chars',
+      REDIS_URL: 'rediss://:secret@valkey.internal:6380',
       BETTER_AUTH_URL: 'https://coffee.example.com',
       TELEGRAM_BOT_USERNAME: '@KampotCoffeeBot',
       GOOGLE_CLIENT_ID: 'google-cid',

@@ -19,9 +19,9 @@ import {
   membershipBranchScopes,
   merchantMemberships,
   merchantRoles
-} from '../../db/domain1Schema.js';
-import { mediaAssets } from '../../db/domain2Schema.js';
-import { staffPrivateMediaFiles, staffShifts } from '../../db/domain6Schema.js';
+} from '../../db/platformTenancySchema.js';
+import { mediaAssets } from '../../db/catalogRecipesSchema.js';
+import { staffPrivateMediaFiles, staffShifts } from '../../db/staffOpsSchema.js';
 import {
   branchDeliveryConfigs,
   branchDeliveryZones,
@@ -32,7 +32,7 @@ import {
   driverProfiles,
   driverSafetyChecks,
   driverTrackingDevices
-} from '../../db/domain8DeliverySchema.js';
+} from '../../db/deliveryLogisticsSchema.js';
 import { pickupLocations } from '../../db/schema.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { storePrivateEvidenceImage } from '../../lib/storage.js';

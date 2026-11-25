@@ -6,7 +6,7 @@ import { KAMPOT_MERCHANT_ID } from './merchantsSchema.js';
 import {
   branchEquipmentStatus,
   branchIngredientStocks
-} from './domain2Schema.js';
+} from './catalogRecipesSchema.js';
 import {
   inventoryItems,
   inventoryLots,
@@ -14,7 +14,7 @@ import {
   inventorySupplierPriceHistory,
   inventorySuppliers,
   merchantInventoryPolicies
-} from './domain4Schema.js';
+} from './inventoryProcurementSchema.js';
 import {
   pickupLocations,
   productRecipeItems,

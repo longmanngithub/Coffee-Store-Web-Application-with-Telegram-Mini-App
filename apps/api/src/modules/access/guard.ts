@@ -21,7 +21,7 @@ import {
   merchantRoles,
   merchantSubscriptions,
   platformRoleAssignments
-} from '../../db/domain1Schema.js';
+} from '../../db/platformTenancySchema.js';
 import { merchants } from '../../db/merchantsSchema.js';
 import { createAuthMiddleware, type StaffAuthContext } from '../../middleware/auth.js';
 import { requireActiveMerchant, type ResolvedMerchantContext } from '../tenancy/resolver.js';

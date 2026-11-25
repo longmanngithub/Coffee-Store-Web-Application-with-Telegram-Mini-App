@@ -31,13 +31,13 @@ import {
   membershipBranchScopes,
   merchantMemberships,
   merchantRoles
-} from '../../db/domain1Schema.js';
+} from '../../db/platformTenancySchema.js';
 import {
   mediaAssets,
   productBundles,
   storefrontCollections,
   storefrontPages
-} from '../../db/domain2Schema.js';
+} from '../../db/catalogRecipesSchema.js';
 import {
   checklistRunItems,
   checklistRunReviews,
@@ -47,7 +47,7 @@ import {
   staffOperationalAlerts,
   staffPrivateMediaFiles,
   staffShifts
-} from '../../db/domain6Schema.js';
+} from '../../db/staffOpsSchema.js';
 import { KAMPOT_MERCHANT_ID } from '../../db/merchantsSchema.js';
 import { pickupLocations, products, promoBanners } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
@@ -67,6 +67,7 @@ import { parseBody, parseUuid } from '../../lib/validation.js';
 import { requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { dispatchTrackedNotification } from '../notifications/outbox.js';
+import { recordSchedulerRun } from '../ops/diagnostics.js';
 import type { DbOrTx } from '../orders/queries.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 import {
@@ -2814,25 +2815,33 @@ export function registerStaffOpsChecklistRoutes(
       };
     }
 
-    const generation = await generateDueChecklistRuns(db, {
-      merchantId: KAMPOT_MERCHANT_ID,
-      branchId,
-      localRunDate,
-      asOf,
-      actorUserId: null
-    });
-    const missed = await sweepMissedChecklistRuns(db, deps, {
-      merchantId: KAMPOT_MERCHANT_ID,
-      branchId,
-      asOf,
-      actorUserId: null
+    const result = await recordSchedulerRun(db, 'staff_ops_checklists', async () => {
+      const generation = await generateDueChecklistRuns(db, {
+        merchantId: KAMPOT_MERCHANT_ID,
+        branchId,
+        localRunDate,
+        asOf,
+        actorUserId: null
+      });
+      const missed = await sweepMissedChecklistRuns(db, deps, {
+        merchantId: KAMPOT_MERCHANT_ID,
+        branchId,
+        asOf,
+        actorUserId: null
+      });
+      return {
+        generation,
+        missed,
+        processedCount:
+          (generation.createdCount ?? 0) + (missed.flaggedCount ?? 0)
+      };
     });
 
     return {
       ok: true,
       dryRun: false,
-      generation,
-      missed
+      generation: result.generation,
+      missed: result.missed
     };
   };
 

@@ -19,15 +19,15 @@ import {
 import type { AppDb } from '../../db/client.js';
 import {
   branchIngredientStocks
-} from '../../db/domain2Schema.js';
+} from '../../db/catalogRecipesSchema.js';
 import {
   branchCapacityConfigs,
   kdsOrderItemTickets,
   orderPackagingItems,
   orderPickupCredentials,
   orderReceiptsInvoices
-} from '../../db/domain3Schema.js';
-import { passRedemptions } from '../../db/domain5Schema.js';
+} from '../../db/operationsPosSchema.js';
+import { passRedemptions } from '../../db/loyaltyPassesSchema.js';
 import {
   categories,
   orderItemOptions,
@@ -41,6 +41,7 @@ import {
 import { conflict, notFound, badRequest } from '../../lib/errors.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { finalizePassAndLoyaltyForOrderMilestone } from '../loyalty/service.js';
+import { enqueueOrderStatusNotifications } from '../notifications/orderNotificationOutbox.js';
 import { syncOrderBranchStockLifecycle } from './stockLedger.js';
 import type { DbOrTx } from './queries.js';
 
@@ -846,6 +847,7 @@ export async function verifyPickupHandoffByStaff(
     allowedBranchIds: string[] | null;
     note?: string;
     allowStagingLoyaltyRules?: boolean;
+    appBaseUrl?: string;
   }
 ): Promise<{
   orderId: string;
@@ -1097,6 +1099,14 @@ export async function verifyPickupHandoffByStaff(
         method: pinMatches ? 'pin' : 'qr',
         isSimulatedHandoff
       }
+    });
+
+    await enqueueOrderStatusNotifications(tx, {
+      merchantId: params.merchantId,
+      orderId: updatedOrder.id,
+      status: 'completed',
+      dedupeKey: `order:${updatedOrder.id}:pickup-handoff:v${updatedOrder.version}`,
+      appBaseUrl: params.appBaseUrl
     });
 
     return {

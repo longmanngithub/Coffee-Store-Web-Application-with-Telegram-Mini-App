@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Award, Home, MapPin, ReceiptText, ShoppingBag, User } from 'lucide-react';
+import { Home, MapPin, ReceiptText, ShoppingBag, User } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router';
 import { BrandMark } from '../design-system/BrandMark.js';
@@ -123,7 +123,7 @@ export function CustomerShell() {
 
   return (
     <div
-      className="flex min-h-dvh flex-col"
+      className="flex min-h-dvh max-w-full flex-col overflow-x-clip"
       style={{
         paddingLeft: 'var(--safe-left)',
         paddingRight: 'var(--safe-right)'
@@ -137,8 +137,8 @@ export function CustomerShell() {
           paddingTop: 'var(--safe-top)'
         }}
       >
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-          <Link to={toTenant('/')} className="shrink-0 rounded-xl focus-visible:outline-2">
+        <div className="mx-auto flex h-14 max-w-6xl min-w-0 items-center justify-between gap-2 px-4 sm:gap-4 sm:px-6">
+          <Link to={toTenant('/')} className="min-w-0 shrink-0 rounded-xl focus-visible:outline-2">
             <BrandMark storeName={store?.storeName ?? 'Kampot Coffee'} compact />
           </Link>
 
@@ -148,7 +148,6 @@ export function CustomerShell() {
               {t('nav.menu')}
             </DesktopNavLink>
             <DesktopNavLink to={toTenant('/orders')}>{t('nav.orders')}</DesktopNavLink>
-            <DesktopNavLink to={toTenant('/rewards')}>{t('nav.rewards')}</DesktopNavLink>
             <DesktopNavLink to={toTenant('/map')}>
               <span className="inline-flex items-center gap-1.5">
                 <MapPin className="h-4 w-4" aria-hidden="true" />
@@ -180,19 +179,7 @@ export function CustomerShell() {
             ) : null}
           </nav>
 
-          <div className="flex items-center gap-2">
-            <Link
-              to={toTenant('/rewards')}
-              className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[0.75rem] font-semibold transition-colors md:hidden"
-              style={{
-                borderColor: 'var(--border-subtle)',
-                backgroundColor: 'var(--accent-tint)',
-                color: 'var(--accent-primary)'
-              }}
-            >
-              <Award className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t('nav.rewards')}</span>
-            </Link>
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={toggleLocale}
@@ -215,8 +202,8 @@ export function CustomerShell() {
       <main
         className={
           isFullBleedRoute
-            ? 'relative w-full flex-1 overflow-hidden'
-            : 'mx-auto w-full max-w-6xl flex-1 px-4 pb-[calc(7.5rem+var(--safe-bottom))] pt-5 sm:px-6 md:pb-14'
+            ? 'relative w-full min-w-0 max-w-full flex-1 overflow-hidden'
+            : 'mx-auto w-full min-w-0 max-w-6xl flex-1 px-4 pb-[calc(7.5rem+var(--safe-bottom))] pt-5 sm:px-6 md:pb-14'
         }
       >
         {authError ? (
@@ -246,65 +233,6 @@ export function CustomerShell() {
           </div>
         )}
       </main>
-
-      {/* Desktop Footer (Standalone Web only, hidden on full-screen /map & /orders/:orderId) */}
-      {!isTelegram && !isFullBleedRoute ? (
-        <footer
-          className="hidden border-t py-6 md:block"
-          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-        >
-          <div
-            className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 text-[0.8125rem]"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <div className="flex items-center gap-3">
-              <span>
-                {store
-                  ? `${store.storeName} · Phnom Penh · ${store.operatingHoursText}`
-                  : 'Kampot Coffee · Phnom Penh'}
-              </span>
-              <Link
-                to={toTenant('/map')}
-                className="inline-flex items-center gap-1 font-semibold underline-offset-4 hover:underline"
-                style={{ color: 'var(--accent-primary)' }}
-              >
-                <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>View Map</span>
-              </Link>
-            </div>
-            <div className="flex flex-wrap items-center gap-4">
-              <Link
-                to={toTenant('/legal/terms')}
-                className="font-medium underline-offset-4 hover:underline"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                Terms of Service
-              </Link>
-              <Link
-                to={toTenant('/legal/privacy')}
-                className="font-medium underline-offset-4 hover:underline"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                Privacy Policy
-              </Link>
-              <Link
-                to={toTenant('/legal/compliance')}
-                className="font-medium underline-offset-4 hover:underline"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                Compliance &amp; Allergens
-              </Link>
-              <Link
-                to={toTenant('/staff/dashboard')}
-                className="font-medium underline-offset-4 hover:underline"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                {t('nav.staff')}
-              </Link>
-            </div>
-          </div>
-        </footer>
-      ) : null}
 
       {/* Mobile & Telegram Concentric Floating Dock with Pop-Out Map Button (<768px, hidden on order detail) */}
       {!isOrderDetailRoute ? (

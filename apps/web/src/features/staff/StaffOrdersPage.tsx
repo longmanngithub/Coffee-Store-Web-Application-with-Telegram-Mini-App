@@ -23,6 +23,7 @@ import {
   type OrderDto,
   type OrderStatus
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { Button } from '../../design-system/Button.js';
 import { CupTicket } from '../../design-system/CupTicket.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
@@ -224,7 +225,7 @@ export function StaffOrdersPage() {
   const [pickupCodeInput, setPickupCodeInput] = useState('');
   const [refundTarget, setRefundTarget] = useState<OrderDto | null>(null);
   const [refundAmountUsd, setRefundAmountUsd] = useState('');
-  const [refundMethod, setRefundMethod] = useState<'cash' | 'external_khqr' | 'cutluy_khqr'>('cash');
+  const [refundMethod, setRefundMethod] = useState<'cash' | 'cutluy_khqr'>('cash');
   const [refundReason, setRefundReason] = useState('');
   const [refundRef, setRefundRef] = useState('');
   const [receiptTarget, setReceiptTarget] = useState<OrderDto | null>(null);
@@ -257,7 +258,7 @@ export function StaffOrdersPage() {
   });
 
   const manualPaymentMutation = useMutation({
-    mutationFn: ({ orderId, method }: { orderId: string; method: 'cash' | 'external_khqr' }) =>
+    mutationFn: ({ orderId, method }: { orderId: string; method: 'cash' }) =>
       api.staffOrders.recordManualPayment(orderId, {
         method,
         note: `Recorded manual ${method} payment`
@@ -368,7 +369,7 @@ export function StaffOrdersPage() {
     mutationFn: (payload: {
       orderId: string;
       amountCents: number;
-      refundMethod: 'cash' | 'external_khqr' | 'cutluy_khqr';
+      refundMethod: 'cash' | 'cutluy_khqr';
       externalReference?: string;
       reason: string;
     }) =>
@@ -452,7 +453,7 @@ export function StaffOrdersPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
+    <div className="w-full space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-[1.625rem] font-semibold tracking-tight">
@@ -947,7 +948,7 @@ export function StaffOrdersPage() {
         orders.length === 0 ? (
           <EmptyState
             title="No unpaid / pending cash orders"
-            message="Pending pickup orders awaiting Cash or External KHQR appear here."
+            message="Pending pickup orders awaiting Cash appear here."
           />
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -998,16 +999,6 @@ export function StaffOrdersPage() {
                       loading={manualPaymentMutation.isPending}
                     >
                       Record Cash Paid
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() =>
-                        manualPaymentMutation.mutate({ orderId: order.id, method: 'external_khqr' })
-                      }
-                      loading={manualPaymentMutation.isPending}
-                    >
-                      Record External KHQR
                     </Button>
                   </div>
                 ) : null}
@@ -1700,19 +1691,19 @@ export function StaffOrdersPage() {
                 <label className="block text-[0.8125rem] font-semibold" htmlFor="refund-method-select">
                   Refund Method
                 </label>
-                <select
+                <AnimatedSelect
                   id="refund-method-select"
+                  aria-label="Refund Method"
                   value={refundMethod}
-                  onChange={(e) =>
-                    setRefundMethod(e.target.value as 'cash' | 'external_khqr' | 'cutluy_khqr')
+                  onChange={(val) =>
+                    setRefundMethod(val as 'cash' | 'cutluy_khqr')
                   }
-                  className="mt-1 min-h-[42px] w-full rounded-xl border px-3 text-[0.875rem]"
-                  style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
-                >
-                  <option value="cash">Cash Drawer Refund</option>
-                  <option value="external_khqr">External KHQR Transfer</option>
-                  <option value="cutluy_khqr">CutLuy KHQR Reversal</option>
-                </select>
+                  options={[
+                    { value: 'cash', label: 'Cash Drawer Refund' },
+                    { value: 'cutluy_khqr', label: 'CutLuy KHQR Reversal' }
+                  ]}
+                  className="mt-1"
+                />
               </div>
               <div>
                 <label className="block text-[0.8125rem] font-semibold" htmlFor="refund-amount-input">

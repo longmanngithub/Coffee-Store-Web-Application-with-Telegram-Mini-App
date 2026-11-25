@@ -16,7 +16,7 @@
 
 ### Setup Steps
 ```bash
-# 1. Start PostgreSQL 16 (provisions coffee_dev and coffee_test databases)
+# 1. Start PostgreSQL 16 (provisions coffee_dev and coffee_test databases) and Redis 7
 docker compose up -d --wait
 
 # 2. Copy environment template and fill in credentials
@@ -150,10 +150,19 @@ node apps/api/dist/server.js
 | `ALLOW_STAGING_LOYALTY_RULES` | API | Staging loyalty & drink-pass promotion flag (defaults `true` outside `production`, `false` in `production` until live reward approval). |
 | `ALLOW_STAGING_STAFF_OPS_RULES` | API | Staging staff operations / payroll fixture flag (defaults `true` outside `production`, `false` in `production` until policy sign-off). |
 | `OPA_URL` / `OPA_POLICY_PATH` | API | Optional external Open Policy Agent HTTP sidecar URL and decision path (`/v1/data/coffee/rbac` default); uses in-process compiled `rbac.wasm` when unset. |
+| `REDIS_URL` / `REDIS_KEY_PREFIX` | API | Shared Redis/Valkey connection string (`redis://` or `rediss://`) for distributed rate limits, lockouts & one-time replay guards; **required in production (`NODE_ENV=production`)**. |
+| `NOTIFICATION_WORKER_POLL_MS` / `_BATCH_SIZE` / `_CONCURRENCY` / `_LEASE_SECONDS` | Worker | Standalone durable notification worker tuning (`1500` ms, `25` jobs, `5` concurrent, `60` s lease defaults). |
 | `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | Seed | Initial Owner credentials. |
 | `SEED_STAFF_EMAIL` / `SEED_STAFF_PASSWORD` | Seed | Initial Barista credentials. |
 | `VITE_API_BASE_URL` | Web Build | Leave empty for Vite proxy / Vercel same-origin rewrites, or set full API origin. |
 | `VITE_STRIPE_PUBLISHABLE_KEY` | Web Build | **MUST start with `pk_test_`** (`stripe.ts` blocks `pk_live_`). |
+
+---
+
+## 5b. Shared Rate-Limit Store, Notification Worker & Scheduled Jobs
+
+- **Shared Rate Limits & Lockouts (`REDIS_URL`):** All HTTP route rate limits (`@fastify/rate-limit`, including OwnTracks per-device throttling), auth endpoint bursts, email+IP failed-login lockouts, OTP send/verify counters, and Telegram widget one-time hash replay protection share one Redis/Valkey store via atomic Lua/`SET NX PX` scripts with SHA-256 hashed scope keys. See [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md) for failure modes and production deployment.
+- **Durable Order Notification Worker (`node apps/api/dist/worker.js`):** Order status updates (Telegram & Email) and barista/exception issue alerts enqueue rows into PostgreSQL `notification_deliveries` inside the same database transaction as the order state change. Run the dedicated worker alongside long-lived Node API processes (or schedule `POST /api/internal/cron/process-notifications` on cron/VPS), plus automated schedulers for `cleanup-delivery-locations` (`<= 15m`), `expire-unpaid-orders` (`<= 5m`), and `staff-ops-checklists`.
 
 ---
 

@@ -19,13 +19,13 @@ import {
   type SalesAndPaymentsReportDto
 } from '@coffee/shared';
 import type { AppDb } from '../../db/client.js';
-import { merchantExchangeRates, paymentVerifications } from '../../db/domain1Schema.js';
-import { branchEquipmentStatus, branchIngredientStocks } from '../../db/domain2Schema.js';
+import { merchantExchangeRates, paymentVerifications } from '../../db/platformTenancySchema.js';
+import { branchEquipmentStatus, branchIngredientStocks } from '../../db/catalogRecipesSchema.js';
 import {
   orderExceptions,
   orderRefunds,
   posRegisterSessions
-} from '../../db/domain3Schema.js';
+} from '../../db/operationsPosSchema.js';
 import {
   inventoryCostLayerConsumptions,
   inventoryCostLayers,
@@ -33,17 +33,17 @@ import {
   inventoryMovements,
   inventoryWasteRecords,
   merchantInventoryPolicies
-} from '../../db/domain4Schema.js';
+} from '../../db/inventoryProcurementSchema.js';
 import {
   customerPassPurchases,
   loyaltyLedgerEntries,
   passPlans,
   passRedemptions,
   paymentSettlementClaims
-} from '../../db/domain5Schema.js';
-import { checklistRuns, equipmentRepairTickets } from '../../db/domain6Schema.js';
-import { merchantMemberships } from '../../db/domain1Schema.js';
-import { deliveryAssignments } from '../../db/domain8DeliverySchema.js';
+} from '../../db/loyaltyPassesSchema.js';
+import { checklistRuns, equipmentRepairTickets } from '../../db/staffOpsSchema.js';
+import { merchantMemberships } from '../../db/platformTenancySchema.js';
+import { deliveryAssignments } from '../../db/deliveryLogisticsSchema.js';
 import {
   orderItemOptions,
   orderItems,

@@ -16,6 +16,7 @@ import {
   formatUsdCents,
   type DietaryTag
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { api } from '../../lib/apiClient.js';
@@ -142,24 +143,21 @@ export function MarketplaceDiscoveryPage() {
             Open Now
           </button>
 
-          <select
-            aria-label="Filter by dietary preference"
-            value={dietaryTag}
-            onChange={(e) => setDietaryTag(e.target.value as DietaryTag | '')}
-            className="min-h-[38px] rounded-full border px-3.5 text-[0.8125rem] font-semibold"
-            style={{
-              backgroundColor: 'var(--bg-canvas)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-primary)'
-            }}
-          >
-            <option value="">All Dietary Tags</option>
-            {DIETARY_TAGS.map((tag) => (
-              <option key={tag} value={tag}>
-                {DIETARY_TAG_LABELS[tag][locale]}
-              </option>
-            ))}
-          </select>
+          <div className="min-w-[180px]">
+            <AnimatedSelect
+              size="sm"
+              aria-label="Filter by dietary preference"
+              value={dietaryTag}
+              onChange={(v) => setDietaryTag(v as DietaryTag | '')}
+              options={[
+                { value: '', label: 'All Dietary Tags' },
+                ...DIETARY_TAGS.map((tag) => ({
+                  value: tag,
+                  label: DIETARY_TAG_LABELS[tag][locale]
+                }))
+              ]}
+            />
+          </div>
         </div>
       </div>
 

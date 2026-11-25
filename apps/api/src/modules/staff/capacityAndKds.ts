@@ -16,7 +16,7 @@ import type { AppDb } from '../../db/client.js';
 import {
   branchCapacityConfigs,
   kdsOrderItemTickets
-} from '../../db/domain3Schema.js';
+} from '../../db/operationsPosSchema.js';
 import {
   orderItemOptions,
   orderItems,
@@ -40,7 +40,7 @@ import {
 import { loadOrderDtoById } from '../orders/queries.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
-import { notifyAndPersistOrderReceipt } from '../telegram/orderReceipt.js';
+import { enqueueOrderStatusNotifications } from '../notifications/orderNotificationOutbox.js';
 import { requireActiveMerchant } from '../tenancy/resolver.js';
 import { expireAbandonedUnpaidOrders } from '../inventory/ledger.js';
 
@@ -507,6 +507,16 @@ export function registerCapacityAndKdsRoutes(
               actorUserId: scoped.staff.staffUserId
             });
           }
+
+          if (transitionedOrderTo === 'preparing' || transitionedOrderTo === 'ready_for_pickup') {
+            await enqueueOrderStatusNotifications(tx, {
+              merchantId: scoped.merchant.merchantId,
+              orderId: parentOrder.id,
+              status: transitionedOrderTo,
+              dedupeKey: `order:${parentOrder.id}:kds:${transitionedOrderTo}:v${parentOrder.version + 1}`,
+              appBaseUrl
+            });
+          }
         }
 
         const orderDto = await loadOrderDtoById(
@@ -536,21 +546,6 @@ export function registerCapacityAndKdsRoutes(
           status: result.order.status,
           updatedAt: new Date().toISOString()
         });
-
-        if (
-          telegramNotifier &&
-          (result.transitionedOrderTo === 'preparing' ||
-            result.transitionedOrderTo === 'ready_for_pickup')
-        ) {
-          await notifyAndPersistOrderReceipt({
-            db,
-            telegramNotifier,
-            emailSender,
-            appBaseUrl,
-            orderId: result.order.id,
-            status: result.transitionedOrderTo
-          });
-        }
       }
 
       const matchingDto = result.order?.stationTickets?.find((t) => t.id === result.ticket.id);

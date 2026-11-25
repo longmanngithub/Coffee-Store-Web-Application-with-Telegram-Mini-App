@@ -1,0 +1,266 @@
+import { and, eq, sql } from 'drizzle-orm';
+import type { SupportedLocale } from '@coffee/shared';
+import { merchantCustomers, notificationDeliveries } from '../../db/platformTenancySchema.js';
+import { authIdentities, authUsers, customers, orders } from '../../db/schema.js';
+import type { DbOrTx } from '../orders/queries.js';
+import type { NotifiableOrderStatus } from '../telegram/notifier.js';
+
+export async function nextNotificationSequence(dbOrTx: DbOrTx): Promise<number> {
+  const res = await dbOrTx.execute(sql`SELECT nextval('notification_event_seq')::int AS seq`);
+  const row = res.rows[0] as { seq?: number | string } | undefined;
+  return Number(row?.seq ?? 1);
+}
+
+async function resolveOrderNotificationTargets(
+  dbOrTx: DbOrTx,
+  merchantId: string,
+  orderId: string
+): Promise<{
+  customerId: string;
+  locale: SupportedLocale;
+  telegramUserId: string | null;
+  allowsWriteToPm: boolean;
+  email: string | null;
+} | null> {
+  const [orderRow] = await dbOrTx
+    .select({
+      customerId: orders.customerId,
+      merchantId: orders.merchantId
+    })
+    .from(orders)
+    .where(and(eq(orders.id, orderId), eq(orders.merchantId, merchantId)))
+    .limit(1);
+
+  if (!orderRow) {
+    return null;
+  }
+
+  const [[mc], [custAndUser], [tgIdentity]] = await Promise.all([
+    dbOrTx
+      .select({ preferredLocale: merchantCustomers.preferredLocale })
+      .from(merchantCustomers)
+      .where(
+        and(
+          eq(merchantCustomers.merchantId, merchantId),
+          eq(merchantCustomers.customerId, orderRow.customerId)
+        )
+      )
+      .limit(1),
+    dbOrTx
+      .select({
+        customerLocale: customers.preferredLocale,
+        email: authUsers.email
+      })
+      .from(customers)
+      .leftJoin(authUsers, eq(customers.betterAuthUserId, authUsers.id))
+      .where(eq(customers.id, orderRow.customerId))
+      .limit(1),
+    dbOrTx
+      .select({
+        providerUserId: authIdentities.providerUserId,
+        allowsWriteToPm: authIdentities.allowsWriteToPm
+      })
+      .from(authIdentities)
+      .where(
+        and(
+          eq(authIdentities.customerId, orderRow.customerId),
+          eq(authIdentities.provider, 'telegram')
+        )
+      )
+      .limit(1)
+  ]);
+
+  const rawLocale = mc?.preferredLocale ?? custAndUser?.customerLocale ?? 'en';
+  const locale: SupportedLocale = rawLocale === 'km' ? 'km' : 'en';
+
+  return {
+    customerId: orderRow.customerId,
+    locale,
+    telegramUserId: tgIdentity?.providerUserId ?? null,
+    allowsWriteToPm: Boolean(tgIdentity?.allowsWriteToPm),
+    email: custAndUser?.email ?? null
+  };
+}
+
+export async function enqueueOrderStatusNotifications(
+  dbOrTx: DbOrTx,
+  params: {
+    merchantId: string;
+    orderId: string;
+    status: NotifiableOrderStatus;
+    dedupeKey: string;
+    appBaseUrl?: string;
+    maxAttempts?: number;
+  }
+): Promise<{ eventSequence: number; enqueuedIds: string[] }> {
+  const targets = await resolveOrderNotificationTargets(dbOrTx, params.merchantId, params.orderId);
+  if (!targets) {
+    return { eventSequence: 0, enqueuedIds: [] };
+  }
+
+  const eventSequence = await nextNotificationSequence(dbOrTx);
+  const now = new Date();
+  const maxAttempts = Math.min(Math.max(1, params.maxAttempts ?? 5), 10);
+  const enqueuedIds: string[] = [];
+  const payloadJson: Record<string, unknown> = {
+    orderId: params.orderId,
+    status: params.status,
+    ...(params.appBaseUrl ? { appBaseUrl: params.appBaseUrl } : {})
+  };
+
+  if (targets.telegramUserId) {
+    const canSend = targets.allowsWriteToPm;
+    const [inserted] = await dbOrTx
+      .insert(notificationDeliveries)
+      .values({
+        merchantId: params.merchantId,
+        orderId: params.orderId,
+        customerId: targets.customerId,
+        channel: 'telegram',
+        templateKey: 'order.status_changed',
+        locale: targets.locale,
+        recipient: targets.telegramUserId,
+        payloadJson,
+        dedupeKey: `${params.dedupeKey}:telegram`,
+        jobKind: 'order_status_receipt',
+        category: 'transactional',
+        eventSequence,
+        targetStatus: params.status,
+        status: canSend ? 'pending' : 'skipped_consent',
+        attemptCount: 0,
+        maxAttempts,
+        availableAt: now,
+        lastError: canSend ? null : 'Telegram allows_write_to_pm permission is false.'
+      })
+      .onConflictDoNothing({ target: notificationDeliveries.dedupeKey })
+      .returning({ id: notificationDeliveries.id });
+    if (inserted) {
+      enqueuedIds.push(inserted.id);
+    }
+  }
+
+  if (targets.email) {
+    const [inserted] = await dbOrTx
+      .insert(notificationDeliveries)
+      .values({
+        merchantId: params.merchantId,
+        orderId: params.orderId,
+        customerId: targets.customerId,
+        channel: 'email',
+        templateKey: 'order.status_changed',
+        locale: targets.locale,
+        recipient: targets.email,
+        payloadJson,
+        dedupeKey: `${params.dedupeKey}:email`,
+        jobKind: 'order_status_receipt',
+        category: 'transactional',
+        eventSequence,
+        targetStatus: params.status,
+        status: 'pending',
+        attemptCount: 0,
+        maxAttempts,
+        availableAt: now
+      })
+      .onConflictDoNothing({ target: notificationDeliveries.dedupeKey })
+      .returning({ id: notificationDeliveries.id });
+    if (inserted) {
+      enqueuedIds.push(inserted.id);
+    }
+  }
+
+  return { eventSequence, enqueuedIds };
+}
+
+export async function enqueueOrderIssueAlertNotifications(
+  dbOrTx: DbOrTx,
+  params: {
+    merchantId: string;
+    orderId: string;
+    message: string;
+    dedupeKey: string;
+    appBaseUrl?: string;
+    maxAttempts?: number;
+  }
+): Promise<{ telegramQueued: boolean; emailQueued: boolean; enqueuedIds: string[] }> {
+  const targets = await resolveOrderNotificationTargets(dbOrTx, params.merchantId, params.orderId);
+  if (!targets) {
+    return { telegramQueued: false, emailQueued: false, enqueuedIds: [] };
+  }
+
+  const eventSequence = await nextNotificationSequence(dbOrTx);
+  const now = new Date();
+  const maxAttempts = Math.min(Math.max(1, params.maxAttempts ?? 5), 10);
+  const enqueuedIds: string[] = [];
+  let telegramQueued = false;
+  let emailQueued = false;
+
+  const payloadJson: Record<string, unknown> = {
+    orderId: params.orderId,
+    message: params.message,
+    ...(params.appBaseUrl ? { appBaseUrl: params.appBaseUrl } : {})
+  };
+
+  if (targets.telegramUserId) {
+    const canSend = targets.allowsWriteToPm;
+    const [inserted] = await dbOrTx
+      .insert(notificationDeliveries)
+      .values({
+        merchantId: params.merchantId,
+        orderId: params.orderId,
+        customerId: targets.customerId,
+        channel: 'telegram',
+        templateKey: 'order.issue_alert',
+        locale: targets.locale,
+        recipient: targets.telegramUserId,
+        payloadJson,
+        dedupeKey: `${params.dedupeKey}:telegram`,
+        jobKind: 'order_issue_alert',
+        category: 'transactional',
+        eventSequence,
+        targetStatus: null,
+        status: canSend ? 'pending' : 'skipped_consent',
+        attemptCount: 0,
+        maxAttempts,
+        availableAt: now,
+        lastError: canSend ? null : 'Telegram allows_write_to_pm permission is false.'
+      })
+      .onConflictDoNothing({ target: notificationDeliveries.dedupeKey })
+      .returning({ id: notificationDeliveries.id });
+    if (inserted) {
+      enqueuedIds.push(inserted.id);
+    }
+    telegramQueued = canSend;
+  }
+
+  if (targets.email) {
+    const [inserted] = await dbOrTx
+      .insert(notificationDeliveries)
+      .values({
+        merchantId: params.merchantId,
+        orderId: params.orderId,
+        customerId: targets.customerId,
+        channel: 'email',
+        templateKey: 'order.issue_alert',
+        locale: targets.locale,
+        recipient: targets.email,
+        payloadJson,
+        dedupeKey: `${params.dedupeKey}:email`,
+        jobKind: 'order_issue_alert',
+        category: 'transactional',
+        eventSequence,
+        targetStatus: null,
+        status: 'pending',
+        attemptCount: 0,
+        maxAttempts,
+        availableAt: now
+      })
+      .onConflictDoNothing({ target: notificationDeliveries.dedupeKey })
+      .returning({ id: notificationDeliveries.id });
+    if (inserted) {
+      enqueuedIds.push(inserted.id);
+    }
+    emailQueued = true;
+  }
+
+  return { telegramQueued, emailQueued, enqueuedIds };
+}

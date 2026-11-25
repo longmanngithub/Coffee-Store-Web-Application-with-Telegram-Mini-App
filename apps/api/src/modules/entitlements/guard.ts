@@ -6,7 +6,7 @@ import {
   merchantMemberships,
   merchantSubscriptions,
   saasPlans
-} from '../../db/domain1Schema.js';
+} from '../../db/platformTenancySchema.js';
 import { pickupLocations } from '../../db/schema.js';
 
 export interface EffectiveEntitlements {

@@ -30,7 +30,7 @@ import type {
 } from '@coffee/shared';
 import { KAMPOT_MERCHANT_ID, merchants } from './merchantsSchema.js';
 import { authUsers, orderItems, orders, payments, pickupLocations } from './schema.js';
-import { paymentVerifications } from './domain1Schema.js';
+import { paymentVerifications } from './platformTenancySchema.js';
 
 export const branchCapacityConfigs = pgTable(
   'branch_capacity_configs',

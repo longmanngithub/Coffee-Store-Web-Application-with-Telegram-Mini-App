@@ -18,7 +18,6 @@ import { api } from '../../lib/apiClient.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
 import { usePlatform } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
-import { ReorderActionButton } from './ReorderAction.js';
 
 const ACTIVE_STATUSES = new Set<OrderStatus>([
   'pending_payment',
@@ -378,7 +377,6 @@ function PastOrderRow({ order }: { order: OrderDto }) {
       </Link>
 
       <div className="flex shrink-0 items-center gap-2.5">
-        <ReorderActionButton order={order} compact />
         <Link
           to={buildMerchantPath(`/orders/${order.id}`, getActiveMerchantSlug())}
           className="inline-flex items-center gap-1"

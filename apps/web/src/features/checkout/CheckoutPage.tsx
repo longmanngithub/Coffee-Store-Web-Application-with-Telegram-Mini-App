@@ -1,7 +1,14 @@
-import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
+import * as maplibregl from 'maplibre-gl';
+import type { StripeCheckoutElementsSdkOptions } from '@stripe/stripe-js';
+import {
+  CheckoutElementsProvider,
+  PaymentElement,
+  useCheckoutElements
+} from '@stripe/react-stripe-js/checkout';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
   CreditCard,
   ExternalLink,
@@ -26,8 +33,10 @@ import {
   type FulfillmentMode,
   type OrderDto,
   type PaymentIntentResponseDto,
+  type StripeCheckoutSessionResponseDto,
   type SupportedCurrency
 } from '@coffee/shared';
+import { AnimatedSelect } from '../../design-system/AnimatedSelect.js';
 import { Button } from '../../design-system/Button.js';
 import { CupTicket } from '../../design-system/CupTicket.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
@@ -48,27 +57,99 @@ import { buildMerchantPath } from '../../lib/tenantPath.js';
 import { usePlatform, usePlatformBackButton } from '../../platform/context.js';
 import { useCustomerAuth } from '../auth/CustomerAuthContext.js';
 import { usePickupLocation } from '../map/PickupLocationContext.js';
+import { ensureMapLibreWorker, OPENFREEMAP_STYLE_URL } from '../map/openFreeMap.js';
 import { PickupLocationPickerModal } from '../map/PickupLocationPickerModal.js';
 import {
   DeliveryAddressPickerModal,
   type SelectedDeliveryAddressDraft
 } from '../delivery/DeliveryAddressPickerModal.js';
 
+function DeliveryLocationMiniMap({
+  lat,
+  lng,
+  label
+}: {
+  lat: number;
+  lng: number;
+  label?: string;
+}) {
+  const [mapContainer, setMapContainer] = useState<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!mapContainer) return;
+    let map: maplibregl.Map | null = null;
+    try {
+      ensureMapLibreWorker();
+      map = new maplibregl.Map({
+        container: mapContainer,
+        style: OPENFREEMAP_STYLE_URL,
+        center: [lng, lat],
+        zoom: 15.2,
+        interactive: false,
+        attributionControl: false
+      });
+      map.on('load', () => {
+        map?.resize();
+      });
+      const pinEl = document.createElement('div');
+      pinEl.style.width = '24px';
+      pinEl.style.height = '24px';
+      pinEl.style.borderRadius = '9999px';
+      pinEl.style.backgroundColor = '#D96B1B';
+      pinEl.style.border = '3px solid #FFFFFF';
+      pinEl.style.boxShadow = '0 4px 12px rgba(0, 0, 0, 0.32)';
+      new maplibregl.Marker({ element: pinEl }).setLngLat([lng, lat]).addTo(map);
+    } catch {
+      return;
+    }
+
+    return () => {
+      map?.remove();
+    };
+  }, [mapContainer, lat, lng]);
+
+  return (
+    <div
+      className="relative overflow-hidden rounded-xl border"
+      style={{
+        borderColor: 'var(--border-subtle)',
+        backgroundColor: 'var(--bg-subtle)'
+      }}
+    >
+      <div
+        ref={setMapContainer}
+        className="h-36 w-full"
+        aria-label={label ? `Map pin for ${label}` : 'Delivery location map preview'}
+      />
+      <div
+        className="pointer-events-none absolute bottom-2 right-2 rounded-full px-2.5 py-1 text-[0.6875rem] font-semibold backdrop-blur-md"
+        style={{
+          backgroundColor: 'rgba(17, 24, 39, 0.72)',
+          color: '#FFFFFF'
+        }}
+      >
+        {lat.toFixed(5)}, {lng.toFixed(5)}
+      </div>
+    </div>
+  );
+}
+
 function StripePaymentForm({
   order,
+  customerEmail,
   onSuccessSubmitted,
   onCancelUnpaid,
   onRequestFreshIntent,
   retryingIntent
 }: {
   order: OrderDto;
+  customerEmail: string | null;
   onSuccessSubmitted: () => void;
   onCancelUnpaid: () => void;
   onRequestFreshIntent: () => void;
   retryingIntent: boolean;
 }) {
-  const stripe = useStripe();
-  const elements = useElements();
+  const checkoutState = useCheckoutElements();
   const { adapter } = usePlatform();
   const [submitting, setSubmitting] = useState(false);
   const [elementReady, setElementReady] = useState(false);
@@ -79,7 +160,7 @@ function StripePaymentForm({
       layout: {
         type: 'accordion' as const,
         defaultCollapsed: false,
-        radios: true,
+        radios: 'always' as const,
         spacedAccordionItems: true
       }
     }),
@@ -88,28 +169,31 @@ function StripePaymentForm({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!stripe || !elements) return;
+    if (checkoutState.type !== 'success') return;
 
     setSubmitting(true);
     setPaymentError(null);
 
+    const sessionEmail = checkoutState.checkout.email?.trim();
+    const trimmedCustomerEmail = customerEmail?.trim();
+    const resolvedEmail =
+      sessionEmail ||
+      (trimmedCustomerEmail && trimmedCustomerEmail.includes('@')
+        ? trimmedCustomerEmail
+        : `guest+${order.id.slice(0, 8)}@kampotcoffee.com`);
+
     try {
-      const result = await stripe.confirmPayment({
-        elements,
-        redirect: 'if_required'
+      const result = await checkoutState.checkout.confirm({
+        redirect: 'if_required',
+        ...(!sessionEmail ? { email: resolvedEmail } : {})
       });
 
-      if (result.error) {
+      if (result.type === 'error') {
         adapter.triggerHaptic('error');
         setPaymentError(result.error.message ?? 'Simulated payment was declined. Please try again.');
-      } else if (
-        result.paymentIntent?.status === 'succeeded' ||
-        result.paymentIntent?.status === 'processing'
-      ) {
+      } else {
         adapter.triggerHaptic('success');
         onSuccessSubmitted();
-      } else {
-        setPaymentError('Payment requires additional confirmation or was canceled.');
       }
     } catch (err) {
       setPaymentError(err instanceof Error ? err.message : 'Unable to confirm simulated payment.');
@@ -118,12 +202,16 @@ function StripePaymentForm({
     }
   }
 
+  const effectiveError =
+    paymentError ?? (checkoutState.type === 'error' ? checkoutState.error.message : null);
+  const canPay = checkoutState.type === 'success' && elementReady;
+
   return (
     <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-      {paymentError ? (
+      {effectiveError ? (
         <ErrorBanner
           title="Simulated payment did not complete"
-          message={paymentError}
+          message={effectiveError}
           action={
             <Button
               size="sm"
@@ -137,10 +225,8 @@ function StripePaymentForm({
         />
       ) : null}
 
-      <div
-        className="surface-card relative z-10 isolate rounded-3xl p-4 sm:p-5"
-      >
-        {!elementReady ? (
+      <div className="surface-card relative z-10 isolate rounded-3xl p-4 sm:p-5">
+        {checkoutState.type === 'loading' || !elementReady ? (
           <div
             className="mb-3 flex items-center gap-2 text-[0.875rem]"
             style={{ color: 'var(--text-secondary)' }}
@@ -164,7 +250,7 @@ function StripePaymentForm({
         <Button
           type="submit"
           className="flex-1 rounded-full"
-          disabled={!stripe || !elements || !elementReady}
+          disabled={!canPay}
           loading={submitting}
           loadingLabel="Processing Sandbox Payment…"
         >
@@ -293,7 +379,9 @@ export function CheckoutPage() {
   const [importingPhone, setImportingPhone] = useState(false);
   const [activeOrder, setActiveOrder] = useState<OrderDto | null>(null);
   const [selectedMethod, setSelectedMethod] = useState<'cutluy' | 'stripe' | null>(null);
-  const [paymentSession, setPaymentSession] = useState<PaymentIntentResponseDto | null>(null);
+  const [paymentSession, setPaymentSession] = useState<
+    PaymentIntentResponseDto | StripeCheckoutSessionResponseDto | null
+  >(null);
   const [cutluySession, setCutluySession] = useState<CutluyPaymentResponseDto | null>(null);
   const [cutluyError, setCutluyError] = useState<{ code: string; message: string } | null>(null);
   const [awaitingWebhook, setAwaitingWebhook] = useState(false);
@@ -410,18 +498,25 @@ export function CheckoutPage() {
 
   const { validation: stripeKeyStatus, stripePromise } = useMemo(() => getStripePromise(), []);
 
-  const elementsOptions = useMemo(() => {
+  const checkoutOptions = useMemo<StripeCheckoutElementsSdkOptions | null>(() => {
     if (!paymentSession?.clientSecret) return null;
     return {
       clientSecret: paymentSession.clientSecret,
-      appearance: getStripeAppearance(colorScheme)
+      elementsOptions: {
+        appearance: getStripeAppearance(colorScheme)
+      }
     };
   }, [paymentSession?.clientSecret, colorScheme]);
 
   const createPaymentIntentMutation = useMutation({
-    mutationFn: (orderId: string) => api.orders.createPaymentIntent(orderId),
-    onSuccess: (piRes) => {
-      setPaymentSession(piRes);
+    mutationFn: async (orderId: string) => {
+      if (typeof api.orders.createStripeCheckoutSession === 'function') {
+        return api.orders.createStripeCheckoutSession(orderId);
+      }
+      return api.orders.createPaymentIntent(orderId);
+    },
+    onSuccess: (sessionRes) => {
+      setPaymentSession(sessionRes);
       setCheckoutError(null);
     },
     onError: (err) => {
@@ -456,7 +551,7 @@ export function CheckoutPage() {
   const savedAddressesQuery = useQuery({
     queryKey: ['customer-addresses'],
     queryFn: async () => (await api.addresses.list()).addresses,
-    enabled: Boolean(customer) && fulfillmentMode === 'delivery' && !existingOrderId
+    enabled: Boolean(customer) && !existingOrderId
   });
 
   useEffect(() => {
@@ -1046,7 +1141,7 @@ export function CheckoutPage() {
         <div className="space-y-5 lg:order-1 lg:col-span-7">
           {/* Branch / Delivery Address Summary */}
           {!activeOrder && fulfillmentMode === 'delivery' ? (
-            <section className="surface-card rounded-2xl p-4 space-y-3">
+            <section className="surface-card rounded-2xl p-4 space-y-3.5">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
                   <MapPin
@@ -1091,6 +1186,50 @@ export function CheckoutPage() {
                   {selectedDeliveryDraft ? 'Change / Pin' : 'Add Address'}
                 </button>
               </div>
+
+              {savedAddressesQuery.data && savedAddressesQuery.data.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {savedAddressesQuery.data.map((addr) => {
+                    const isSelected = selectedDeliveryDraft?.savedAddressId === addr.id;
+                    return (
+                      <button
+                        key={addr.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedDeliveryDraft({
+                            savedAddressId: addr.id,
+                            label: addr.label,
+                            recipientName: addr.recipientName ?? '',
+                            contactPhone: addr.contactPhone ?? '',
+                            addressLine: addr.addressLine,
+                            landmark: addr.landmark ?? '',
+                            deliveryInstructions: addr.deliveryInstructions ?? '',
+                            latitude: addr.latitude,
+                            longitude: addr.longitude
+                          })
+                        }
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3 py-1.5 text-[0.75rem] font-semibold transition-all cursor-pointer"
+                        style={{
+                          backgroundColor: isSelected ? 'var(--accent-tint)' : 'var(--bg-subtle)',
+                          borderColor: isSelected ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                          color: isSelected ? 'var(--accent-primary)' : 'var(--text-primary)'
+                        }}
+                      >
+                        {isSelected ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : null}
+                        <span>{addr.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {selectedDeliveryDraft?.latitude != null && selectedDeliveryDraft?.longitude != null ? (
+                <DeliveryLocationMiniMap
+                  lat={selectedDeliveryDraft.latitude}
+                  lng={selectedDeliveryDraft.longitude}
+                  label={selectedDeliveryDraft.label}
+                />
+              ) : null}
 
               {deliveryQuoteQuery.isFetching ? (
                 <div className="flex items-center gap-2 text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
@@ -1418,24 +1557,20 @@ export function CheckoutPage() {
                       <label htmlFor="checkout-pass-select" className="block text-[0.8125rem] font-medium">
                         {t('loyalty.apply_pass')}
                       </label>
-                      <select
+                      <AnimatedSelect
                         id="checkout-pass-select"
+                        size="sm"
+                        aria-label={t('loyalty.apply_pass')}
                         value={selectedPassId}
-                        onChange={(e) => setSelectedPassId(e.target.value)}
-                        className="min-h-[40px] w-full rounded-xl border px-3 text-[0.8125rem]"
-                        style={{
-                          backgroundColor: 'var(--bg-canvas)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)'
-                        }}
-                      >
-                        <option value="">No prepaid drink pass</option>
-                        {activePasses.map((pass) => (
-                          <option key={pass.id} value={pass.id}>
-                            {pass.planName} ({pass.availableDrinks} drinks left · cap {formatUsdCents(pass.termsSnapshot.coveredUnitCapCents)}/drink)
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setSelectedPassId}
+                        options={[
+                          { value: '', label: 'No prepaid drink pass' },
+                          ...activePasses.map((pass) => ({
+                            value: pass.id,
+                            label: `${pass.planName} (${pass.availableDrinks} drinks left · cap ${formatUsdCents(pass.termsSnapshot.coveredUnitCapCents)}/drink)`
+                          }))
+                        ]}
+                      />
                       {selectedPassId ? (
                         <div className="flex items-center gap-2 text-[0.8125rem]">
                           <label htmlFor="checkout-pass-drinks" className="font-medium">
@@ -1905,20 +2040,21 @@ export function CheckoutPage() {
                     </Button>
                   }
                 />
-              ) : paymentSession && stripePromise && elementsOptions ? (
-                <Elements
+              ) : paymentSession && stripePromise && checkoutOptions ? (
+                <CheckoutElementsProvider
                   key={paymentSession.clientSecret}
                   stripe={stripePromise}
-                  options={elementsOptions}
+                  options={checkoutOptions}
                 >
                   <StripePaymentForm
                     order={activeOrder}
+                    customerEmail={customer?.email ?? null}
                     onSuccessSubmitted={() => setAwaitingWebhook(true)}
                     onCancelUnpaid={() => setConfirmCancelOpen(true)}
                     onRequestFreshIntent={() => createPaymentIntentMutation.mutate(activeOrder.id)}
                     retryingIntent={createPaymentIntentMutation.isPending}
                   />
-                </Elements>
+                </CheckoutElementsProvider>
               ) : (
                 <div className="surface-card flex items-center gap-3 rounded-2xl p-4 text-[0.9375rem]">
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />

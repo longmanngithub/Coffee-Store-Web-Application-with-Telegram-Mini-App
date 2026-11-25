@@ -1,5 +1,5 @@
 import type { AppDb } from '../../db/client.js';
-import { auditLogs } from '../../db/domain1Schema.js';
+import { auditLogs } from '../../db/platformTenancySchema.js';
 
 export interface AuditLogInput {
   merchantId?: string | null;

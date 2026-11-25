@@ -228,10 +228,13 @@ describe('Domain 6 Staff & Daily Operations UI', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Staff & Daily Operations' })).toBeInTheDocument());
 
     // Branch selector only shows Branch A (Branch B filtered out)
-    const branchSelect = screen.getByLabelText('Branch') as HTMLSelectElement;
-    expect(Array.from(branchSelect.options).map((o) => o.text)).toEqual([
+    const branchSelect = screen.getByLabelText('Branch');
+    await user.click(branchSelect);
+    const branchOptions = await screen.findAllByRole('option');
+    expect(branchOptions.map((o) => o.textContent)).toEqual([
       'Kampot Coffee — BKK1 Flagship'
     ]);
+    await user.keyboard('{Escape}');
 
     // Self-only tabs visible; manager-only tabs hidden
     expect(screen.getByRole('tab', { name: 'My Shift & Kiosk' })).toBeInTheDocument();
@@ -475,7 +478,8 @@ describe('Domain 6 Staff & Daily Operations UI', () => {
     const user = userEvent.setup();
     renderWithApp(<StaffAvailabilityPage />, '/staff/availability');
     await waitFor(() => expect(screen.getByLabelText('Branch scope')).toBeInTheDocument());
-    await user.selectOptions(screen.getByLabelText('Branch scope'), branchAId);
+    await user.click(screen.getByLabelText('Branch scope'));
+    await user.click(await screen.findByRole('option', { name: /Kampot Coffee — BKK1 Flagship/i }));
 
     await waitFor(() => expect(screen.getByText('Out of Service (Maintenance)')).toBeInTheDocument());
     const toggle = screen.getByRole('switch', { name: 'Toggle La Marzocco Linea PB #1' });

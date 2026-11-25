@@ -4,7 +4,7 @@ import {
   encodeBase32,
   generateTotpCode,
   verifyTotpCode
-} from '../src/modules/auth/domain1Auth.js';
+} from '../src/modules/auth/sessionAndMfa.js';
 import {
   assertRealVerifiedPaymentForEntitlement,
   isVerifiedRealRevenueOrder,
