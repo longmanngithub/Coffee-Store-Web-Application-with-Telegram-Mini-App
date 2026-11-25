@@ -296,6 +296,38 @@ export function OrderDetailPage() {
     enabled: Boolean(orderId && customer)
   });
 
+  const stripeReconciledOrderRef = useRef<string | null>(null);
+  useEffect(() => {
+    const ord = orderQuery.data;
+    if (
+      !ord ||
+      ord.status !== 'pending_payment' ||
+      (!justPlaced && ord.latestPayment?.provider !== 'stripe') ||
+      typeof api.orders?.confirmStripe !== 'function' ||
+      stripeReconciledOrderRef.current === ord.id
+    ) {
+      return;
+    }
+    stripeReconciledOrderRef.current = ord.id;
+    let cancelled = false;
+    void api.orders
+      .confirmStripe(ord.id)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.confirmed) {
+          qc.setQueryData(['order', ord.id], res.order);
+          void qc.invalidateQueries({ queryKey: ['cart'] });
+          void qc.invalidateQueries({ queryKey: ['orders'] });
+        }
+      })
+      .catch(() => {
+        // Leave pending_payment intact if Stripe is unreachable or unpaid.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [orderQuery.data, justPlaced, qc]);
+
   const isDeliveryOrder = orderQuery.data?.fulfillmentMode === 'delivery';
   const isDeliveryTerminal =
     orderQuery.data?.status === 'completed' || orderQuery.data?.status === 'canceled';

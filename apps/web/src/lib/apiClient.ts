@@ -738,6 +738,11 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({})
       }),
+    confirmStripe: (orderId: string) =>
+      request<{ confirmed: boolean; order: OrderDto }>(`/api/orders/${orderId}/stripe-confirm`, {
+        method: 'POST',
+        body: JSON.stringify({})
+      }),
     createCutluyPayment: (orderId: string) =>
       request<CutluyPaymentResponseDto>(`/api/orders/${orderId}/cutluy-payment`, {
         method: 'POST'

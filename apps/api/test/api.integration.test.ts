@@ -16,7 +16,8 @@ import type {
   PaymentIntentResponseDto,
   PaymentProvidersConfigDto,
   PickupLocationDto,
-  ProductDetailDto
+  ProductDetailDto,
+  StripeCheckoutSessionResponseDto
 } from '@coffee/shared';
 import { buildApp } from '../src/app.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
@@ -41,7 +42,9 @@ import {
   type CutluyWebhookEventType
 } from '../src/modules/payments/cutluyGateway.js';
 import type {
+  CreateCheckoutSessionInput,
   CreatePaymentIntentInput,
+  StripeCheckoutSessionData,
   StripeGateway,
   StripePaymentIntentData
 } from '../src/modules/payments/gateway.js';
@@ -70,10 +73,36 @@ function signTelegramInitData(fields: Record<string, string>, botToken: string):
 class TestStripeGateway implements StripeGateway {
   private readonly stripe: Stripe;
   private counter = 0;
+  private sessionCounter = 0;
   readonly intents = new Map<string, StripePaymentIntentData>();
+  readonly sessions = new Map<string, StripeCheckoutSessionData>();
 
   constructor(secretKey: string) {
     this.stripe = new Stripe(secretKey);
+  }
+
+  async createCheckoutSession(input: CreateCheckoutSessionInput): Promise<StripeCheckoutSessionData> {
+    this.sessionCounter += 1;
+    const id = `cs_test_${this.sessionCounter}`;
+    const data: StripeCheckoutSessionData = {
+      id,
+      clientSecret: `${id}_secret_test`,
+      paymentIntentId: null,
+      status: 'open',
+      paymentStatus: 'unpaid',
+      amountTotal: input.amountCents,
+      currency: input.currency.toUpperCase()
+    };
+    this.sessions.set(id, data);
+    return data;
+  }
+
+  async retrieveCheckoutSession(sessionId: string): Promise<StripeCheckoutSessionData> {
+    const existing = this.sessions.get(sessionId);
+    if (!existing) {
+      throw new Error(`CheckoutSession ${sessionId} not found in TestStripeGateway`);
+    }
+    return existing;
   }
 
   async createPaymentIntent(input: CreatePaymentIntentInput): Promise<StripePaymentIntentData> {
@@ -2683,5 +2712,157 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     } finally {
       await app.close();
     }
+  });
+
+  it('reconciles Stripe Checkout Sessions directly via /stripe-confirm and resolves payment_intent.succeeded webhooks via metadata.orderId fallback', async () => {
+    const signUpRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-up/email',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: {
+        email: 'stripe.reconcile@example.com',
+        password: 'StripeReconcile#2026!',
+        name: 'Stripe Reconcile'
+      }
+    });
+    expect(signUpRes.statusCode).toBe(200);
+    const cust = { cookie: extractCookieHeader(signUpRes.headers['set-cookie']) };
+    const menuRes = await app.inject({ method: 'GET', url: '/api/menu' });
+    const menu = menuRes.json() as MenuResponseDto;
+    const latteSummary = menu.products.find((p) => p.slug === 'caffe-latte')!;
+    const detail = (
+      await app.inject({ method: 'GET', url: `/api/menu/${latteSummary.slug}` })
+    ).json().product as ProductDetailDto;
+    const reqOpts = detail.optionGroups
+      .filter((g) => g.isRequired && !g.onlyWhenIced)
+      .map((g) => g.defaultOptionValueId ?? g.values[0]!.id);
+
+    const placeOrderWithSession = async () => {
+      const addRes = await app.inject({
+        method: 'POST',
+        url: '/api/cart/items',
+        headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: cust.cookie },
+        payload: { productId: detail.id, quantity: 1, optionValueIds: reqOpts }
+      });
+      expect(addRes.statusCode).toBe(201);
+
+      const ordRes = await app.inject({
+        method: 'POST',
+        url: '/api/orders',
+        headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: cust.cookie },
+        payload: {
+          pickupName: 'Stripe Reconcile',
+          contactPhone: '+855 12 800 900',
+          pickupLocationId: menu.locations[0]!.id
+        }
+      });
+      expect(ordRes.statusCode).toBe(201);
+      const order = ordRes.json().order as OrderDto;
+
+      const sessRes = await app.inject({
+        method: 'POST',
+        url: `/api/orders/${order.id}/stripe-checkout-session`,
+        headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: cust.cookie },
+        payload: {}
+      });
+      expect(sessRes.statusCode).toBe(200);
+      const session = sessRes.json() as StripeCheckoutSessionResponseDto;
+      expect(session.sessionId).toMatch(/^cs_test_/);
+      return { order, session };
+    };
+
+    // 1. Order confirmed directly via POST /api/orders/:orderId/stripe-confirm when Checkout Session is paid
+    const first = await placeOrderWithSession();
+
+    // Unpaid open session stays pending_payment
+    const unpaidConfirm = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${first.order.id}/stripe-confirm`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: cust.cookie },
+      payload: {}
+    });
+    expect(unpaidConfirm.statusCode).toBe(200);
+    expect(unpaidConfirm.json()).toMatchObject({
+      confirmed: false,
+      order: { id: first.order.id, status: 'pending_payment' }
+    });
+
+    // Amount mismatch on paid Checkout Session is rejected
+    const storedFirst = stripeGateway.sessions.get(first.session.sessionId)!;
+    stripeGateway.sessions.set(first.session.sessionId, {
+      ...storedFirst,
+      status: 'complete',
+      paymentStatus: 'paid',
+      paymentIntentId: 'pi_mismatch_1',
+      amountTotal: storedFirst.amountTotal - 50
+    });
+    const mismatchRes = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${first.order.id}/stripe-confirm`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: cust.cookie },
+      payload: {}
+    });
+    expect(mismatchRes.statusCode).toBe(400);
+
+    // Valid paid Checkout Session transitions order -> paid, clears cart, and is idempotent
+    stripeGateway.sessions.set(first.session.sessionId, {
+      ...storedFirst,
+      status: 'complete',
+      paymentStatus: 'paid',
+      paymentIntentId: 'pi_cs_confirmed_1',
+      amountTotal: storedFirst.amountTotal
+    });
+    const confirmOk = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${first.order.id}/stripe-confirm`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: cust.cookie },
+      payload: {}
+    });
+    expect(confirmOk.statusCode).toBe(200);
+    expect(confirmOk.json()).toMatchObject({
+      confirmed: true,
+      order: { id: first.order.id, status: 'paid' }
+    });
+
+    const repeatConfirm = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${first.order.id}/stripe-confirm`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: cust.cookie },
+      payload: {}
+    });
+    expect(repeatConfirm.statusCode).toBe(200);
+    expect(repeatConfirm.json().confirmed).toBe(true);
+
+    // 2. payment_intent.succeeded webhook resolves Checkout Session payment via metadata.orderId even when payments.stripe_payment_intent_id holds cs_test_...
+    const second = await placeOrderWithSession();
+    const webhookEvt = stripeGateway.buildSignedWebhook(
+      'evt_pi_cs_fallback_2',
+      'payment_intent.succeeded',
+      {
+        id: 'pi_from_checkout_session_2',
+        amount: second.order.totalCents,
+        metadata: { orderId: second.order.id }
+      },
+      env.STRIPE_WEBHOOK_SECRET
+    );
+    const webhookRes = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/stripe',
+      headers: {
+        'content-type': 'application/json',
+        'stripe-signature': webhookEvt.header
+      },
+      payload: webhookEvt.payload
+    });
+    expect(webhookRes.statusCode).toBe(200);
+    expect(webhookRes.json()).toEqual({ received: true });
+
+    const fetchedSecond = await app.inject({
+      method: 'GET',
+      url: `/api/orders/${second.order.id}`,
+      headers: { host: 'localhost:5173', cookie: cust.cookie }
+    });
+    expect(fetchedSecond.statusCode).toBe(200);
+    expect(fetchedSecond.json().order.status).toBe('paid');
   });
 });

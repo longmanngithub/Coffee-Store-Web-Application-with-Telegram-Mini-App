@@ -33,6 +33,7 @@ export interface StripeCheckoutSessionData {
   clientSecret: string | null;
   paymentIntentId: string | null;
   status: string;
+  paymentStatus?: string;
   amountTotal: number;
   currency: string;
 }
@@ -42,6 +43,7 @@ export interface StripeGateway {
   retrievePaymentIntent(paymentIntentId: string): Promise<StripePaymentIntentData>;
   cancelPaymentIntent(paymentIntentId: string): Promise<StripePaymentIntentData>;
   createCheckoutSession?(input: CreateCheckoutSessionInput): Promise<StripeCheckoutSessionData>;
+  retrieveCheckoutSession?(sessionId: string): Promise<StripeCheckoutSessionData>;
   constructWebhookEvent(
     rawBody: Buffer,
     signatureHeader: string,
@@ -156,8 +158,25 @@ export class RealStripeGateway implements StripeGateway {
           ? session.payment_intent
           : (session.payment_intent?.id ?? null),
       status: session.status ?? 'open',
+      paymentStatus: session.payment_status ?? undefined,
       amountTotal: session.amount_total ?? input.amountCents,
       currency: (session.currency ?? input.currency).toUpperCase()
+    };
+  }
+
+  async retrieveCheckoutSession(sessionId: string): Promise<StripeCheckoutSessionData> {
+    const session = await this.stripe.checkout.sessions.retrieve(sessionId);
+    return {
+      id: session.id,
+      clientSecret: session.client_secret,
+      paymentIntentId:
+        typeof session.payment_intent === 'string'
+          ? session.payment_intent
+          : (session.payment_intent?.id ?? null),
+      status: session.status ?? 'open',
+      paymentStatus: session.payment_status ?? undefined,
+      amountTotal: session.amount_total ?? 0,
+      currency: (session.currency ?? 'usd').toUpperCase()
     };
   }
 

@@ -474,6 +474,11 @@ export function CheckoutPage() {
       setCheckoutError(null);
     },
     onError: (err) => {
+      if (err instanceof ApiClientError && err.code === 'PAYMENT_ALREADY_SUCCEEDED') {
+        setCheckoutError(null);
+        setAwaitingWebhook(true);
+        return;
+      }
       setCheckoutError(
         err instanceof ApiClientError ? err.message : 'Unable to start simulated checkout.'
       );
@@ -825,7 +830,7 @@ export function CheckoutPage() {
     createCutluyPaymentMutation
   ]);
 
-  // Poll order status until verified Stripe webhook marks order as 'paid'.
+  // Confirm directly with Stripe and poll order status until verified order becomes 'paid'.
   useEffect(() => {
     if (!awaitingWebhook || !activeOrder) return;
 
@@ -834,18 +839,33 @@ export function CheckoutPage() {
       if (!cancelled) setWebhookSlow(true);
     }, 10_000);
 
+    const handleResolvedOrder = async (order: OrderDto) => {
+      if (cancelled) return;
+      if (order.status !== 'pending_payment' && order.status !== 'canceled') {
+        await qc.invalidateQueries({ queryKey: ['cart'] });
+        await qc.invalidateQueries({ queryKey: ['orders'] });
+        qc.setQueryData(['order', activeOrder.id], order);
+        navigate(toTenant(`/orders/${activeOrder.id}?placed=1`), { replace: true });
+      }
+    };
+
     const poll = async () => {
       try {
-        const res = await api.orders.get(activeOrder.id);
-        if (cancelled) return;
-        if (res.order.status === 'paid') {
-          await qc.invalidateQueries({ queryKey: ['cart'] });
-          await qc.invalidateQueries({ queryKey: ['orders'] });
-          qc.setQueryData(['order', activeOrder.id], res.order);
-          navigate(toTenant(`/orders/${activeOrder.id}?placed=1`), { replace: true });
+        if (typeof api.orders.confirmStripe === 'function') {
+          const res = await api.orders.confirmStripe(activeOrder.id);
+          await handleResolvedOrder(res.order);
+          return;
         }
+        const res = await api.orders.get(activeOrder.id);
+        await handleResolvedOrder(res.order);
       } catch {
-        // Keep polling gracefully on transient network hiccup.
+        // Fallback to order read on transient errors while waiting.
+        try {
+          const res = await api.orders.get(activeOrder.id);
+          await handleResolvedOrder(res.order);
+        } catch {
+          // Keep polling gracefully on transient network hiccup.
+        }
       }
     };
 
