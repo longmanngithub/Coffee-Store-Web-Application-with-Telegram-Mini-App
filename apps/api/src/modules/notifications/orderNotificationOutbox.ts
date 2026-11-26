@@ -1,9 +1,27 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { and, eq, sql } from 'drizzle-orm';
 import type { SupportedLocale } from '@coffee/shared';
 import { merchantCustomers, notificationDeliveries } from '../../db/platformTenancySchema.js';
 import { authIdentities, authUsers, customers, orders } from '../../db/schema.js';
 import type { DbOrTx } from '../orders/queries.js';
 import type { NotifiableOrderStatus } from '../telegram/notifier.js';
+
+const notificationContextStorage = new AsyncLocalStorage<{ enqueued: boolean }>();
+
+export function runWithNotificationContext<T>(fn: () => T): T {
+  return notificationContextStorage.run({ enqueued: false }, fn);
+}
+
+export function hasPendingNotificationContextEnqueue(): boolean {
+  return notificationContextStorage.getStore()?.enqueued === true;
+}
+
+function markNotificationOutboxEnqueued(): void {
+  const store = notificationContextStorage.getStore();
+  if (store) {
+    store.enqueued = true;
+  }
+}
 
 export async function nextNotificationSequence(dbOrTx: DbOrTx): Promise<number> {
   const res = await dbOrTx.execute(sql`SELECT nextval('notification_event_seq')::int AS seq`);
@@ -215,6 +233,10 @@ export async function enqueueOrderStatusNotifications(
     }
   }
 
+  if (enqueuedIds.length > 0) {
+    markNotificationOutboxEnqueued();
+  }
+
   return { eventSequence, enqueuedIds };
 }
 
@@ -257,6 +279,10 @@ export async function enqueueTelegramReceiptRepair(
     terminalReceiptRecovery: params.terminalReceiptRecovery,
     availableAt: params.availableAt
   });
+
+  if (id) {
+    markNotificationOutboxEnqueued();
+  }
 
   return {
     eventSequence: params.targetSequence,
@@ -353,6 +379,10 @@ export async function enqueueOrderIssueAlertNotifications(
       enqueuedIds.push(inserted.id);
     }
     emailQueued = true;
+  }
+
+  if (enqueuedIds.length > 0) {
+    markNotificationOutboxEnqueued();
   }
 
   return { telegramQueued, emailQueued, enqueuedIds };

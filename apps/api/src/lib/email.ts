@@ -398,7 +398,7 @@ export class DefaultEmailSender implements EmailSender {
     subject: string;
     text: string;
     html: string;
-    actionUrl: string;
+    actionUrl?: string;
     kind: string;
     throwOnError?: boolean;
     signal?: AbortSignal;
@@ -416,7 +416,12 @@ export class DefaultEmailSender implements EmailSender {
 
     if (!this.transporter) {
       this.logger.info(
-        { to: payload.to, subject: payload.subject, url: payload.actionUrl, kind: payload.kind },
+        {
+          to: payload.to,
+          subject: payload.subject,
+          ...(payload.actionUrl ? { url: payload.actionUrl } : {}),
+          kind: payload.kind
+        },
         'Email delivery fallback (SMTP_USER/SMTP_PASS unset): email logged for local testing'
       );
       return;
@@ -522,6 +527,31 @@ export class DefaultEmailSender implements EmailSender {
       kind: 'order_issue_alert',
       throwOnError: params.throwOnError,
       signal: params.signal
+    });
+  }
+
+  async sendGenericEmail(params: { to: string; subject: string; text: string }): Promise<void> {
+    const bodyHtml = escapeHtml(params.text).replace(/\r?\n/g, '<br/>');
+    const html = `<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:24px;background:#F7F5F0;color:#1F1D1A;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;margin:0 auto;background:#FFFFFF;border:1px solid #E6E0D6;border-radius:16px;padding:28px;">
+      <tr>
+        <td>
+          <p style="margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#2C4A3E;">Kampot Coffee</p>
+          <h1 style="margin:0 0 14px;font-size:20px;line-height:1.3;color:#1F1D1A;">${escapeHtml(params.subject)}</h1>
+          <p style="margin:0;font-size:15px;line-height:1.6;color:#4A453E;">${bodyHtml}</p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+    await this.dispatch({
+      to: params.to,
+      subject: params.subject,
+      text: params.text,
+      html,
+      kind: 'generic_email'
     });
   }
 

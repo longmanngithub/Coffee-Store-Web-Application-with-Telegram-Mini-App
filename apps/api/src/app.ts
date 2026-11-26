@@ -47,6 +47,11 @@ import { registerStorefrontCmsRoutes } from './modules/storefront/routes.js';
 import { DefaultTelegramBotClient, type TelegramBotClient } from './modules/telegram/bot.js';
 import { DefaultTelegramNotifier, type TelegramNotifier } from './modules/telegram/notifier.js';
 import { registerTelegramRoutes } from './modules/telegram/routes.js';
+import {
+  hasPendingNotificationContextEnqueue,
+  runWithNotificationContext
+} from './modules/notifications/orderNotificationOutbox.js';
+import { drainNotificationOutbox } from './modules/notifications/worker.js';
 import { configureSingleMerchantDeployment } from './modules/tenancy/resolver.js';
 
 export interface BuildAppOptions {
@@ -300,6 +305,38 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   fastify.addHook('onClose', async () => {
     emailSender.close?.();
   });
+
+  if (env.NODE_ENV !== 'test') {
+    // Vercel Serverless freezes execution after emitting the HTTP response and runs no
+    // daemon worker, so flush newly enqueued notification jobs synchronously before reply.
+    fastify.addHook('onRequest', (_request, _reply, done) => {
+      runWithNotificationContext(() => done());
+    });
+    fastify.addHook('onSend', async (_request, _reply, payload) => {
+      if (hasPendingNotificationContextEnqueue()) {
+        try {
+          await drainNotificationOutbox(
+            db,
+            {
+              telegramNotifier,
+              emailSender,
+              appBaseUrl: telegramAppBaseUrl,
+              logger: fastify.log
+            },
+            {
+              batchSize: 20,
+              maxRounds: 2,
+              providerTimeoutMs: 6_000,
+              lockWaitMaxMs: 2_000
+            }
+          );
+        } catch (err) {
+          fastify.log.warn({ err }, 'Inline notification outbox drain failed');
+        }
+      }
+      return payload;
+    });
+  }
   const betterAuth = createBetterAuth(db, env, emailSender);
 
   registerAuthRoutes(fastify, db, env, betterAuth, {
