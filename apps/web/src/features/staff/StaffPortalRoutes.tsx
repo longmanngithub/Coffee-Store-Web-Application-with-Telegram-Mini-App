@@ -3,18 +3,24 @@ import { Link, Navigate, Route, Routes, useParams } from 'react-router';
 import type { Domain1Permission } from '@coffee/shared';
 import { EmptyState } from '../../design-system/Feedback.js';
 import {
-  AuthPageSkeleton,
+  BranchKioskSkeleton,
   StaffAvailabilitySkeleton,
   StaffDashboardSkeleton,
   StaffDeliverySkeleton,
+  StaffDriverOnboardSkeleton,
+  StaffDriverWorkspaceSkeleton,
   StaffInventorySkeleton,
   StaffKdsSkeleton,
+  StaffLoginSkeleton,
+  StaffLoyaltySkeleton,
   StaffMenuSkeleton,
   StaffOperationsSkeleton,
   StaffOrdersSkeleton,
+  StaffPosSkeleton,
   StaffReportsSkeleton,
   StaffRolesSkeleton,
   StaffSettingsSkeleton,
+  StaffTeamSkeleton,
   StaffUsersSkeleton
 } from '../../design-system/PageSkeletons.js';
 import { StaffShell } from '../../layouts/StaffShell.js';
@@ -162,15 +168,15 @@ export function StaffPortalRoutes() {
       {/* Dedicated paired-tablet punch-only screen: isolated from StaffAuthProvider & StaffShell */}
       <Route
         path="kiosk"
-        element={withStaffLazy(<LazyBranchKioskPage />, <StaffInventorySkeleton />)}
+        element={withStaffLazy(<LazyBranchKioskPage />, <BranchKioskSkeleton />)}
       />
       <Route
         path="*"
         element={
           <StaffAuthProvider>
             <Routes>
-              <Route path="login" element={withStaffLazy(<LazyStaffLoginPage />, <AuthPageSkeleton />)} />
-              <Route path="driver-onboard" element={withStaffLazy(<LazyStaffDriverOnboardPage />, <AuthPageSkeleton />)} />
+              <Route path="login" element={withStaffLazy(<LazyStaffLoginPage />, <StaffLoginSkeleton />)} />
+              <Route path="driver-onboard" element={withStaffLazy(<LazyStaffDriverOnboardPage />, <StaffDriverOnboardSkeleton />)} />
               <Route
                 element={
                   <StaffBranchProvider>
@@ -200,7 +206,7 @@ export function StaffPortalRoutes() {
                   path="pos"
                   element={
                     <RequireStaffPermission permissions={['orders.read', 'orders.fulfill']}>
-                      {withStaffLazy(<LazyStaffPosPage />, <StaffOrdersSkeleton />)}
+                      {withStaffLazy(<LazyStaffPosPage />, <StaffPosSkeleton />)}
                     </RequireStaffPermission>
                   }
                 />
@@ -241,7 +247,7 @@ export function StaffPortalRoutes() {
                         'merchant.settings.read'
                       ]}
                     >
-                      {withStaffLazy(<LazyStaffLoyaltyPage />, <StaffSettingsSkeleton />)}
+                      {withStaffLazy(<LazyStaffLoyaltyPage />, <StaffLoyaltySkeleton />)}
                     </RequireStaffPermission>
                   }
                 />
@@ -280,7 +286,7 @@ export function StaffPortalRoutes() {
                   path="driver"
                   element={
                     <RequireStaffPermission permissions={['delivery.driver.access']}>
-                      {withStaffLazy(<LazyStaffDriverWorkspacePage />, <StaffOrdersSkeleton />)}
+                      {withStaffLazy(<LazyStaffDriverWorkspacePage />, <StaffDriverWorkspaceSkeleton />)}
                     </RequireStaffPermission>
                   }
                 />
@@ -331,7 +337,7 @@ export function StaffPortalRoutes() {
                   path="team"
                   element={
                     <RequireStaffPermission permissions={['merchant.team.read', 'merchant.team.manage']}>
-                      {withStaffLazy(<LazyStaffTeamPage />, <StaffSettingsSkeleton />)}
+                      {withStaffLazy(<LazyStaffTeamPage />, <StaffTeamSkeleton />)}
                     </RequireStaffPermission>
                   }
                 />

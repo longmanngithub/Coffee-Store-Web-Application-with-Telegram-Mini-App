@@ -26,6 +26,9 @@ import type {
   ChecklistTemplateDto,
   ChecklistTemplateItemDef,
   ChecklistType,
+  CheckoutCutluySessionResponseDto,
+  CheckoutSessionStatusDto,
+  CheckoutStripeSessionResponseDto,
   CustomerDeliveryAddressDto,
   CustomerDeliveryTrackingDto,
   CustomerDto,
@@ -223,6 +226,8 @@ import type {
   TelegramLoginRequestDto,
   TelegramWidgetAuthPayload,
   TemperatureMode,
+  ThirdPartyAuthProvider,
+  ThirdPartyProfilePictureDto,
   UsageAndYieldReportDto,
   UserSessionDto
 } from '@coffee/shared';
@@ -368,6 +373,39 @@ export interface StaffMenuResponse {
   optionGroups: Array<Omit<OptionGroupDto, 'defaultOptionValueId'>>;
 }
 
+export interface CreateCheckoutOrderPayload {
+  pickupName: string;
+  contactPhone: string;
+  pickupLocationId?: string;
+  fulfillmentMode?: FulfillmentMode;
+  savedAddressId?: string;
+  deliveryAddress?: {
+    label?: string;
+    recipientName?: string | null;
+    contactPhone?: string | null;
+    addressLine: string;
+    landmark?: string | null;
+    deliveryInstructions?: string | null;
+    latitude: number;
+    longitude: number;
+    saveToProfile?: boolean;
+  };
+  expectedQuote?: {
+    branchId: string;
+    deliveryFeeCents: number;
+    totalCents: number;
+    quoteHash: string;
+  };
+  checkoutCurrency?: SupportedCurrency;
+  tipCents?: number;
+  adjustmentCode?: string;
+  promoCode?: string;
+  expectedTotalCents?: number;
+  passId?: string;
+  passDrinksToRedeem?: number;
+  redeemPoints?: number;
+}
+
 export const api = {
   store: {
     get: () => request<{ store: StoreSettingsDto; locations: PickupLocationDto[] }>('/api/store'),
@@ -488,6 +526,20 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(payload)
       }),
+    getThirdPartyPicture: (provider?: ThirdPartyAuthProvider) => {
+      const qs = provider ? `?provider=${encodeURIComponent(provider)}` : '';
+      return request<ThirdPartyProfilePictureDto>(
+        `/api/auth/profile/third-party-picture${qs}`
+      );
+    },
+    syncThirdPartyPicture: (provider?: ThirdPartyAuthProvider) =>
+      request<ThirdPartyProfilePictureDto & { customer: CustomerDto }>(
+        '/api/auth/profile/third-party-picture',
+        {
+          method: 'POST',
+          body: JSON.stringify(provider ? { provider } : {})
+        }
+      ),
     createLinkCode: () =>
       request<AccountLinkCodeDto>('/api/auth/link/code', {
         method: 'POST'
@@ -683,38 +735,7 @@ export const api = {
   },
 
   orders: {
-    create: (payload: {
-      pickupName: string;
-      contactPhone: string;
-      pickupLocationId?: string;
-      fulfillmentMode?: FulfillmentMode;
-      savedAddressId?: string;
-      deliveryAddress?: {
-        label?: string;
-        recipientName?: string | null;
-        contactPhone?: string | null;
-        addressLine: string;
-        landmark?: string | null;
-        deliveryInstructions?: string | null;
-        latitude: number;
-        longitude: number;
-        saveToProfile?: boolean;
-      };
-      expectedQuote?: {
-        branchId: string;
-        deliveryFeeCents: number;
-        totalCents: number;
-        quoteHash: string;
-      };
-      checkoutCurrency?: SupportedCurrency;
-      tipCents?: number;
-      adjustmentCode?: string;
-      promoCode?: string;
-      expectedTotalCents?: number;
-      passId?: string;
-      passDrinksToRedeem?: number;
-      redeemPoints?: number;
-    }) =>
+    create: (payload: CreateCheckoutOrderPayload) =>
       request<{ order: OrderDto }>('/api/orders', {
         method: 'POST',
         body: JSON.stringify(payload)
@@ -762,6 +783,42 @@ export const api = {
       request<{ receipt: OrderReceiptInvoiceDto; order: OrderDto }>(
         `/api/orders/${orderId}/receipt`
       )
+  },
+
+  checkout: {
+    createStripeSession: (payload: CreateCheckoutOrderPayload) =>
+      request<CheckoutStripeSessionResponseDto>('/api/checkout/stripe-session', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    confirmStripeSession: (sessionId: string) =>
+      request<{ confirmed: boolean; order: OrderDto | null }>(
+        `/api/checkout/sessions/${sessionId}/stripe-confirm`,
+        {
+          method: 'POST',
+          body: JSON.stringify({})
+        }
+      ),
+    createCutluySession: (payload: CreateCheckoutOrderPayload) =>
+      request<CheckoutCutluySessionResponseDto>('/api/checkout/cutluy-session', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }),
+    getSession: (sessionId: string) =>
+      request<CheckoutSessionStatusDto>(`/api/checkout/sessions/${sessionId}`),
+    cancelSession: (sessionId: string) =>
+      request<{ ok: boolean }>(`/api/checkout/sessions/${sessionId}/cancel`, {
+        method: 'POST'
+      }),
+    confirmCod: (
+      payload: CreateCheckoutOrderPayload & {
+        note?: string;
+      }
+    ) =>
+      request<{ order: OrderDto }>('/api/checkout/cod', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      })
   },
 
   bundles: {

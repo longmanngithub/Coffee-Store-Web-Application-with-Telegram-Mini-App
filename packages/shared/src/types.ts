@@ -531,6 +531,43 @@ export interface CutluyPaymentResponseDto {
   qrString: string;
 }
 
+export interface CheckoutStripeSessionResponseDto {
+  checkoutSessionId: string;
+  paymentId: string;
+  sessionId: string;
+  clientSecret: string;
+  amountCents: number;
+  currency: string;
+  sandbox: boolean;
+}
+
+export interface CheckoutCutluySessionResponseDto {
+  checkoutSessionId: string;
+  paymentId: string;
+  cutluyPaymentId: string;
+  status: PaymentStatus;
+  amountCents: number;
+  currency: string;
+  checkoutUrl: string;
+  qrString: string;
+}
+
+export interface CheckoutSessionStatusDto {
+  session: {
+    id: string;
+    provider: 'stripe' | 'cutluy';
+    status: PaymentStatus | 'completed';
+    amountCents: number;
+    currency: string;
+    checkoutUrl: string | null;
+    qrString: string | null;
+    lastErrorCode: string | null;
+    lastErrorMessage: string | null;
+    orderId: string | null;
+  };
+  order: OrderDto | null;
+}
+
 export interface CutluyUsageDto {
   configured: boolean;
   plan: string | null;
@@ -567,6 +604,13 @@ export interface CustomerDto {
   marketingConsentStatus?: MarketingConsentStatus;
   merchantMemberships?: MerchantMembershipSummaryDto[];
   platformRole?: PlatformRole | null;
+}
+
+export type ThirdPartyAuthProvider = 'google' | 'facebook' | 'telegram';
+
+export interface ThirdPartyProfilePictureDto {
+  provider: ThirdPartyAuthProvider;
+  imageUrl: string | null;
 }
 
 export interface AuthProvidersDto {

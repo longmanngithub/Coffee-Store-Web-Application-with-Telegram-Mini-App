@@ -11,7 +11,7 @@ import {
   UtensilsCrossed,
   type LucideIcon
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 export function getNameFirstLetter(name: string | null | undefined, fallback = '?'): string {
   const cleaned = (name ?? '').trim();
@@ -44,29 +44,46 @@ const AVATAR_SIZE_CLASS = {
 export function UserAvatar({
   name,
   src,
+  fallbackSrc,
   size = 'md',
   color,
   className = ''
 }: {
   name: string;
   src?: string | null;
+  fallbackSrc?: string | null;
   size?: keyof typeof AVATAR_SIZE_CLASS;
   color?: string | null;
   className?: string;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
+  const [usingFallback, setUsingFallback] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+    setUsingFallback(false);
+  }, [src, fallbackSrc]);
+
   const firstLetter = getNameFirstLetter(name, 'U');
   const tone = resolveAvatarTone(name || 'User');
   const sizeClass = AVATAR_SIZE_CLASS[size];
+  const activeSrc = usingFallback ? fallbackSrc : src;
 
-  if (src && !imgFailed) {
+  if (activeSrc && !imgFailed) {
     return (
       <img
-        src={src}
+        src={activeSrc}
         alt={name}
         loading="lazy"
         decoding="async"
-        onError={() => setImgFailed(true)}
+        referrerPolicy="no-referrer"
+        onError={() => {
+          if (!usingFallback && fallbackSrc && fallbackSrc !== src) {
+            setUsingFallback(true);
+          } else {
+            setImgFailed(true);
+          }
+        }}
         className={`shrink-0 rounded-full object-cover ${sizeClass} ${className}`.trim()}
       />
     );

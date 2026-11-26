@@ -33,7 +33,7 @@ import { Button } from '../../design-system/Button.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { DrawerSheet, PageTransition } from '../../design-system/MotionPrimitives.js';
-import { StaffKdsSkeleton } from '../../design-system/PageSkeletons.js';
+import { InlineListSkeleton, StaffKdsSkeleton } from '../../design-system/PageSkeletons.js';
 import { StaffPageHeader } from '../../design-system/StaffLayoutPrimitives.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
@@ -1163,9 +1163,7 @@ export function StaffKdsPage() {
                 Packaging &amp; Cups Required
               </h3>
               {packagingQuery.isLoading ? (
-                <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                  Loading packaging specs…
-                </p>
+                <InlineListSkeleton rows={2} rowHeightClass="h-10" label="Loading packaging specs" />
               ) : (packagingQuery.data?.packagingItems ?? []).length === 0 ? (
                 <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
                   No additional packaging items logged for this order.
@@ -1305,9 +1303,7 @@ export function StaffKdsPage() {
         description="Verify derived cups, sleeves, carriers, or record an authorized substitution."
       >
         {packagingQuery.isLoading ? (
-          <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-            Loading packaging checklist…
-          </p>
+          <InlineListSkeleton rows={3} rowHeightClass="h-14" label="Loading packaging checklist" />
         ) : (
           <div className="space-y-3">
             {(packagingQuery.data?.packagingItems ?? []).map((pkg) => {

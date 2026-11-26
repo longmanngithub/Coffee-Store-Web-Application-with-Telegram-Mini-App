@@ -17,6 +17,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CustomDateTimePicker } from '../../design-system/DateTimeField.js';
+import { Skeleton } from '../../design-system/PageSkeletons.js';
 import {
   ArrowDown,
   ArrowUp,
@@ -428,9 +429,16 @@ export function CatalogBannersPanel({ categories }: { categories: CatalogToolCat
       {bannerError ? <ErrorBanner message={bannerError} /> : null}
 
       {bannersQuery.isLoading ? (
-        <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-          Loading banners…
-        </p>
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label="Loading promo banners"
+          className="grid grid-cols-1 gap-4 md:grid-cols-2"
+        >
+          {[0, 1].map((i) => (
+            <Skeleton key={i} className="h-44 w-full rounded-3xl" />
+          ))}
+        </div>
       ) : banners.length === 0 ? (
         <EmptyState
           title="No custom promo banners yet"

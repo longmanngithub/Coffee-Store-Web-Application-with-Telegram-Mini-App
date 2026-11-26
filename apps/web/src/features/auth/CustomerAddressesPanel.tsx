@@ -3,6 +3,7 @@ import { MapPin, Pencil, Plus, Star, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { CustomerDeliveryAddressDto, CustomerDto } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
+import { InlineListSkeleton } from '../../design-system/PageSkeletons.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import {
@@ -90,12 +91,7 @@ export function CustomerAddressesPanel({ customer }: { customer: CustomerDto }) 
       </div>
 
       {addressesQuery.isLoading ? (
-        <div
-          className="surface-card rounded-2xl p-5 text-[0.875rem]"
-          style={{ color: 'var(--text-secondary)' }}
-        >
-          Loading saved addresses…
-        </div>
+        <InlineListSkeleton rows={2} rowHeightClass="h-20" label="Loading saved addresses" />
       ) : addresses.length === 0 ? (
         <div className="surface-card flex flex-wrap items-center justify-between gap-4 rounded-2xl p-5">
           <div className="flex items-start gap-3">

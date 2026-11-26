@@ -1,7 +1,7 @@
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { admin } from 'better-auth/plugins/admin';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
@@ -16,6 +16,11 @@ import {
   authVerifications,
   customers
 } from '../db/schema.js';
+import {
+  fetchFacebookProfilePictureUrl,
+  fetchGoogleProfilePictureUrl,
+  persistThirdPartyAvatarIfEmpty
+} from '../modules/auth/profilePicture.js';
 import type { EmailSender } from './email.js';
 
 export function createBetterAuth(db: AppDb, env: AppEnv, emailSender: EmailSender) {
@@ -76,7 +81,8 @@ export function createBetterAuth(db: AppDb, env: AppEnv, emailSender: EmailSende
               ? {
                   google: {
                     clientId: env.GOOGLE_CLIENT_ID!,
-                    clientSecret: env.GOOGLE_CLIENT_SECRET!
+                    clientSecret: env.GOOGLE_CLIENT_SECRET!,
+                    overrideUserInfoOnSignIn: true
                   }
                 }
               : {}),
@@ -84,7 +90,8 @@ export function createBetterAuth(db: AppDb, env: AppEnv, emailSender: EmailSende
               ? {
                   facebook: {
                     clientId: env.FACEBOOK_CLIENT_ID!,
-                    clientSecret: env.FACEBOOK_CLIENT_SECRET!
+                    clientSecret: env.FACEBOOK_CLIENT_SECRET!,
+                    overrideUserInfoOnSignIn: true
                   }
                 }
               : {})
@@ -103,7 +110,8 @@ export function createBetterAuth(db: AppDb, env: AppEnv, emailSender: EmailSende
     account: {
       accountLinking: {
         enabled: true,
-        trustedProviders: ['google']
+        trustedProviders: ['google'],
+        updateUserInfoOnLink: true
       }
     },
     session: {
@@ -137,11 +145,65 @@ export function createBetterAuth(db: AppDb, env: AppEnv, emailSender: EmailSende
               return;
             }
             const phone = (user as { phone?: string | null }).phone ?? null;
+            const image = (user as { image?: string | null }).image ?? null;
             await ensureCustomerForBetterAuthUser(db, {
               id: user.id,
               name: user.name,
-              phone
+              phone,
+              image
             });
+          }
+        }
+      },
+      account: {
+        create: {
+          after: async (account) => {
+            // Only query/sync profile pictures for third-party OAuth providers, never local email+password credential sign-up.
+            if (account.providerId !== 'google' && account.providerId !== 'facebook') {
+              return;
+            }
+            const [userRow] = await db
+              .select({
+                id: authUsers.id,
+                name: authUsers.name,
+                email: authUsers.email,
+                phone: authUsers.phone,
+                image: authUsers.image
+              })
+              .from(authUsers)
+              .where(eq(authUsers.id, account.userId))
+              .limit(1);
+            if (!userRow) return;
+
+            let resolvedImage = userRow.image ?? null;
+            if (!resolvedImage && env.NODE_ENV !== 'test') {
+              resolvedImage =
+                account.providerId === 'google'
+                  ? await fetchGoogleProfilePictureUrl({
+                      accessToken: account.accessToken,
+                      idToken: account.idToken
+                    })
+                  : await fetchFacebookProfilePictureUrl({
+                      accessToken: account.accessToken,
+                      accountId: account.accountId
+                    });
+            }
+
+            const cust = await ensureCustomerForBetterAuthUser(db, {
+              id: userRow.id,
+              name: userRow.name,
+              email: userRow.email,
+              phone: userRow.phone,
+              image: resolvedImage
+            });
+
+            if (resolvedImage) {
+              await persistThirdPartyAvatarIfEmpty(db, {
+                customerId: cust.id,
+                betterAuthUserId: userRow.id,
+                avatarUrl: resolvedImage
+              });
+            }
           }
         }
       }
@@ -153,7 +215,13 @@ export type BetterAuthInstance = ReturnType<typeof createBetterAuth>;
 
 export async function ensureCustomerForBetterAuthUser(
   db: AppDb,
-  user: { id: string; name?: string | null; email?: string | null; phone?: string | null }
+  user: {
+    id: string;
+    name?: string | null;
+    email?: string | null;
+    phone?: string | null;
+    image?: string | null;
+  }
 ): Promise<typeof customers.$inferSelect> {
   const [existing] = await db
     .select()
@@ -162,6 +230,14 @@ export async function ensureCustomerForBetterAuthUser(
     .limit(1);
 
   if (existing) {
+    if (!existing.avatarUrl && user.image) {
+      const [updated] = await db
+        .update(customers)
+        .set({ avatarUrl: user.image, updatedAt: new Date() })
+        .where(eq(customers.id, existing.id))
+        .returning();
+      return updated ?? existing;
+    }
     return existing;
   }
 
@@ -171,7 +247,8 @@ export async function ensureCustomerForBetterAuthUser(
     .values({
       betterAuthUserId: user.id,
       displayName,
-      phone: user.phone ?? null
+      phone: user.phone ?? null,
+      avatarUrl: user.image ?? null
     })
     .onConflictDoNothing({ target: customers.betterAuthUserId });
 

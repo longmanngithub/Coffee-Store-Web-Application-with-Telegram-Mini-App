@@ -7,7 +7,7 @@ import { formatUsdCents, type ProductBundleDto, type ProductDetailDto } from '@c
 import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
-import { DrinkDetailSkeleton } from '../../design-system/PageSkeletons.js';
+import { ComboDetailSkeleton } from '../../design-system/PageSkeletons.js';
 import { QuantityStepper } from '../../design-system/QuantityStepper.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
@@ -209,7 +209,7 @@ export function ComboDetailPage() {
   });
 
   if (bundlesQuery.isLoading) {
-    return <DrinkDetailSkeleton />;
+    return <ComboDetailSkeleton />;
   }
 
   if (bundlesQuery.isError || !bundle) {

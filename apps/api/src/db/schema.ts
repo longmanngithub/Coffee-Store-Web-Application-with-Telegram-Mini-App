@@ -844,3 +844,48 @@ export const orderStatusEvents = pgTable(
     )
   ]
 ).enableRLS();
+
+export const checkoutPaymentSessions = pgTable(
+  'checkout_payment_sessions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => customers.id, { onDelete: 'cascade' }),
+    sourcePlatform: text('source_platform').notNull(),
+    provider: text('provider').notNull(),
+    status: text('status').notNull().default('created'),
+    amountCents: integer('amount_cents').notNull(),
+    currency: char('currency', { length: 3 }).notNull().default('USD'),
+    stripeSessionId: text('stripe_session_id'),
+    stripePaymentIntentId: text('stripe_payment_intent_id'),
+    cutluyPaymentId: text('cutluy_payment_id'),
+    clientSecret: text('client_secret'),
+    checkoutUrl: text('checkout_url'),
+    qrString: text('qr_string'),
+    orderId: uuid('order_id').references(() => orders.id, { onDelete: 'set null' }),
+    snapshotJson: jsonb('snapshot_json').$type<Record<string, unknown>>().notNull(),
+    lastErrorCode: text('last_error_code'),
+    lastErrorMessage: text('last_error_message'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('checkout_payment_sessions_stripe_session_uq').on(t.stripeSessionId),
+    uniqueIndex('checkout_payment_sessions_stripe_pi_uq').on(t.stripePaymentIntentId),
+    uniqueIndex('checkout_payment_sessions_cutluy_id_uq').on(t.cutluyPaymentId),
+    index('checkout_payment_sessions_customer_created_idx').on(t.customerId, t.createdAt),
+    check('checkout_payment_sessions_provider_check', sql`${t.provider} IN ('stripe', 'cutluy')`),
+    check(
+      'checkout_payment_sessions_status_check',
+      sql`${t.status} IN ('created', 'requires_action', 'scanned', 'succeeded', 'completed', 'expired', 'failed', 'canceled')`
+    ),
+    check('checkout_payment_sessions_amount_pos_check', sql`${t.amountCents} > 0`)
+  ]
+).enableRLS();

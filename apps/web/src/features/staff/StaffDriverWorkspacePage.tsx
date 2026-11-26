@@ -25,7 +25,7 @@ import { Button } from '../../design-system/Button.js';
 import { Checkbox } from '../../design-system/FormControls.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
-import { StaffDashboardSkeleton } from '../../design-system/PageSkeletons.js';
+import { StaffDriverWorkspaceSkeleton } from '../../design-system/PageSkeletons.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { useI18n } from '../../lib/i18n.js';
@@ -255,7 +255,7 @@ export function StaffDriverWorkspacePage() {
   });
 
   if (meQuery.isLoading) {
-    return <StaffDashboardSkeleton />;
+    return <StaffDriverWorkspaceSkeleton />;
   }
 
   if (meQuery.error || !meQuery.data) {

@@ -711,6 +711,30 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         }
       });
       expect(unlockedAttempt.statusCode).toBe(201);
+      const unlockedCart = unlockedAttempt.json().cart as CartDto;
+      const unlockedDrinkItem = unlockedCart.items.find(
+        (it) => it.productId === defaultDrinkItem.productId
+      )!;
+
+      // PATCH /api/cart/items/:itemId blocks tampering with locked milkGroup -> 400 COMBO_OPTION_LOCKED
+      const patchLockedRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/cart/items/${unlockedDrinkItem.id}`,
+        headers: { cookie: custCookie },
+        payload: { optionValueIds: changedMilkOptIds }
+      });
+      expect(patchLockedRes.statusCode).toBe(400);
+      expect(patchLockedRes.json().error.code).toBe('COMBO_OPTION_LOCKED');
+
+      // PATCH /api/cart/items/:itemId allows changing unlocked sizeGroup while keeping locked groups untouched -> 200
+      const revertedSizeOptIds = defaultOptIds;
+      const patchUnlockedRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/cart/items/${unlockedDrinkItem.id}`,
+        headers: { cookie: custCookie },
+        payload: { optionValueIds: revertedSizeOptIds }
+      });
+      expect(patchUnlockedRes.statusCode).toBe(200);
     });
 
     it('4. allows bagging and ordering allowModifiers=false combos with barista defaults, while blocking custom item edits', async () => {

@@ -303,24 +303,19 @@ test.describe('Modules 27-29 — Delivery & Logistics Browser Walkthrough', () =
     await custPage.getByPlaceholder('No. 42, Street 288, Boeng Keng Kang 1').fill('House 12, St 306 BKK1');
     await custPage.getByRole('button', { name: 'Confirm Delivery Location' }).click();
 
-    // Verify eligible delivery quote & fee line appear, then create order
+    // Verify eligible delivery quote & fee line appear, then open payment options & confirm COD
     await expect(custPage.getByText(/Delivery Fee/i).first()).toBeVisible({ timeout: 8000 });
     await custPage.getByRole('button', { name: /Continue to Payment/i }).click();
-    await expect(custPage.getByRole('heading', { name: /Pay Order KC-/ })).toBeVisible({ timeout: 10000 });
+    await expect(custPage.getByRole('heading', { name: /Complete Payment/i })).toBeVisible({ timeout: 10000 });
+    await custPage.getByRole('radio', { name: /Cash on Delivery/i }).click();
+    await custPage.getByRole('button', { name: /Confirm Cash on Delivery/i }).click();
+    await expect(custPage).toHaveURL(/\/orders\/[0-9a-f-]+/, { timeout: 10000 });
 
-    const checkoutUrl = new URL(custPage.url());
-    const createdOrderId = checkoutUrl.searchParams.get('orderId')!;
+    const orderUrl = new URL(custPage.url());
+    const createdOrderId = orderUrl.pathname.split('/').filter(Boolean).pop()!;
     expect(createdOrderId).toBeTruthy();
 
-    // Verify payment & advance kitchen status to ready_for_pickup so PIN is generated
-    const verifyPay = await adminContext.request.post(
-      `${apiBase}/api/staff/orders/${createdOrderId}/record-manual-payment`,
-      {
-        headers: mutationHeaders,
-        data: { method: 'external_khqr', externalReference: `KHQR-E2E-${ts}` }
-      }
-    );
-    expect(verifyPay.ok()).toBe(true);
+    // Advance kitchen status to ready_for_pickup so PIN is generated (COD order is already created as 'paid')
     await adminContext.request.patch(`${apiBase}/api/staff/orders/${createdOrderId}/status`, {
       headers: mutationHeaders,
       data: { status: 'preparing' }

@@ -20,6 +20,7 @@ import {
   type SharedRateLimitStore
 } from './lib/rateLimitStore.js';
 import { registerAuthRoutes } from './modules/auth/routes.js';
+import type { ThirdPartyPictureDeps } from './modules/auth/profilePicture.js';
 import { registerDomain1AuthRoutes } from './modules/auth/sessionAndMfa.js';
 import { registerCartRoutes } from './modules/cart/routes.js';
 import { registerCatalogRoutes } from './modules/catalog/routes.js';
@@ -62,6 +63,7 @@ export interface BuildAppOptions {
   cutluyGateway?: CutluyGateway;
   telegramNotifier?: TelegramNotifier;
   telegramBotClient?: TelegramBotClient;
+  thirdPartyPictureDeps?: ThirdPartyPictureDeps;
   evidenceStorageFetch?: typeof fetch;
   rateLimitStore?: SharedRateLimitStore;
   enableRateLimit?: boolean;
@@ -341,7 +343,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   registerAuthRoutes(fastify, db, env, betterAuth, {
     enableRateLimit: options.enableRateLimit !== false,
-    rateLimitStore
+    rateLimitStore,
+    telegramBotClient,
+    hasCustomTelegramBotClient: Boolean(options.telegramBotClient),
+    thirdPartyPictureDeps: options.thirdPartyPictureDeps
   });
   registerDomain1AuthRoutes(fastify, db, env, betterAuth, emailSender, {
     enableRateLimit: options.enableRateLimit !== false,

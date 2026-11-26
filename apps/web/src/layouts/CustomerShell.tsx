@@ -5,6 +5,7 @@ import { Link, NavLink, Navigate, Outlet, useLocation, useParams } from 'react-r
 import { BrandMark } from '../design-system/BrandMark.js';
 import { Button } from '../design-system/Button.js';
 import { ErrorBanner } from '../design-system/Feedback.js';
+import { UserAvatar } from '../design-system/MediaPlaceholders.js';
 import { StoreOpenBadge } from '../design-system/StatusBadge.js';
 import { useCustomerAuth } from '../features/auth/CustomerAuthContext.js';
 import { useOptionalPickupLocation } from '../features/map/PickupLocationContext.js';
@@ -179,7 +180,24 @@ export function CustomerShell() {
             </DesktopNavLink>
             {!isTelegram ? (
               <DesktopNavLink to={toTenant('/auth')}>
-                {customer ? customer.displayName.split(' ')[0] : t('auth.sign_in')}
+                {customer ? (
+                  <span className="inline-flex items-center gap-2">
+                    <UserAvatar
+                      name={customer.displayName}
+                      src={customer.image}
+                      fallbackSrc={
+                        customer.platform === 'web' && customer.image?.startsWith('https://')
+                          ? '/api/auth/profile/avatar'
+                          : undefined
+                      }
+                      size="sm"
+                      className="!h-6 !w-6 !text-[0.6875rem]"
+                    />
+                    <span>{customer.displayName.split(' ')[0]}</span>
+                  </span>
+                ) : (
+                  t('auth.sign_in')
+                )}
               </DesktopNavLink>
             ) : null}
           </nav>
@@ -329,6 +347,13 @@ export function CustomerShell() {
           <MobileTabLink
             to={toTenant('/auth')}
             icon={User}
+            avatarName={customer?.displayName}
+            avatarSrc={customer?.image}
+            avatarFallbackSrc={
+              customer?.platform === 'web' && customer.image?.startsWith('https://')
+                ? '/api/auth/profile/avatar'
+                : undefined
+            }
             label={isTelegram || customer ? t('nav.account') : t('auth.sign_in')}
             active={activeMobileTab === 'account'}
             linkRef={(el) => {
@@ -370,6 +395,9 @@ function MobileTabLink({
   to,
   end,
   icon: Icon,
+  avatarName,
+  avatarSrc,
+  avatarFallbackSrc,
   label,
   active,
   badge,
@@ -378,6 +406,9 @@ function MobileTabLink({
   to: string;
   end?: boolean;
   icon: typeof Home;
+  avatarName?: string;
+  avatarSrc?: string | null;
+  avatarFallbackSrc?: string;
   label: string;
   active: boolean;
   badge?: number;
@@ -399,7 +430,17 @@ function MobileTabLink({
         className="relative flex items-center justify-center transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
         style={{ transform: active ? 'scale(1.08)' : 'scale(1)' }}
       >
-        <Icon className="h-5 w-5" strokeWidth={active ? 2.25 : 1.85} aria-hidden="true" />
+        {avatarSrc ? (
+          <UserAvatar
+            name={avatarName || label}
+            src={avatarSrc}
+            fallbackSrc={avatarFallbackSrc}
+            size="sm"
+            className={`!h-6 !w-6 !text-[0.6875rem] ${active ? 'ring-2 ring-[var(--accent-primary)]' : ''}`}
+          />
+        ) : (
+          <Icon className="h-5 w-5" strokeWidth={active ? 2.25 : 1.85} aria-hidden="true" />
+        )}
         {badge !== undefined ? (
           <span
             key={badge}

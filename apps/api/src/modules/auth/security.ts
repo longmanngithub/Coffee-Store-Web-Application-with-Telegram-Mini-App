@@ -14,7 +14,8 @@ const PRIVILEGED_SIGNUP_FIELDS = [
   'banned',
   'banReason',
   'banExpires',
-  'emailVerified'
+  'emailVerified',
+  'image'
 ] as const;
 
 export interface AuthGuardConfig {

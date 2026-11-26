@@ -6,6 +6,7 @@ import {
   Coffee,
   Flame,
   Heart,
+  Lock,
   ShieldCheck,
   Snowflake
 } from 'lucide-react';
@@ -86,6 +87,62 @@ export function DrinkDetailPage() {
     [editItemId, cartQuery.data?.items]
   );
 
+  const isEditingBundleItem = Boolean(editItemId && editingCartItem?.bundleId);
+  const bundlesQuery = useQuery({
+    queryKey: ['bundles', activeMerchantSlug, branchId ?? null],
+    queryFn: () => api.bundles.list(branchId ? { branchId } : undefined).catch(() => null),
+    enabled: isEditingBundleItem,
+    retry: false
+  });
+
+  const comboEditLock = useMemo(() => {
+    if (!isEditingBundleItem || !editingCartItem) {
+      return {
+        isBundleItem: false,
+        isResolved: true,
+        bundleName: null as string | null,
+        canCustomize: true,
+        lockedGroupIds: undefined as Set<string> | undefined
+      };
+    }
+    const bundles = bundlesQuery.data?.bundles ?? [];
+    const matchedBundle = bundles.find((b) => b.id === editingCartItem.bundleId);
+    const matchedSlot =
+      matchedBundle?.slots.find((s) => s.slotName === editingCartItem.bundleSlotNameSnapshot) ??
+      matchedBundle?.slots.find((s) =>
+        s.items.some((si) => si.productId === editingCartItem.productId)
+      );
+    const matchedSlotItem = matchedSlot?.items.find(
+      (si) => si.productId === editingCartItem.productId
+    );
+    const isResolved = !bundlesQuery.isLoading;
+    const canCustomize = Boolean(
+      isResolved &&
+        matchedSlotItem &&
+        matchedSlotItem.allowModifiers !== false &&
+        (matchedSlotItem.unlockedOptionGroupIds?.length ?? 0) > 0
+    );
+    const unlockedIds = new Set(
+      canCustomize ? (matchedSlotItem?.unlockedOptionGroupIds ?? []) : []
+    );
+    const lockedGroupIds = new Set(
+      (product?.optionGroups ?? []).filter((g) => !unlockedIds.has(g.id)).map((g) => g.id)
+    );
+    return {
+      isBundleItem: true,
+      isResolved,
+      bundleName: matchedBundle?.name ?? editingCartItem.bundleNameSnapshot ?? 'Combo Deal',
+      canCustomize,
+      lockedGroupIds
+    };
+  }, [
+    isEditingBundleItem,
+    editingCartItem,
+    bundlesQuery.data?.bundles,
+    bundlesQuery.isLoading,
+    product
+  ]);
+
   const [selections, setSelections] = useState<Map<string, string[]>>(() => new Map());
   const [optionQuantities, setOptionQuantities] = useState<Map<string, number>>(() => new Map());
   const [quantity, setQuantity] = useState(1);
@@ -151,9 +208,21 @@ export function DrinkDetailPage() {
         visibleGroups,
         selections,
         optionQuantities,
-        quantity
+        quantity,
+        basePriceOverrideCents:
+          comboEditLock.isBundleItem && editingCartItem?.allocatedUnitPriceCents != null
+            ? editingCartItem.allocatedUnitPriceCents
+            : undefined
       }),
-    [product, visibleGroups, selections, optionQuantities, quantity]
+    [
+      product,
+      visibleGroups,
+      selections,
+      optionQuantities,
+      quantity,
+      comboEditLock.isBundleItem,
+      editingCartItem?.allocatedUnitPriceCents
+    ]
   );
 
   const modifierPreviewQuery = useQuery({
@@ -231,7 +300,9 @@ export function DrinkDetailPage() {
     mutationFn: () =>
       editItemId
         ? api.cart.updateItem(editItemId, {
-            quantity,
+            quantity: comboEditLock.isBundleItem
+              ? (editingCartItem?.quantity ?? quantity)
+              : quantity,
             optionValueIds: selectedOptionIds,
             ...(Object.keys(selectedOptionQuantities).length > 0
               ? { optionQuantities: selectedOptionQuantities }
@@ -270,6 +341,15 @@ export function DrinkDetailPage() {
   });
 
   function handleOptionQuantityChange(optionValueId: string, delta: number, maxQty: number) {
+    if (
+      comboEditLock.isBundleItem &&
+      (!comboEditLock.canCustomize ||
+        product?.optionGroups.some(
+          (g) => comboEditLock.lockedGroupIds?.has(g.id) && g.values.some((v) => v.id === optionValueId)
+        ))
+    ) {
+      return;
+    }
     setSubmitError(null);
     adapter.triggerHaptic('light');
     setOptionQuantities((prev) => {
@@ -286,6 +366,12 @@ export function DrinkDetailPage() {
   }
 
   function handleOptionClick(group: OptionGroupDto, valueId: string) {
+    if (
+      comboEditLock.isBundleItem &&
+      (!comboEditLock.canCustomize || comboEditLock.lockedGroupIds?.has(group.id))
+    ) {
+      return;
+    }
     setSubmitError(null);
     adapter.triggerHaptic('light');
     if (group.selectionType === 'multi') {
@@ -307,7 +393,8 @@ export function DrinkDetailPage() {
       !effectiveAvailable ||
       effectiveMaxOrderable === 0 ||
       startingGuest ||
-      addMutation.isPending
+      addMutation.isPending ||
+      (comboEditLock.isBundleItem && (!comboEditLock.isResolved || !comboEditLock.canCustomize))
     ) {
       return;
     }
@@ -551,12 +638,15 @@ export function DrinkDetailPage() {
                     style={{ color: 'var(--price-accent)' }}
                   >
                     {formatUsdCents(
-                      product.activeDiscount && product.discountedPriceCents != null
+                      !comboEditLock.isBundleItem &&
+                        product.activeDiscount &&
+                        product.discountedPriceCents != null
                         ? Math.max(0, unitTotalCents - (product.basePriceCents - product.discountedPriceCents))
                         : unitTotalCents
                     )}
                   </span>
-                  {product.activeDiscount &&
+                  {!comboEditLock.isBundleItem &&
+                  product.activeDiscount &&
                   product.discountedPriceCents != null &&
                   product.discountedPriceCents < product.basePriceCents ? (
                     <span
@@ -580,11 +670,56 @@ export function DrinkDetailPage() {
               <QuantityStepper
                 value={quantity}
                 max={stepperMaxQuantity}
-                disabled={!effectiveAvailable || effectiveMaxOrderable === 0}
+                disabled={comboEditLock.isBundleItem || !effectiveAvailable || effectiveMaxOrderable === 0}
                 onChange={setQuantity}
               />
             </div>
           </div>
+
+          {comboEditLock.isBundleItem && comboEditLock.isResolved && !comboEditLock.canCustomize ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-subtle)'
+              }}
+            >
+              <div className="flex items-start gap-2.5">
+                <Lock className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                <div>
+                  <p className="text-[0.875rem] font-bold">Fixed Barista Recipe</p>
+                  <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                    {comboEditLock.bundleName} locks all modifiers for {product.name}. Manage or remove the combo from your bag.
+                  </p>
+                </div>
+              </div>
+              <Link
+                to={buildMerchantPath('/cart', activeMerchantSlug)}
+                className="inline-flex min-h-[36px] items-center rounded-full border px-3.5 text-[0.8125rem] font-semibold"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              >
+                Back to Bag
+              </Link>
+            </div>
+          ) : comboEditLock.isBundleItem && comboEditLock.isResolved && comboEditLock.canCustomize ? (
+            <div
+              className="flex items-start gap-2.5 rounded-2xl border p-3.5 text-[0.8125rem]"
+              style={{
+                backgroundColor: 'var(--accent-soft)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)'
+              }}
+            >
+              <Lock className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+              <span>
+                Part of <strong>{comboEditLock.bundleName}</strong> · Locked options follow the barista recipe; unlocked options can be updated here.
+              </span>
+            </div>
+          ) : null}
 
           {product.hiddenAtBranch ? (
             <ErrorBanner
@@ -608,6 +743,8 @@ export function DrinkDetailPage() {
             selections={selections}
             optionQuantities={optionQuantities}
             optionLimitsByValueId={optionLimitsByValueId}
+            lockedGroupIds={comboEditLock.lockedGroupIds}
+            disableNote={comboEditLock.isBundleItem && !comboEditLock.canCustomize}
             note={note}
             onOptionClick={handleOptionClick}
             onOptionQuantityChange={handleOptionQuantityChange}
@@ -616,24 +753,30 @@ export function DrinkDetailPage() {
 
           {/* Viewport-Fixed Floating Add to Cart Pill (portaled to body so transforms never trap it) */}
           {(() => {
+            const comboSubmitLocked =
+              comboEditLock.isBundleItem && (!comboEditLock.isResolved || !comboEditLock.canCustomize);
             const floatingPill = (
               <div className="pointer-events-none fixed bottom-[calc(5.25rem+var(--safe-bottom))] right-4 z-40 md:bottom-6 md:right-8">
                 <Button
                   className="pointer-events-auto rounded-full px-6 py-3 text-[0.9375rem] shadow-lg transition-transform hover:scale-[1.02] active:scale-[0.98]"
-                  disabled={!effectiveAvailable || effectiveMaxOrderable === 0}
+                  disabled={!effectiveAvailable || effectiveMaxOrderable === 0 || comboSubmitLocked}
                   loading={startingGuest || addMutation.isPending}
                   loadingLabel={editItemId ? 'Updating…' : 'Adding…'}
                   onClick={() => void handleAddToCart()}
                 >
-                  {effectiveAvailable && effectiveMaxOrderable > 0
-                    ? editItemId
-                      ? `Update Bag · ${formatUsdCents(lineTotalCents)}`
-                      : `Add to Cart · ${formatUsdCents(lineTotalCents)}`
-                    : product.hiddenAtBranch
-                      ? 'Not Offered at Branch'
-                      : product.outsideAvailabilityWindow && product.availabilityWindowLabel
-                        ? `Available ${product.availabilityWindowLabel}`
-                        : 'Currently Sold Out'}
+                  {comboSubmitLocked
+                    ? comboEditLock.isResolved
+                      ? 'Recipe Locked in Combo'
+                      : 'Checking Combo Recipe…'
+                    : effectiveAvailable && effectiveMaxOrderable > 0
+                      ? editItemId
+                        ? `Update Bag · ${formatUsdCents(lineTotalCents)}`
+                        : `Add to Cart · ${formatUsdCents(lineTotalCents)}`
+                      : product.hiddenAtBranch
+                        ? 'Not Offered at Branch'
+                        : product.outsideAvailabilityWindow && product.availabilityWindowLabel
+                          ? `Available ${product.availabilityWindowLabel}`
+                          : 'Currently Sold Out'}
                 </Button>
               </div>
             );

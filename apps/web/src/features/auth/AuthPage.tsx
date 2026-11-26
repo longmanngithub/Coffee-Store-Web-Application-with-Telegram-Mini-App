@@ -28,12 +28,14 @@ import {
   type AccountLinkCodeDto,
   type AuthMethodType,
   type CustomerDto,
-  type TelegramLoginRequestDto
+  type TelegramLoginRequestDto,
+  type ThirdPartyAuthProvider
 } from '@coffee/shared';
 import { Button } from '../../design-system/Button.js';
 import { ErrorBanner } from '../../design-system/Feedback.js';
 import { UserAvatar } from '../../design-system/MediaPlaceholders.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { AuthPageSkeleton } from '../../design-system/PageSkeletons.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { ImageUploadField } from '../staff/ImageUploadField.js';
@@ -464,12 +466,16 @@ function AuthenticatedAccountView({
   const [photoModalOpen, setPhotoModalOpen] = useState(false);
   const [avatarDraft, setAvatarDraft] = useState(customer.image ?? '');
   const [savingPhoto, setSavingPhoto] = useState(false);
+  const [syncingProvider, setSyncingProvider] = useState<ThirdPartyAuthProvider | null>(null);
 
   useEffect(() => {
     setPhoneInput(customer.phone ?? '');
   }, [customer.phone]);
 
   const hasEmailAuth = customer.authMethods.includes('email');
+  const thirdPartyProviders = customer.authMethods.filter(
+    (m): m is ThirdPartyAuthProvider => m === 'google' || m === 'facebook' || m === 'telegram'
+  );
 
   const accountTabs: Array<{ id: AccountTab; label: string; icon: typeof User }> = [
     { id: 'account', label: 'Account', icon: User },
@@ -562,6 +568,11 @@ function AuthenticatedAccountView({
             <UserAvatar
               name={customer.displayName}
               src={customer.image}
+              fallbackSrc={
+                customer.platform === 'web' && customer.image?.startsWith('https://')
+                  ? '/api/auth/profile/avatar'
+                  : undefined
+              }
               className="!h-20 !w-20 !text-[1.625rem]"
             />
 
@@ -975,11 +986,69 @@ function AuthenticatedAccountView({
             value={avatarDraft}
             onChange={setAvatarDraft}
           />
+          {thirdPartyProviders.length > 0 ? (
+            <div
+              className="space-y-2 rounded-xl border p-3"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-subtle)'
+              }}
+            >
+              <div
+                className="text-[0.75rem] font-semibold"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Import from connected third-party account
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {thirdPartyProviders.map((provider) => (
+                  <Button
+                    key={provider}
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    loading={syncingProvider === provider}
+                    loadingLabel={`Querying ${AUTH_METHOD_LABELS[provider]}…`}
+                    disabled={syncingProvider !== null || savingPhoto}
+                    onClick={async () => {
+                      setSyncingProvider(provider);
+                      try {
+                        const res = await api.auth.syncThirdPartyPicture(provider);
+                        if (!res.imageUrl) {
+                          showToast(
+                            `No profile picture is available from your ${AUTH_METHOD_LABELS[provider]} account.`,
+                            'error'
+                          );
+                          return;
+                        }
+                        setAvatarDraft(res.imageUrl);
+                        await onLinked(res.customer);
+                        setPhotoModalOpen(false);
+                        showToast(`Profile picture synced from ${AUTH_METHOD_LABELS[provider]}`);
+                      } catch (err) {
+                        showToast(
+                          err instanceof ApiClientError
+                            ? err.message
+                            : `Unable to query ${AUTH_METHOD_LABELS[provider]} profile picture.`,
+                          'error'
+                        );
+                      } finally {
+                        setSyncingProvider(null);
+                      }
+                    }}
+                  >
+                    <AuthMethodIcon method={provider} />
+                    <span>Sync {AUTH_METHOD_LABELS[provider]} Photo</span>
+                  </Button>
+                ))}
+              </div>
+            </div>
+          ) : null}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setPhotoModalOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" loading={savingPhoto}>
+            <Button type="submit" loading={savingPhoto} disabled={syncingProvider !== null}>
               Save Photo
             </Button>
           </div>
@@ -997,6 +1066,7 @@ export function AuthPage() {
   const { isTelegram } = usePlatform();
   const {
     customer,
+    isLoading: authLoading,
     login,
     register,
     signInWithSocial,
@@ -1099,6 +1169,10 @@ export function AuthPage() {
       window.clearInterval(timer);
     };
   }, [tgLoginSession, applyLinkedCustomer, navigate, redirectTo, showToast]);
+
+  if (authLoading && !customer) {
+    return <AuthPageSkeleton />;
+  }
 
   if (isTelegram) {
     if (customer) {

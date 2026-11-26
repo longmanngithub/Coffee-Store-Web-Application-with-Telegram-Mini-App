@@ -1,15 +1,18 @@
 import { lazy, Suspense, useLayoutEffect, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router';
 import {
+  AuthCenteredCardSkeleton,
   AuthPageSkeleton,
   CartPageSkeleton,
   CheckoutPageSkeleton,
+  ComboDetailSkeleton,
   DrinkDetailSkeleton,
   LegalPageSkeleton,
   LoyaltyPageSkeleton,
   OrderDetailSkeleton,
   OrdersPageSkeleton,
   StaffShellSkeleton,
+  StorefrontCmsSkeleton,
   StoreMapSkeleton
 } from './design-system/PageSkeletons.js';
 import { MenuPage } from './features/menu/MenuPage.js';
@@ -107,8 +110,8 @@ function renderCustomerOutletRoutes() {
       <Route index element={<MenuPage />} />
       <Route path="discover" element={<Navigate to="/" replace />} />
       <Route path="drink/:slug" element={withLazy(<LazyDrinkDetailPage />, <DrinkDetailSkeleton />)} />
-      <Route path="combo/:slug" element={withLazy(<LazyComboDetailPage />, <DrinkDetailSkeleton />)} />
-      <Route path="combos/:slug" element={withLazy(<LazyComboDetailPage />, <DrinkDetailSkeleton />)} />
+      <Route path="combo/:slug" element={withLazy(<LazyComboDetailPage />, <ComboDetailSkeleton />)} />
+      <Route path="combos/:slug" element={withLazy(<LazyComboDetailPage />, <ComboDetailSkeleton />)} />
       <Route path="cart" element={withLazy(<LazyCartPage />, <CartPageSkeleton />)} />
       <Route path="checkout" element={withLazy(<LazyCheckoutPage />, <CheckoutPageSkeleton />)} />
       <Route path="orders" element={withLazy(<LazyOrdersPage />, <OrdersPageSkeleton />)} />
@@ -117,9 +120,15 @@ function renderCustomerOutletRoutes() {
       <Route path="rewards" element={withLazy(<LazyLoyaltyPage />, <LoyaltyPageSkeleton />)} />
       <Route path="map" element={withLazy(<LazyStoreMapPage />, <StoreMapSkeleton />)} />
       <Route path="auth" element={withLazy(<LazyAuthPage />, <AuthPageSkeleton />)} />
-      <Route path="auth/forgot-password" element={withLazy(<LazyForgotPasswordPage />, <AuthPageSkeleton />)} />
-      <Route path="auth/reset-password" element={withLazy(<LazyResetPasswordPage />, <AuthPageSkeleton />)} />
-      <Route path="pages/:slug" element={withLazy(<LazyStorefrontCmsPage />, <LegalPageSkeleton />)} />
+      <Route
+        path="auth/forgot-password"
+        element={withLazy(<LazyForgotPasswordPage />, <AuthCenteredCardSkeleton label="Loading forgot password" />)}
+      />
+      <Route
+        path="auth/reset-password"
+        element={withLazy(<LazyResetPasswordPage />, <AuthCenteredCardSkeleton label="Loading password reset" />)}
+      />
+      <Route path="pages/:slug" element={withLazy(<LazyStorefrontCmsPage />, <StorefrontCmsSkeleton />)} />
       <Route path="legal" element={<Navigate to="../legal/terms" replace />} />
       <Route path="legal/terms" element={withLazy(<LazyLegalPage kind="terms" />, <LegalPageSkeleton />)} />
       <Route path="legal/privacy" element={withLazy(<LazyLegalPage kind="privacy" />, <LegalPageSkeleton />)} />

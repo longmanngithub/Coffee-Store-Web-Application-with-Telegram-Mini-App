@@ -26,6 +26,7 @@ export interface CreateCheckoutSessionInput {
   customerEmail?: string | null;
   returnUrl: string;
   idempotencyKey: string;
+  checkoutSessionId?: string;
 }
 
 export interface StripeCheckoutSessionData {
@@ -125,7 +126,9 @@ export class RealStripeGateway implements StripeGateway {
               currency: input.currency.toLowerCase(),
               unit_amount: input.amountCents,
               product_data: {
-                name: `Kampot Coffee Order ${input.orderNumber} (Sandbox)`
+                name: input.checkoutSessionId
+                  ? 'Kampot Coffee Checkout (Sandbox)'
+                  : `Kampot Coffee Order ${input.orderNumber} (Sandbox)`
               }
             },
             quantity: 1
@@ -135,14 +138,18 @@ export class RealStripeGateway implements StripeGateway {
           orderId: input.orderId,
           orderNumber: input.orderNumber,
           customerId: input.customerId,
+          ...(input.checkoutSessionId ? { checkoutSessionId: input.checkoutSessionId } : {}),
           sandbox: 'true'
         },
         payment_intent_data: {
-          description: `Kampot Coffee Pickup Order ${input.orderNumber} (Sandbox)`,
+          description: input.checkoutSessionId
+            ? 'Kampot Coffee Checkout (Sandbox)'
+            : `Kampot Coffee Pickup Order ${input.orderNumber} (Sandbox)`,
           metadata: {
             orderId: input.orderId,
             orderNumber: input.orderNumber,
             customerId: input.customerId,
+            ...(input.checkoutSessionId ? { checkoutSessionId: input.checkoutSessionId } : {}),
             sandbox: 'true'
           }
         }

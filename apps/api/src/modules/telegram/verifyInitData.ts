@@ -6,8 +6,22 @@ export interface VerifiedTelegramUser {
   firstName: string;
   lastName?: string;
   username?: string;
+  photoUrl?: string;
   allowsWriteToPm: boolean;
   displayName: string;
+}
+
+function normalizeTelegramPhotoUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 500) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -83,6 +97,7 @@ export function verifyTelegramInitData(
   const firstName = typeof u.first_name === 'string' && u.first_name.trim() ? u.first_name.trim() : 'Kampot Coffee Guest';
   const lastName = typeof u.last_name === 'string' && u.last_name.trim() ? u.last_name.trim() : undefined;
   const username = typeof u.username === 'string' && u.username.trim() ? u.username.trim() : undefined;
+  const photoUrl = normalizeTelegramPhotoUrl(u.photo_url);
   const allowsWriteToPm = u.allows_write_to_pm === true;
   const displayName = [firstName, lastName].filter(Boolean).join(' ');
 
@@ -91,6 +106,7 @@ export function verifyTelegramInitData(
     firstName,
     lastName,
     username,
+    ...(photoUrl ? { photoUrl } : {}),
     allowsWriteToPm,
     displayName
   };
@@ -162,6 +178,7 @@ export function verifyTelegramWidgetAuth(
   const firstName = payload.first_name.trim() || 'Kampot Coffee Guest';
   const lastName = payload.last_name?.trim() ? payload.last_name.trim() : undefined;
   const username = payload.username?.trim() ? payload.username.trim() : undefined;
+  const photoUrl = normalizeTelegramPhotoUrl(payload.photo_url);
   const displayName = [firstName, lastName].filter(Boolean).join(' ');
 
   return {
@@ -169,6 +186,7 @@ export function verifyTelegramWidgetAuth(
     firstName,
     lastName,
     username,
+    ...(photoUrl ? { photoUrl } : {}),
     allowsWriteToPm: true,
     displayName
   };

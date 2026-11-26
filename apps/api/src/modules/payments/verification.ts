@@ -11,7 +11,7 @@ import { posCashMovements, posRegisterSessions } from '../../db/operationsPosSch
 import { orderStatusEvents, orders, payments } from '../../db/schema.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { finalizePassAndLoyaltyForOrderMilestone } from '../loyalty/service.js';
-import { ensureOrderReceiptSnapshot } from '../orders/operations.js';
+import { ensureOrderOperationalArtifacts, ensureOrderReceiptSnapshot } from '../orders/operations.js';
 import { createPendingAssignmentForOrder } from '../delivery/dispatchService.js';
 import { enqueueOrderStatusNotifications } from '../notifications/orderNotificationOutbox.js';
 import {
@@ -271,6 +271,11 @@ export async function verifyOrderPayment(
       });
     }
 
+    await ensureOrderOperationalArtifacts(tx, {
+      merchantId: input.merchantId,
+      orderId: order.id
+    });
+
     await ensureOrderReceiptSnapshot(tx, {
       merchantId: input.merchantId,
       orderId: order.id,
@@ -520,6 +525,11 @@ export async function recordManualOrderPayment(
           .onConflictDoNothing();
       }
     }
+
+    await ensureOrderOperationalArtifacts(tx, {
+      merchantId: input.merchantId,
+      orderId: order.id
+    });
 
     await ensureOrderReceiptSnapshot(tx, {
       merchantId: input.merchantId,

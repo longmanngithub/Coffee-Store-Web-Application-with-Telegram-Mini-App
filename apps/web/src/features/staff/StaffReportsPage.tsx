@@ -31,7 +31,7 @@ import { CustomDatePicker } from '../../design-system/DateTimeField.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../design-system/InfiniteScrollList.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
-import { StaffReportsSkeleton } from '../../design-system/PageSkeletons.js';
+import { InlineListSkeleton, StaffReportsSkeleton } from '../../design-system/PageSkeletons.js';
 import { api } from '../../lib/apiClient.js';
 import { useI18n } from '../../lib/i18n.js';
 import { useStaffAuth } from './StaffAuthContext.js';
@@ -499,7 +499,7 @@ export function StaffReportsPage() {
       {/* Tab Panels */}
       {activeTab === 'sales' ? (
         salesQuery.isLoading ? (
-          <StaffReportsSkeleton />
+          <StaffReportsSkeleton showHeader={false} />
         ) : salesQuery.data ? (
           <SalesReportView
             report={salesQuery.data}
@@ -513,7 +513,7 @@ export function StaffReportsPage() {
 
       {activeTab === 'operations' ? (
         opsQuery.isLoading ? (
-          <StaffReportsSkeleton />
+          <StaffReportsSkeleton showHeader={false} />
         ) : opsQuery.data ? (
           <OperationsReportView
             report={opsQuery.data}
@@ -526,7 +526,7 @@ export function StaffReportsPage() {
 
       {activeTab === 'inventory_margin' ? (
         invQuery.isLoading ? (
-          <StaffReportsSkeleton />
+          <StaffReportsSkeleton showHeader={false} />
         ) : invQuery.data ? (
           <InventoryMarginView
             report={invQuery.data}
@@ -540,7 +540,7 @@ export function StaffReportsPage() {
 
       {activeTab === 'forecast' ? (
         forecastQuery.isLoading ? (
-          <StaffReportsSkeleton />
+          <StaffReportsSkeleton showHeader={false} />
         ) : forecastQuery.data ? (
           <DemandForecastView forecast={forecastQuery.data} locale={locale} t={t} />
         ) : null
@@ -548,7 +548,7 @@ export function StaffReportsPage() {
 
       {activeTab === 'delivery' ? (
         deliveryReportQuery.isLoading ? (
-          <StaffReportsSkeleton />
+          <StaffReportsSkeleton showHeader={false} />
         ) : deliveryReportQuery.data ? (
           <DeliveryReportView
             report={deliveryReportQuery.data}
@@ -568,9 +568,7 @@ export function StaffReportsPage() {
       >
         <div className="max-h-[65dvh] space-y-3 overflow-y-auto pr-1">
           {definitionsQuery.isLoading ? (
-            <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-              Loading definitions…
-            </p>
+            <InlineListSkeleton rows={4} rowHeightClass="h-24" label="Loading definitions" />
           ) : (
             (definitionsQuery.data?.definitions ?? []).map((def) => (
               <div
@@ -627,9 +625,7 @@ export function StaffReportsPage() {
         maxWidthClass="max-w-4xl"
       >
         {drilldownQuery.isLoading ? (
-          <p className="py-4 text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-            Loading source records…
-          </p>
+          <InlineListSkeleton rows={4} rowHeightClass="h-14" label="Loading source records" />
         ) : drilldownQuery.isError ? (
           <ErrorBanner
             title="Unable to load drilldown"

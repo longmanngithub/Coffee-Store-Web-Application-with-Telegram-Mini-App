@@ -29,6 +29,8 @@ import {
   formatEtaMinutesRange,
   formatMoney,
   formatUsdCents,
+  type CheckoutCutluySessionResponseDto,
+  type CheckoutStripeSessionResponseDto,
   type CutluyPaymentResponseDto,
   type DeliveryQuoteDto,
   type FulfillmentMode,
@@ -74,15 +76,19 @@ const DeliveryLocationMiniMap = lazy(() =>
 );
 
 function StripePaymentForm({
-  order,
+  amountCents,
+  guestIdHint,
   customerEmail,
+  cancelLabel,
   onSuccessSubmitted,
   onCancelUnpaid,
   onRequestFreshIntent,
   retryingIntent
 }: {
-  order: OrderDto;
+  amountCents: number;
+  guestIdHint: string;
   customerEmail: string | null;
+  cancelLabel: string;
   onSuccessSubmitted: () => void;
   onCancelUnpaid: () => void;
   onRequestFreshIntent: () => void;
@@ -119,7 +125,7 @@ function StripePaymentForm({
       sessionEmail ||
       (trimmedCustomerEmail && trimmedCustomerEmail.includes('@')
         ? trimmedCustomerEmail
-        : `guest+${order.id.slice(0, 8)}@kampotcoffee.com`);
+        : `guest+${guestIdHint.slice(0, 8)}@kampotcoffee.com`);
 
     try {
       const result = await checkoutState.checkout.confirm({
@@ -193,10 +199,10 @@ function StripePaymentForm({
           loading={submitting}
           loadingLabel="Processing Sandbox Payment…"
         >
-          Pay {formatUsdCents(order.totalCents)} (Sandbox)
+          Pay {formatUsdCents(amountCents)} (Sandbox)
         </Button>
         <Button type="button" variant="secondary" className="rounded-full" onClick={onCancelUnpaid}>
-          Cancel Unpaid Order
+          {cancelLabel}
         </Button>
       </div>
     </form>
@@ -290,6 +296,8 @@ export function CheckoutPage() {
   usePlatformBackButton(true, () => navigate(toTenant('/cart')));
 
   const existingOrderId = searchParams.get('orderId');
+  const urlCheckoutSessionId = searchParams.get('checkoutSessionId');
+  const stripeReturn = searchParams.get('stripeReturn') === '1';
 
   const storeQuery = useQuery({
     queryKey: ['store', merchantSlug ?? 'kampot-coffee', locale],
@@ -321,6 +329,14 @@ export function CheckoutPage() {
   const [guestStarting, setGuestStarting] = useState(false);
   const [importingPhone, setImportingPhone] = useState(false);
   const [activeOrder, setActiveOrder] = useState<OrderDto | null>(null);
+  const [inPaymentStep, setInPaymentStep] = useState(false);
+  const [preOrderSnapshotPayload, setPreOrderSnapshotPayload] = useState<
+    Parameters<typeof api.orders.create>[0] | null
+  >(null);
+  const [preOrderStripeSession, setPreOrderStripeSession] =
+    useState<CheckoutStripeSessionResponseDto | null>(null);
+  const [preOrderCutluySession, setPreOrderCutluySession] =
+    useState<CheckoutCutluySessionResponseDto | null>(null);
   const [selectedMethod, setSelectedMethod] = useState<'cutluy' | 'stripe' | 'cod' | null>(null);
   const [paymentSession, setPaymentSession] = useState<
     PaymentIntentResponseDto | StripeCheckoutSessionResponseDto | null
@@ -332,6 +348,7 @@ export function CheckoutPage() {
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [checkoutErrorCode, setCheckoutErrorCode] = useState<string | null>(null);
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
+  const [cancelingPreOrder, setCancelingPreOrder] = useState(false);
 
   const trimmedAdjustmentCode = adjustmentCode.trim();
   const effectiveBranchId =
@@ -400,8 +417,9 @@ export function CheckoutPage() {
   });
   const loyaltyPreview = redemptionPreviewQuery.data ?? null;
 
-  const codAllowedForOrder =
-    activeOrder?.fulfillmentMode === 'delivery' && providersQuery.data?.cod !== false;
+  const codAllowedForOrder = activeOrder
+    ? activeOrder.fulfillmentMode === 'delivery' && providersQuery.data?.cod !== false
+    : fulfillmentMode === 'delivery' && providersQuery.data?.cod !== false;
   const resolvedMethod: 'cutluy' | 'stripe' | 'cod' =
     selectedMethod && (selectedMethod !== 'cod' || codAllowedForOrder)
       ? selectedMethod
@@ -426,6 +444,49 @@ export function CheckoutPage() {
         ? 2500
         : false
   });
+
+  const preOrderCutluySessionQuery = useQuery({
+    queryKey: ['checkout-session', preOrderCutluySession?.checkoutSessionId],
+    queryFn: async () => api.checkout.getSession(preOrderCutluySession!.checkoutSessionId),
+    enabled:
+      Boolean(customer) &&
+      !activeOrder &&
+      inPaymentStep &&
+      resolvedMethod === 'cutluy' &&
+      Boolean(preOrderCutluySession?.checkoutSessionId),
+    refetchInterval:
+      !activeOrder &&
+      inPaymentStep &&
+      resolvedMethod === 'cutluy' &&
+      Boolean(preOrderCutluySession?.checkoutSessionId)
+        ? 2500
+        : false
+  });
+
+  useEffect(() => {
+    const resolvedOrder = preOrderCutluySessionQuery.data?.order;
+    if (
+      resolvedOrder &&
+      resolvedOrder.status !== 'pending_payment' &&
+      resolvedOrder.status !== 'canceled'
+    ) {
+      void qc.invalidateQueries({ queryKey: ['cart'] });
+      void qc.invalidateQueries({ queryKey: ['orders'] });
+      void qc.invalidateQueries({ queryKey: ['loyalty-me'] });
+      invalidateInventoryAndAvailabilityQueries(qc);
+      broadcastInventoryAndAvailabilityChange('checkout_order_created');
+      qc.setQueryData(['order', resolvedOrder.id], resolvedOrder);
+      navigate(toTenant(`/orders/${resolvedOrder.id}?placed=1`), { replace: true });
+    }
+  }, [preOrderCutluySessionQuery.data?.order, navigate, qc]);
+
+  useEffect(() => {
+    if (urlCheckoutSessionId && stripeReturn && !existingOrderId) {
+      setSelectedMethod('stripe');
+      setInPaymentStep(true);
+      setAwaitingWebhook(true);
+    }
+  }, [urlCheckoutSessionId, stripeReturn, existingOrderId]);
 
   useEffect(() => {
     if (customer?.displayName && !pickupName) {
@@ -452,15 +513,19 @@ export function CheckoutPage() {
 
   const { validation: stripeKeyStatus, stripePromise } = useMemo(() => getStripePromise(), []);
 
+  const activeStripeClientSecret = activeOrder
+    ? paymentSession?.clientSecret
+    : preOrderStripeSession?.clientSecret;
+
   const checkoutOptions = useMemo<StripeCheckoutElementsSdkOptions | null>(() => {
-    if (!paymentSession?.clientSecret) return null;
+    if (!activeStripeClientSecret) return null;
     return {
-      clientSecret: paymentSession.clientSecret,
+      clientSecret: activeStripeClientSecret,
       elementsOptions: {
         appearance: getStripeAppearance(colorScheme)
       }
     };
-  }, [paymentSession?.clientSecret, colorScheme]);
+  }, [activeStripeClientSecret, colorScheme]);
 
   const createPaymentIntentMutation = useMutation({
     mutationFn: async (orderId: string) => {
@@ -485,6 +550,31 @@ export function CheckoutPage() {
     }
   });
 
+  const createPreOrderStripeMutation = useMutation({
+    mutationFn: (payload: Parameters<typeof api.orders.create>[0]) =>
+      api.checkout.createStripeSession(payload),
+    onSuccess: (sessionRes) => {
+      setPreOrderStripeSession(sessionRes);
+      setCheckoutError(null);
+      setCheckoutErrorCode(null);
+    },
+    onError: (err) => {
+      if (err instanceof ApiClientError) {
+        setCheckoutErrorCode(err.code);
+        if (err.code === 'PRICE_CHANGED_RECONFIRM' || err.code === 'BUNDLE_SELECTION_INVALID') {
+          void qc.invalidateQueries({ queryKey: ['cart'] });
+        }
+        if (err.code === 'DELIVERY_QUOTE_CHANGED') {
+          void qc.invalidateQueries({ queryKey: ['delivery-quote'] });
+        }
+        setCheckoutError(err.message);
+      } else {
+        setCheckoutErrorCode(null);
+        setCheckoutError('Unable to initialize Stripe Sandbox checkout session.');
+      }
+    }
+  });
+
   const createCutluyPaymentMutation = useMutation({
     mutationFn: (orderId: string) => api.orders.createCutluyPayment(orderId),
     onSuccess: (res) => {
@@ -498,6 +588,43 @@ export function CheckoutPage() {
     onError: (err) => {
       if (err instanceof ApiClientError) {
         setCutluyError({ code: err.code, message: err.message });
+      } else {
+        setCutluyError({
+          code: 'CUTLUY_UNAVAILABLE',
+          message: 'Unable to initialize CutLuy KHQR payment.'
+        });
+      }
+    }
+  });
+
+  const createPreOrderCutluyMutation = useMutation({
+    mutationFn: (payload: Parameters<typeof api.orders.create>[0]) =>
+      api.checkout.createCutluySession(payload),
+    onSuccess: (res) => {
+      setPreOrderCutluySession(res);
+      setCutluyError(null);
+      setCheckoutError(null);
+      setCheckoutErrorCode(null);
+    },
+    onError: (err) => {
+      if (err instanceof ApiClientError) {
+        if (
+          err.code === 'CUTLUY_QUOTA_EXCEEDED' ||
+          err.code === 'CUTLUY_RATE_LIMITED' ||
+          err.code === 'CUTLUY_NOT_CONFIGURED' ||
+          err.code === 'AMOUNT_BELOW_CUTLUY_MINIMUM'
+        ) {
+          setCutluyError({ code: err.code, message: err.message });
+          return;
+        }
+        setCheckoutErrorCode(err.code);
+        if (err.code === 'PRICE_CHANGED_RECONFIRM' || err.code === 'BUNDLE_SELECTION_INVALID') {
+          void qc.invalidateQueries({ queryKey: ['cart'] });
+        }
+        if (err.code === 'DELIVERY_QUOTE_CHANGED') {
+          void qc.invalidateQueries({ queryKey: ['delivery-quote'] });
+        }
+        setCheckoutError(err.message);
       } else {
         setCutluyError({
           code: 'CUTLUY_UNAVAILABLE',
@@ -550,6 +677,35 @@ export function CheckoutPage() {
     },
     onError: (err) => {
       setCheckoutError(err instanceof ApiClientError ? err.message : 'Unable to confirm Cash on Delivery.');
+    }
+  });
+
+  const confirmPreOrderCodMutation = useMutation({
+    mutationFn: (payload: Parameters<typeof api.orders.create>[0]) => api.checkout.confirmCod(payload),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ['cart'] });
+      void qc.invalidateQueries({ queryKey: ['orders'] });
+      void qc.invalidateQueries({ queryKey: ['loyalty-me'] });
+      invalidateInventoryAndAvailabilityQueries(qc);
+      broadcastInventoryAndAvailabilityChange('checkout_order_created');
+      qc.setQueryData(['order', res.order.id], res.order);
+      showToast('Cash on Delivery confirmed — kitchen notified!');
+      navigate(toTenant(`/orders/${res.order.id}?placed=1`), { replace: true });
+    },
+    onError: (err) => {
+      if (err instanceof ApiClientError) {
+        setCheckoutErrorCode(err.code);
+        if (err.code === 'PRICE_CHANGED_RECONFIRM' || err.code === 'BUNDLE_SELECTION_INVALID') {
+          void qc.invalidateQueries({ queryKey: ['cart'] });
+        }
+        if (err.code === 'DELIVERY_QUOTE_CHANGED') {
+          void qc.invalidateQueries({ queryKey: ['delivery-quote'] });
+        }
+        setCheckoutError(err.message);
+      } else {
+        setCheckoutErrorCode(null);
+        setCheckoutError('Unable to confirm Cash on Delivery.');
+      }
     }
   });
 
@@ -636,66 +792,68 @@ export function CheckoutPage() {
     setResolvedDeliveryBranchId((prev) => (prev === nextBranch ? prev : nextBranch));
   }, [fulfillmentMode, deliveryQuoteQuery.data?.eligible, deliveryQuoteQuery.data?.branchId]);
 
-  const createOrderMutation = useMutation({
-    mutationFn: () => {
-      const deliveryQuote = deliveryQuoteQuery.data;
-      const baseExpected =
-        resolvedCart?.pricingBreakdown?.totalCents ?? resolvedCart?.subtotalCents ?? 0;
-      const discountedBase = loyaltyPreview
-        ? Math.max(0, baseExpected - loyaltyPreview.passCoveredCents - loyaltyPreview.loyaltyDiscountCents)
-        : baseExpected;
-      const deliveryFeeAddon =
-        fulfillmentMode === 'delivery' && deliveryQuote?.eligible
-          ? deliveryQuote.deliveryFeeCents
-          : 0;
-      const netExpected = discountedBase + deliveryFeeAddon;
+  function buildCheckoutOrderPayload(): Parameters<typeof api.orders.create>[0] {
+    const deliveryQuote = deliveryQuoteQuery.data;
+    const baseExpected =
+      resolvedCart?.pricingBreakdown?.totalCents ?? resolvedCart?.subtotalCents ?? 0;
+    const discountedBase = loyaltyPreview
+      ? Math.max(0, baseExpected - loyaltyPreview.passCoveredCents - loyaltyPreview.loyaltyDiscountCents)
+      : baseExpected;
+    const deliveryFeeAddon =
+      fulfillmentMode === 'delivery' && deliveryQuote?.eligible
+        ? deliveryQuote.deliveryFeeCents
+        : 0;
+    const netExpected = discountedBase + deliveryFeeAddon;
 
-      return api.orders.create({
-        pickupName: pickupName.trim(),
-        contactPhone: contactPhone.trim(),
-        fulfillmentMode,
-        ...(fulfillmentMode === 'pickup' && selectedLocation
-          ? { pickupLocationId: selectedLocation.id }
-          : {}),
-        ...(fulfillmentMode === 'delivery' &&
-        deliveryQuote?.eligible &&
-        deliveryQuote.branchId &&
-        deliveryQuote.quoteHash &&
-        selectedDeliveryDraft?.latitude !== null &&
-        selectedDeliveryDraft?.latitude !== undefined &&
-        selectedDeliveryDraft?.longitude !== null &&
-        selectedDeliveryDraft?.longitude !== undefined
-          ? {
-              ...(selectedDeliveryDraft.savedAddressId
-                ? { savedAddressId: selectedDeliveryDraft.savedAddressId }
-                : {}),
-              deliveryAddress: {
-                label: selectedDeliveryDraft.label || 'Delivery',
-                recipientName: selectedDeliveryDraft.recipientName || pickupName.trim(),
-                contactPhone: selectedDeliveryDraft.contactPhone || contactPhone.trim(),
-                addressLine: selectedDeliveryDraft.addressLine,
-                landmark: selectedDeliveryDraft.landmark || null,
-                deliveryInstructions: selectedDeliveryDraft.deliveryInstructions || null,
-                latitude: selectedDeliveryDraft.latitude,
-                longitude: selectedDeliveryDraft.longitude
-              },
-              expectedQuote: {
-                branchId: deliveryQuote.branchId,
-                deliveryFeeCents: deliveryQuote.deliveryFeeCents,
-                totalCents: deliveryQuote.totalCents,
-                quoteHash: deliveryQuote.quoteHash
-              }
+    return {
+      pickupName: pickupName.trim(),
+      contactPhone: contactPhone.trim(),
+      fulfillmentMode,
+      ...(fulfillmentMode === 'pickup' && selectedLocation
+        ? { pickupLocationId: selectedLocation.id }
+        : {}),
+      ...(fulfillmentMode === 'delivery' &&
+      deliveryQuote?.eligible &&
+      deliveryQuote.branchId &&
+      deliveryQuote.quoteHash &&
+      selectedDeliveryDraft?.latitude !== null &&
+      selectedDeliveryDraft?.latitude !== undefined &&
+      selectedDeliveryDraft?.longitude !== null &&
+      selectedDeliveryDraft?.longitude !== undefined
+        ? {
+            ...(selectedDeliveryDraft.savedAddressId
+              ? { savedAddressId: selectedDeliveryDraft.savedAddressId }
+              : {}),
+            deliveryAddress: {
+              label: selectedDeliveryDraft.label || 'Delivery',
+              recipientName: selectedDeliveryDraft.recipientName || pickupName.trim(),
+              contactPhone: selectedDeliveryDraft.contactPhone || contactPhone.trim(),
+              addressLine: selectedDeliveryDraft.addressLine,
+              landmark: selectedDeliveryDraft.landmark || null,
+              deliveryInstructions: selectedDeliveryDraft.deliveryInstructions || null,
+              latitude: selectedDeliveryDraft.latitude,
+              longitude: selectedDeliveryDraft.longitude
+            },
+            expectedQuote: {
+              branchId: deliveryQuote.branchId,
+              deliveryFeeCents: deliveryQuote.deliveryFeeCents,
+              totalCents: deliveryQuote.totalCents,
+              quoteHash: deliveryQuote.quoteHash
             }
-          : {}),
-        checkoutCurrency,
-        ...(tipCents > 0 ? { tipCents } : {}),
-        ...(trimmedAdjustmentCode ? { adjustmentCode: trimmedAdjustmentCode } : {}),
-        ...(appliedPromoCode ? { promoCode: appliedPromoCode } : {}),
-        ...(selectedPassId ? { passId: selectedPassId, passDrinksToRedeem } : {}),
-        ...(redeemPointsInput > 0 ? { redeemPoints: redeemPointsInput } : {}),
-        ...(resolvedCart ? { expectedTotalCents: netExpected } : {})
-      });
-    },
+          }
+        : {}),
+      checkoutCurrency,
+      ...(tipCents > 0 ? { tipCents } : {}),
+      ...(trimmedAdjustmentCode ? { adjustmentCode: trimmedAdjustmentCode } : {}),
+      ...(appliedPromoCode ? { promoCode: appliedPromoCode } : {}),
+      ...(selectedPassId ? { passId: selectedPassId, passDrinksToRedeem } : {}),
+      ...(redeemPointsInput > 0 ? { redeemPoints: redeemPointsInput } : {}),
+      ...(resolvedCart ? { expectedTotalCents: netExpected } : {})
+    };
+  }
+
+  const createOrderMutation = useMutation({
+    mutationFn: () => api.orders.create(buildCheckoutOrderPayload()),
     onSuccess: (res) => {
       setCheckoutError(null);
       setCheckoutErrorCode(null);
@@ -778,37 +936,111 @@ export function CheckoutPage() {
     }
   });
 
-  // Automatically request Stripe PaymentIntent when Stripe Sandbox is active.
+  const activeStripeCheckoutSessionId =
+    preOrderStripeSession?.checkoutSessionId ??
+    (!existingOrderId ? urlCheckoutSessionId : null);
+
+  async function cancelActivePreOrderSessions(goBackToCart: boolean) {
+    setCancelingPreOrder(true);
+    try {
+      const ids = Array.from(
+        new Set(
+          [preOrderStripeSession?.checkoutSessionId, preOrderCutluySession?.checkoutSessionId].filter(
+            (v): v is string => Boolean(v)
+          )
+        )
+      );
+      await Promise.allSettled(ids.map((id) => api.checkout.cancelSession(id)));
+    } finally {
+      setCancelingPreOrder(false);
+      setPreOrderStripeSession(null);
+      setPreOrderCutluySession(null);
+      setPreOrderSnapshotPayload(null);
+      setCutluyError(null);
+      setCheckoutError(null);
+      setCheckoutErrorCode(null);
+      setAwaitingWebhook(false);
+      setInPaymentStep(false);
+      if (urlCheckoutSessionId) {
+        setSearchParams({}, { replace: true });
+      }
+      if (goBackToCart) {
+        showToast('Checkout canceled — nothing was charged');
+        navigate(toTenant('/cart'));
+      }
+    }
+  }
+
+  // Automatically request Stripe Checkout Session when Stripe Sandbox is active (for existing unpaid order OR pre-order payment step).
   useEffect(() => {
+    if (resolvedMethod !== 'stripe' || stripeKeyStatus.status !== 'ready') return;
+
     if (
       activeOrder &&
       activeOrder.status === 'pending_payment' &&
-      resolvedMethod === 'stripe' &&
       !paymentSession &&
       !createPaymentIntentMutation.isPending &&
-      !createPaymentIntentMutation.isError &&
-      stripeKeyStatus.status === 'ready'
+      !createPaymentIntentMutation.isError
     ) {
       createPaymentIntentMutation.mutate(activeOrder.id);
+      return;
+    }
+
+    if (
+      !activeOrder &&
+      inPaymentStep &&
+      preOrderSnapshotPayload &&
+      !awaitingWebhook &&
+      !preOrderStripeSession &&
+      !createPreOrderStripeMutation.isPending &&
+      !createPreOrderStripeMutation.isError
+    ) {
+      createPreOrderStripeMutation.mutate(preOrderSnapshotPayload);
     }
   }, [
     activeOrder,
+    inPaymentStep,
+    preOrderSnapshotPayload,
+    awaitingWebhook,
     resolvedMethod,
     paymentSession,
+    preOrderStripeSession,
     createPaymentIntentMutation,
+    createPreOrderStripeMutation,
     stripeKeyStatus.status
   ]);
 
-  // Automatically request CutLuy KHQR payment session when CutLuy KHQR is active.
+  // Automatically request CutLuy KHQR payment session when CutLuy KHQR is active (for existing unpaid order OR pre-order payment step).
   useEffect(() => {
     if (
-      activeOrder &&
-      activeOrder.status === 'pending_payment' &&
-      resolvedMethod === 'cutluy' &&
-      !providersQuery.isLoading &&
-      !cutluySession &&
-      !cutluyError &&
-      !createCutluyPaymentMutation.isPending
+      resolvedMethod !== 'cutluy' ||
+      providersQuery.isLoading ||
+      cutluyError
+    ) {
+      return;
+    }
+
+    if (activeOrder && activeOrder.status === 'pending_payment') {
+      if (!cutluySession && !createCutluyPaymentMutation.isPending) {
+        if (providersQuery.data?.cutluy === false) {
+          setCutluyError({
+            code: 'CUTLUY_NOT_CONFIGURED',
+            message:
+              'CutLuy KHQR is not configured on this server. You can complete checkout using Stripe Sandbox.'
+          });
+          return;
+        }
+        createCutluyPaymentMutation.mutate(activeOrder.id);
+      }
+      return;
+    }
+
+    if (
+      !activeOrder &&
+      inPaymentStep &&
+      preOrderSnapshotPayload &&
+      !preOrderCutluySession &&
+      !createPreOrderCutluyMutation.isPending
     ) {
       if (providersQuery.data?.cutluy === false) {
         setCutluyError({
@@ -818,21 +1050,25 @@ export function CheckoutPage() {
         });
         return;
       }
-      createCutluyPaymentMutation.mutate(activeOrder.id);
+      createPreOrderCutluyMutation.mutate(preOrderSnapshotPayload);
     }
   }, [
     activeOrder,
+    inPaymentStep,
+    preOrderSnapshotPayload,
     resolvedMethod,
     providersQuery.isLoading,
     providersQuery.data?.cutluy,
     cutluySession,
+    preOrderCutluySession,
     cutluyError,
-    createCutluyPaymentMutation
+    createCutluyPaymentMutation,
+    createPreOrderCutluyMutation
   ]);
 
-  // Confirm directly with Stripe and poll order status until verified order becomes 'paid'.
+  // Confirm directly with Stripe and poll until order is materialized & 'paid'.
   useEffect(() => {
-    if (!awaitingWebhook || !activeOrder) return;
+    if (!awaitingWebhook || (!activeOrder && !activeStripeCheckoutSessionId)) return;
 
     let cancelled = false;
     const slowTimer = window.setTimeout(() => {
@@ -844,25 +1080,67 @@ export function CheckoutPage() {
       if (order.status !== 'pending_payment' && order.status !== 'canceled') {
         await qc.invalidateQueries({ queryKey: ['cart'] });
         await qc.invalidateQueries({ queryKey: ['orders'] });
-        qc.setQueryData(['order', activeOrder.id], order);
-        navigate(toTenant(`/orders/${activeOrder.id}?placed=1`), { replace: true });
+        await qc.invalidateQueries({ queryKey: ['loyalty-me'] });
+        invalidateInventoryAndAvailabilityQueries(qc);
+        broadcastInventoryAndAvailabilityChange('checkout_order_created');
+        qc.setQueryData(['order', order.id], order);
+        navigate(toTenant(`/orders/${order.id}?placed=1`), { replace: true });
       }
     };
 
     const poll = async () => {
-      try {
-        if (typeof api.orders.confirmStripe === 'function') {
-          const res = await api.orders.confirmStripe(activeOrder.id);
-          await handleResolvedOrder(res.order);
-          return;
-        }
-        const res = await api.orders.get(activeOrder.id);
-        await handleResolvedOrder(res.order);
-      } catch {
-        // Fallback to order read on transient errors while waiting.
+      if (activeOrder) {
         try {
+          if (typeof api.orders.confirmStripe === 'function') {
+            const res = await api.orders.confirmStripe(activeOrder.id);
+            await handleResolvedOrder(res.order);
+            return;
+          }
           const res = await api.orders.get(activeOrder.id);
           await handleResolvedOrder(res.order);
+        } catch {
+          try {
+            const res = await api.orders.get(activeOrder.id);
+            await handleResolvedOrder(res.order);
+          } catch {
+            // Keep polling gracefully on transient network hiccup.
+          }
+        }
+        return;
+      }
+
+      if (activeStripeCheckoutSessionId) {
+        try {
+          const res = await api.checkout.confirmStripeSession(activeStripeCheckoutSessionId);
+          if (res.confirmed && res.order) {
+            await handleResolvedOrder(res.order);
+            return;
+          }
+        } catch {
+          // Fallback to checkout session read below.
+        }
+        try {
+          const statusRes = await api.checkout.getSession(activeStripeCheckoutSessionId);
+          if (statusRes.order) {
+            await handleResolvedOrder(statusRes.order);
+            return;
+          }
+          if (
+            statusRes.session.status === 'failed' ||
+            statusRes.session.status === 'canceled' ||
+            statusRes.session.status === 'expired'
+          ) {
+            setAwaitingWebhook(false);
+            setWebhookSlow(false);
+            setCheckoutError(
+              statusRes.session.lastErrorMessage ??
+                'Payment did not complete. Your cart was preserved — please try again.'
+            );
+            setPreOrderStripeSession(null);
+            if (urlCheckoutSessionId) {
+              setSearchParams({}, { replace: true });
+            }
+          }
         } catch {
           // Keep polling gracefully on transient network hiccup.
         }
@@ -877,9 +1155,21 @@ export function CheckoutPage() {
       window.clearInterval(interval);
       window.clearTimeout(slowTimer);
     };
-  }, [awaitingWebhook, activeOrder, navigate, qc]);
+  }, [
+    awaitingWebhook,
+    activeOrder,
+    activeStripeCheckoutSessionId,
+    urlCheckoutSessionId,
+    setSearchParams,
+    navigate,
+    qc
+  ]);
 
-  if (authLoading || (existingOrderId && existingOrderQuery.isLoading && !activeOrder)) {
+  if (
+    authLoading ||
+    (existingOrderId && existingOrderQuery.isLoading && !activeOrder) ||
+    (!existingOrderId && !activeOrder && Boolean(customer) && cartQuery.isLoading)
+  ) {
     return <CheckoutPageSkeleton />;
   }
 
@@ -917,7 +1207,7 @@ export function CheckoutPage() {
     );
   }
 
-  if (awaitingWebhook && activeOrder) {
+  if (awaitingWebhook && (activeOrder || activeStripeCheckoutSessionId)) {
     return (
       <div className="surface-card mx-auto max-w-lg space-y-4 rounded-2xl p-6 text-center">
         <Loader2
@@ -929,20 +1219,35 @@ export function CheckoutPage() {
           Confirming Sandbox Payment…
         </h1>
         <p className="text-[0.9375rem]" style={{ color: 'var(--text-secondary)' }}>
-          Waiting for Stripe webhook verification for order{' '}
-          <span className="font-mono-ticket font-semibold">{activeOrder.orderNumber}</span>.
+          {activeOrder ? (
+            <>
+              Waiting for Stripe webhook verification for order{' '}
+              <span className="font-mono-ticket font-semibold">{activeOrder.orderNumber}</span>.
+            </>
+          ) : (
+            'Waiting for Stripe verification before sending your order to the kitchen.'
+          )}
         </p>
         {webhookSlow ? (
           <div className="space-y-3 pt-2">
             <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
               Webhook delivery is taking slightly longer than usual.
             </p>
-            <Button
-              variant="secondary"
-              onClick={() => navigate(toTenant(`/orders/${activeOrder.id}`))}
-            >
-              View Order Status
-            </Button>
+            {activeOrder ? (
+              <Button
+                variant="secondary"
+                onClick={() => navigate(toTenant(`/orders/${activeOrder.id}`))}
+              >
+                View Order Status
+              </Button>
+            ) : (
+              <Button
+                variant="secondary"
+                onClick={() => void cancelActivePreOrderSessions(false)}
+              >
+                Return to Checkout
+              </Button>
+            )}
           </div>
         ) : null}
       </div>
@@ -961,7 +1266,12 @@ export function CheckoutPage() {
     : cartBreakdownTotal;
   const effectiveCartTotal = baseAfterLoyalty + activeDeliveryFeeCents;
 
-  if (!activeOrder && !existingOrderId && cart && cart.items.length === 0) {
+  const isInStep2 = Boolean(activeOrder || inPaymentStep);
+  const resolvedCheckoutTotalCents = activeOrder ? activeOrder.totalCents : effectiveCartTotal;
+  const activeCutluySession = activeOrder ? cutluySession : preOrderCutluySession;
+  const activeStripeSession = activeOrder ? paymentSession : preOrderStripeSession;
+
+  if (!activeOrder && !existingOrderId && !urlCheckoutSessionId && cart && cart.items.length === 0) {
     return (
       <EmptyState
         title="Nothing to check out yet"
@@ -1007,6 +1317,12 @@ export function CheckoutPage() {
       {!isTelegram ? (
         <Link
           to={toTenant('/cart')}
+          onClick={(e) => {
+            if (!activeOrder && inPaymentStep) {
+              e.preventDefault();
+              void cancelActivePreOrderSessions(true);
+            }
+          }}
           className="inline-flex min-h-[36px] items-center gap-1.5 text-[0.9375rem] font-medium hover:underline"
           style={{ color: 'var(--text-secondary)' }}
         >
@@ -1018,12 +1334,14 @@ export function CheckoutPage() {
       <h1 className="font-display text-[1.625rem] font-semibold tracking-tight">
         {activeOrder
           ? `Pay Order ${activeOrder.orderNumber}`
-          : fulfillmentMode === 'delivery'
-            ? t('delivery.title')
-            : 'Pickup Checkout'}
+          : inPaymentStep
+            ? `Complete Payment · ${formatUsdCents(resolvedCheckoutTotalCents)}`
+            : fulfillmentMode === 'delivery'
+              ? t('delivery.title')
+              : 'Pickup Checkout'}
       </h1>
 
-      {!activeOrder ? (
+      {!isInStep2 ? (
         <div
           role="radiogroup"
           aria-label={t('checkout.fulfillment_mode')}
@@ -1060,7 +1378,7 @@ export function CheckoutPage() {
         </div>
       ) : null}
 
-      {activeOrder && resolvedMethod === 'cutluy' ? (
+      {isInStep2 && resolvedMethod === 'cutluy' ? (
         <div
           className="rounded-2xl border p-3.5 text-[0.875rem]"
           style={{
@@ -1131,7 +1449,7 @@ export function CheckoutPage() {
           }
         />
       ) : null}
-      {!activeOrder && hasInvalidCartItems ? (
+      {!isInStep2 && hasInvalidCartItems ? (
         <ErrorBanner
           title="Some items are unavailable at this branch"
           message="Switch your pickup branch or remove unavailable drinks in your bag before checking out."
@@ -1159,8 +1477,8 @@ export function CheckoutPage() {
       ) : null}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
-        {/* Order Detail Card renders first (top on mobile/Telegram, right sticky column on desktop) when paying an active order */}
-        {activeOrder ? (
+        {/* Order Detail Card renders first (top on mobile/Telegram, right sticky column on desktop) when in payment step */}
+        {isInStep2 && summaryTicketNode ? (
           <div className="space-y-4 lg:order-2 lg:col-span-5 lg:sticky lg:top-20">
             {summaryTicketNode}
           </div>
@@ -1169,7 +1487,7 @@ export function CheckoutPage() {
         {/* Left Column: Pickup Counter, Customer Details & Payment Controls */}
         <div className="space-y-5 lg:order-1 lg:col-span-7">
           {/* Branch / Delivery Address Summary */}
-          {!activeOrder && fulfillmentMode === 'delivery' ? (
+          {!isInStep2 && fulfillmentMode === 'delivery' ? (
             <section className="surface-card rounded-2xl p-4 space-y-3.5">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
@@ -1336,21 +1654,25 @@ export function CheckoutPage() {
                         ? activeOrder.fulfillmentMode === 'delivery' && activeOrder.deliveryAddressSnapshot
                           ? `Delivery to ${activeOrder.deliveryAddressSnapshot.label} (${activeOrder.deliveryAddressSnapshot.addressLine})`
                           : (activeOrder.pickupLocationName ?? store?.storeName ?? 'Kampot Coffee')
-                        : (selectedLocation?.name ?? store?.pickupAddress)}
+                        : fulfillmentMode === 'delivery' && selectedDeliveryDraft
+                          ? `Delivery to ${selectedDeliveryDraft.label} (${selectedDeliveryDraft.addressLine})`
+                          : (selectedLocation?.name ?? store?.pickupAddress)}
                     </div>
                     <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
                       {activeOrder
                         ? activeOrder.fulfillmentMode === 'delivery'
                           ? `From ${activeOrder.pickupLocationName ?? 'Kampot Coffee'} · Straight-line ${(activeOrder.deliveryDistanceKm ?? 0).toFixed(2)} km`
                           : (activeOrder.pickupLocationAddress ?? store?.pickupAddress)
-                        : (selectedLocation?.address ?? store?.pickupInstructions)}
+                        : fulfillmentMode === 'delivery' && deliveryQuote?.eligible
+                          ? `From ${deliveryQuote.branchName ?? 'Kampot Coffee'} · Straight-line ${(deliveryQuote.distanceKm ?? 0).toFixed(2)} km`
+                          : (selectedLocation?.address ?? store?.pickupInstructions)}
                     </p>
-                    {!activeOrder && selectedLocation ? (
+                    {!isInStep2 && selectedLocation ? (
                       <p className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
                         {selectedLocation.pickupInstructions}
                       </p>
                     ) : null}
-                    {!activeOrder && cart ? (
+                    {!isInStep2 && cart ? (
                       <p
                         className="tabular-nums mt-1 text-[0.75rem] font-semibold"
                         style={{ color: 'var(--accent-primary)' }}
@@ -1361,7 +1683,7 @@ export function CheckoutPage() {
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  {!activeOrder ? (
+                  {!isInStep2 ? (
                     <button
                       type="button"
                       onClick={() => setLocationPickerOpen(true)}
@@ -1372,6 +1694,19 @@ export function CheckoutPage() {
                       }}
                     >
                       Change
+                    </button>
+                  ) : !activeOrder ? (
+                    <button
+                      type="button"
+                      disabled={cancelingPreOrder}
+                      onClick={() => void cancelActivePreOrderSessions(false)}
+                      className="min-h-[36px] rounded-full px-3 py-1 text-[0.75rem] font-semibold transition-opacity hover:opacity-90 cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        color: 'var(--text-primary)'
+                      }}
+                    >
+                      Edit Details
                     </button>
                   ) : null}
                   <Link
@@ -1390,7 +1725,7 @@ export function CheckoutPage() {
           ) : null}
 
           {/* Step 1: Pickup Name + Contact Phone */}
-          {!activeOrder && cart ? (
+          {!isInStep2 && cart ? (
             <div className="surface-card rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="space-y-1.5">
                 <label htmlFor="pickup-name" className="block text-[0.9375rem] font-semibold">
@@ -1836,7 +2171,7 @@ export function CheckoutPage() {
           ) : null}
 
           {/* Step 2: Payment Method Selector + CutLuy KHQR, Cash on Delivery, or Stripe Sandbox */}
-          {activeOrder ? (
+          {isInStep2 ? (
             <div className="space-y-5">
               {/* Payment Method Switcher */}
               <div className="space-y-2">
@@ -2002,9 +2337,17 @@ export function CheckoutPage() {
                     <div className="space-y-1">
                       <h2 className="text-[1.0625rem] font-bold">Pay Cash on Delivery</h2>
                       <p className="text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-                        Your order <strong style={{ color: 'var(--text-primary)' }}>{activeOrder.orderNumber}</strong> will enter barista prep &amp; dispatch immediately. Prepare{' '}
+                        {activeOrder ? (
+                          <>
+                            Your order <strong style={{ color: 'var(--text-primary)' }}>{activeOrder.orderNumber}</strong> will enter barista prep &amp; dispatch immediately. Prepare{' '}
+                          </>
+                        ) : (
+                          <>
+                            Confirming places your order and sends it to barista prep &amp; dispatch immediately. Prepare{' '}
+                          </>
+                        )}
                         <strong className="tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                          {formatUsdCents(activeOrder.totalCents)}
+                          {formatUsdCents(resolvedCheckoutTotalCents)}
                         </strong>{' '}
                         to hand to your driver along with your 4-digit PIN.
                       </p>
@@ -2014,19 +2357,32 @@ export function CheckoutPage() {
                     <Button
                       type="button"
                       className="flex-1 rounded-full"
-                      loading={confirmCodMutation.isPending}
+                      loading={confirmCodMutation.isPending || confirmPreOrderCodMutation.isPending}
                       loadingLabel="Confirming COD Order…"
-                      onClick={() => confirmCodMutation.mutate(activeOrder.id)}
+                      onClick={() => {
+                        if (activeOrder) {
+                          confirmCodMutation.mutate(activeOrder.id);
+                        } else if (preOrderSnapshotPayload) {
+                          confirmPreOrderCodMutation.mutate(preOrderSnapshotPayload);
+                        }
+                      }}
                     >
-                      Confirm Cash on Delivery · {formatUsdCents(activeOrder.totalCents)}
+                      Confirm Cash on Delivery · {formatUsdCents(resolvedCheckoutTotalCents)}
                     </Button>
                     <Button
                       type="button"
                       variant="secondary"
                       className="rounded-full"
-                      onClick={() => setConfirmCancelOpen(true)}
+                      loading={!activeOrder && cancelingPreOrder}
+                      onClick={() => {
+                        if (activeOrder) {
+                          setConfirmCancelOpen(true);
+                        } else {
+                          void cancelActivePreOrderSessions(true);
+                        }
+                      }}
                     >
-                      Cancel Unpaid Order
+                      {activeOrder ? 'Cancel Unpaid Order' : 'Cancel Payment'}
                     </Button>
                   </div>
                 </div>
@@ -2078,7 +2434,11 @@ export function CheckoutPage() {
                           variant="secondary"
                           onClick={() => {
                             setCutluyError(null);
-                            createCutluyPaymentMutation.mutate(activeOrder.id);
+                            if (activeOrder) {
+                              createCutluyPaymentMutation.mutate(activeOrder.id);
+                            } else if (preOrderSnapshotPayload) {
+                              createPreOrderCutluyMutation.mutate(preOrderSnapshotPayload);
+                            }
                           }}
                         >
                           Retry KHQR
@@ -2087,18 +2447,26 @@ export function CheckoutPage() {
                       <Button
                         type="button"
                         variant="secondary"
-                        onClick={() => setConfirmCancelOpen(true)}
+                        loading={!activeOrder && cancelingPreOrder}
+                        onClick={() => {
+                          if (activeOrder) {
+                            setConfirmCancelOpen(true);
+                          } else {
+                            void cancelActivePreOrderSessions(true);
+                          }
+                        }}
                       >
-                        Cancel Unpaid Order
+                        {activeOrder ? 'Cancel Unpaid Order' : 'Cancel Payment'}
                       </Button>
                     </div>
                   </div>
-                ) : cutluySession ? (
+                ) : activeCutluySession ? (
                   (() => {
-                    const liveStatus =
-                      activeOrder.latestPayment?.provider === 'cutluy'
+                    const liveStatus = activeOrder
+                      ? activeOrder.latestPayment?.provider === 'cutluy'
                         ? activeOrder.latestPayment.status
-                        : cutluySession.status;
+                        : activeCutluySession.status
+                      : (preOrderCutluySessionQuery.data?.session.status ?? activeCutluySession.status);
                     const isScanned = liveStatus === 'scanned';
                     const isExpiredOrFailed = liveStatus === 'expired' || liveStatus === 'failed';
 
@@ -2108,9 +2476,9 @@ export function CheckoutPage() {
                           <div>
                             <h2 className="text-[1.0625rem] font-bold">Scan KHQR to Pay</h2>
                             <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                              Order {activeOrder.orderNumber} · Total{' '}
+                              {activeOrder ? `Order ${activeOrder.orderNumber} · Total ` : 'Total '}
                               <strong style={{ color: 'var(--text-primary)' }}>
-                                {formatUsdCents(activeOrder.totalCents)} USD
+                                {formatUsdCents(resolvedCheckoutTotalCents)} USD
                               </strong>
                             </p>
                           </div>
@@ -2155,7 +2523,7 @@ export function CheckoutPage() {
                               color: 'var(--text-primary)'
                             }}
                           >
-                            <strong>QR code scanned!</strong> Please complete the transfer inside your banking app. Your order will confirm automatically as soon as payment settles.
+                            <strong>QR code scanned!</strong> Please complete the transfer inside your banking app. Your order will be placed automatically as soon as payment settles.
                           </div>
                         ) : null}
 
@@ -2176,7 +2544,7 @@ export function CheckoutPage() {
                         ) : null}
 
                         <div className="flex flex-col items-center justify-center gap-3 py-1">
-                          <KhqrCodeGraphic qrString={cutluySession.qrString} />
+                          <KhqrCodeGraphic qrString={activeCutluySession.qrString} />
                           <p className="text-center text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
                             Open ABA Mobile, ACLEDA, Wing, or Bakong and scan this QR code.
                           </p>
@@ -2187,21 +2555,29 @@ export function CheckoutPage() {
                             <Button
                               type="button"
                               className="flex-1 rounded-full"
-                              loading={createCutluyPaymentMutation.isPending}
+                              loading={
+                                createCutluyPaymentMutation.isPending ||
+                                createPreOrderCutluyMutation.isPending
+                              }
                               loadingLabel="Generating Fresh KHQR…"
                               onClick={() => {
-                                setCutluySession(null);
-                                createCutluyPaymentMutation.mutate(activeOrder.id);
+                                if (activeOrder) {
+                                  setCutluySession(null);
+                                  createCutluyPaymentMutation.mutate(activeOrder.id);
+                                } else if (preOrderSnapshotPayload) {
+                                  setPreOrderCutluySession(null);
+                                  createPreOrderCutluyMutation.mutate(preOrderSnapshotPayload);
+                                }
                               }}
                             >
                               <RefreshCw className="h-4 w-4" aria-hidden="true" />
                               <span>Generate New KHQR Code</span>
                             </Button>
-                          ) : cutluySession.checkoutUrl ? (
+                          ) : activeCutluySession.checkoutUrl ? (
                             <Button
                               type="button"
                               className="flex-1 rounded-full"
-                              onClick={() => adapter.openExternalLink(cutluySession.checkoutUrl)}
+                              onClick={() => adapter.openExternalLink(activeCutluySession.checkoutUrl)}
                             >
                               <span>Open CutLuy Checkout Page</span>
                               <ExternalLink className="h-4 w-4" aria-hidden="true" />
@@ -2211,9 +2587,16 @@ export function CheckoutPage() {
                             type="button"
                             variant="secondary"
                             className="rounded-full"
-                            onClick={() => setConfirmCancelOpen(true)}
+                            loading={!activeOrder && cancelingPreOrder}
+                            onClick={() => {
+                              if (activeOrder) {
+                                setConfirmCancelOpen(true);
+                              } else {
+                                void cancelActivePreOrderSessions(true);
+                              }
+                            }}
                           >
-                            Cancel Unpaid Order
+                            {activeOrder ? 'Cancel Unpaid Order' : 'Cancel Payment'}
                           </Button>
                         </div>
                       </div>
@@ -2238,25 +2621,54 @@ export function CheckoutPage() {
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={() => setConfirmCancelOpen(true)}
+                      loading={!activeOrder && cancelingPreOrder}
+                      onClick={() => {
+                        if (activeOrder) {
+                          setConfirmCancelOpen(true);
+                        } else {
+                          void cancelActivePreOrderSessions(true);
+                        }
+                      }}
                     >
-                      Cancel Unpaid Order
+                      {activeOrder ? 'Cancel Unpaid Order' : 'Cancel Payment'}
                     </Button>
                   }
                 />
-              ) : paymentSession && stripePromise && checkoutOptions ? (
+              ) : activeStripeSession && stripePromise && checkoutOptions ? (
                 <CheckoutElementsProvider
-                  key={paymentSession.clientSecret}
+                  key={activeStripeSession.clientSecret}
                   stripe={stripePromise}
                   options={checkoutOptions}
                 >
                   <StripePaymentForm
-                    order={activeOrder}
+                    amountCents={resolvedCheckoutTotalCents}
+                    guestIdHint={
+                      activeOrder?.id ??
+                      ('sessionId' in activeStripeSession
+                        ? activeStripeSession.sessionId
+                        : activeStripeSession.paymentIntentId)
+                    }
                     customerEmail={customer?.email ?? null}
+                    cancelLabel={activeOrder ? 'Cancel Unpaid Order' : 'Cancel Payment'}
                     onSuccessSubmitted={() => setAwaitingWebhook(true)}
-                    onCancelUnpaid={() => setConfirmCancelOpen(true)}
-                    onRequestFreshIntent={() => createPaymentIntentMutation.mutate(activeOrder.id)}
-                    retryingIntent={createPaymentIntentMutation.isPending}
+                    onCancelUnpaid={() => {
+                      if (activeOrder) {
+                        setConfirmCancelOpen(true);
+                      } else {
+                        void cancelActivePreOrderSessions(true);
+                      }
+                    }}
+                    onRequestFreshIntent={() => {
+                      if (activeOrder) {
+                        createPaymentIntentMutation.mutate(activeOrder.id);
+                      } else if (preOrderSnapshotPayload) {
+                        setPreOrderStripeSession(null);
+                        createPreOrderStripeMutation.mutate(preOrderSnapshotPayload);
+                      }
+                    }}
+                    retryingIntent={
+                      createPaymentIntentMutation.isPending || createPreOrderStripeMutation.isPending
+                    }
                   />
                 </CheckoutElementsProvider>
               ) : (
@@ -2270,7 +2682,7 @@ export function CheckoutPage() {
         </div>
 
         {/* Right Column: Sticky Order Summary & Action CTA during Step 1 */}
-        {!activeOrder && cart ? (
+        {!isInStep2 && cart ? (
           <div className="space-y-4 lg:order-2 lg:col-span-5 lg:sticky lg:top-20">
             {summaryTicketNode}
 
@@ -2291,7 +2703,20 @@ export function CheckoutPage() {
               }
               loading={createOrderMutation.isPending}
               loadingLabel="Preparing Checkout…"
-              onClick={() => createOrderMutation.mutate()}
+              onClick={() => {
+                if (effectiveCartTotal === 0 && loyaltyPreview?.passOnlyZeroSale) {
+                  createOrderMutation.mutate();
+                  return;
+                }
+                const payload = buildCheckoutOrderPayload();
+                setPreOrderSnapshotPayload(payload);
+                setPreOrderStripeSession(null);
+                setPreOrderCutluySession(null);
+                setCutluyError(null);
+                setCheckoutError(null);
+                setCheckoutErrorCode(null);
+                setInPaymentStep(true);
+              }}
             >
               {effectiveCartTotal === 0 && loyaltyPreview?.passOnlyZeroSale
                 ? loyaltyPreview.passCoveredCents > 0

@@ -229,4 +229,143 @@ describe('QR matrix encoder & CutLuy KHQR Checkout UI', () => {
       );
     });
   });
+
+  it('does not create any order before payment completes in cart checkout flow', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api.store, 'get').mockResolvedValue({
+      store: {
+        storeName: 'Kampot Coffee',
+        tagline: 'Freshly brewed',
+        pickupAddress: 'Riverfront, Kampot',
+        pickupInstructions: 'Counter pickup',
+        operatingHoursText: '7am - 7pm',
+        isOpen: true,
+        currency: 'USD',
+        updatedAt: new Date().toISOString()
+      },
+      locations: [
+        {
+          id: 'loc-1',
+          merchantId: 'merchant-1',
+          slug: 'kampot-main',
+          name: 'Kampot Roastery',
+          district: 'Kampot',
+          address: 'Riverfront, Kampot',
+          pickupInstructions: 'Counter pickup',
+          operatingHoursText: '7am - 7pm',
+          latitude: 10.61,
+          longitude: 104.18,
+          sortOrder: 0,
+          isDefault: true,
+          isOpen: true
+        }
+      ]
+    });
+    vi.spyOn(api.cart, 'get').mockResolvedValue({
+      cart: {
+        id: 'cart-1',
+        branchId: 'loc-1',
+        subtotalCents: 450,
+        totalItemsCount: 1,
+        items: [
+          {
+            id: 'ci-1',
+            productId: 'prod-1',
+            productName: 'Iced Latte',
+            basePriceCents: 450,
+            quantity: 1,
+            unitTotalCents: 450,
+            lineTotalCents: 450,
+            isValid: true,
+            invalidReason: null,
+            specialInstructions: null,
+            options: []
+          }
+        ],
+        pricingBreakdown: {
+          itemsSubtotalCents: 450,
+          menuDiscountCents: 0,
+          manualDiscountCents: 0,
+          serviceChargeCents: 0,
+          exclusiveTaxCents: 0,
+          inclusiveTaxCents: 0,
+          tipCents: 0,
+          totalCents: 450,
+          appliedMenuDiscounts: []
+        }
+      }
+    } as never);
+    vi.spyOn(api.payments, 'providers').mockResolvedValue({
+      stripeSandbox: true,
+      cutluy: true,
+      cod: false
+    });
+    const createOrderSpy = vi.spyOn(api.orders, 'create');
+    const createCutluySessionSpy = vi
+      .spyOn(api.checkout, 'createCutluySession')
+      .mockResolvedValue({
+        checkoutSessionId: '22222222-2222-4222-8222-222222222222',
+        paymentId: '22222222-2222-4222-8222-222222222222',
+        cutluyPaymentId: 'PUET_SESSION_1',
+        status: 'created',
+        amountCents: 450,
+        currency: 'USD',
+        checkoutUrl: 'https://cutluy.com/pay/PUET_SESSION_1',
+        qrString:
+          '00020101021229370016abaakhppxxx@abaa010900123456752045812530384054044.505802KH5913Kampot Coffee6010Phnom Penh6304AB12'
+      });
+    vi.spyOn(api.checkout, 'getSession').mockResolvedValue({
+      session: {
+        id: '22222222-2222-4222-8222-222222222222',
+        provider: 'cutluy',
+        status: 'created',
+        amountCents: 450,
+        currency: 'USD',
+        checkoutUrl: 'https://cutluy.com/pay/PUET_SESSION_1',
+        qrString:
+          '00020101021229370016abaakhppxxx@abaa010900123456752045812530384054044.505802KH5913Kampot Coffee6010Phnom Penh6304AB12',
+        lastErrorCode: null,
+        lastErrorMessage: null,
+        orderId: null
+      },
+      order: null
+    });
+    const cancelSessionSpy = vi
+      .spyOn(api.checkout, 'cancelSession')
+      .mockResolvedValue({ ok: true });
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } }
+    });
+    render(
+      <QueryClientProvider client={qc}>
+        <PlatformProvider overrideAdapter={createWebAdapter()}>
+          <ToastProvider>
+            <MemoryRouter initialEntries={['/checkout']}>
+              <Routes>
+                <Route path="/checkout" element={<CheckoutPage />} />
+                <Route path="/cart" element={<div>Cart Route</div>} />
+              </Routes>
+            </MemoryRouter>
+          </ToastProvider>
+        </PlatformProvider>
+      </QueryClientProvider>
+    );
+
+    await expect(screen.findByLabelText(/Name for Pickup Counter/i)).resolves.toHaveValue('Dara Sok');
+    const continueBtn = screen.getByRole('button', { name: /Continue to Payment/i });
+    await waitFor(() => expect(continueBtn).toBeEnabled());
+    await user.click(continueBtn);
+
+    expect(await screen.findByText('Scan KHQR to Pay')).toBeInTheDocument();
+    expect(createCutluySessionSpy).toHaveBeenCalledTimes(1);
+    expect(createOrderSpy).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Cancel Payment' }));
+    await waitFor(() => {
+      expect(cancelSessionSpy).toHaveBeenCalledWith('22222222-2222-4222-8222-222222222222');
+      expect(screen.getByText('Cart Route')).toBeInTheDocument();
+    });
+    expect(createOrderSpy).not.toHaveBeenCalled();
+  });
 });

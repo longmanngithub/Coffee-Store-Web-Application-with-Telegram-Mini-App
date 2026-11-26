@@ -30,6 +30,7 @@ import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
+import { InlineListSkeleton, Skeleton } from '../../design-system/PageSkeletons.js';
 import { QuantityStepper } from '../../design-system/QuantityStepper.js';
 import { ReceiptPrinter } from '../../design-system/ReceiptPrinter.js';
 import { StaffPageHeader, StaffSubTabs } from '../../design-system/StaffLayoutPrimitives.js';
@@ -667,7 +668,31 @@ export function StaffPosPage() {
               </div>
             ) : null}
 
-            {menuQuery.isError ? (
+            {menuQuery.isLoading ? (
+              <div
+                role="status"
+                aria-busy="true"
+                aria-label="Loading branch menu"
+                className="grid grid-cols-2 gap-3 sm:grid-cols-3 2xl:grid-cols-4"
+              >
+                {Array.from({ length: 8 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="surface-card space-y-2.5 rounded-2xl border p-2.5"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <Skeleton className="aspect-[4/3] w-full rounded-xl" />
+                    <div className="flex items-end justify-between gap-2">
+                      <div className="flex-1 space-y-1.5">
+                        <Skeleton className="h-4 w-4/5 rounded-md" />
+                        <Skeleton className="h-3 w-1/2 rounded-md" />
+                      </div>
+                      <Skeleton className="h-11 w-11 shrink-0 rounded-xl" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : menuQuery.isError ? (
               <ErrorBanner title="Menu unavailable" message="Unable to load branch catalog." />
             ) : products.length === 0 ? (
               <EmptyState
@@ -1836,10 +1861,11 @@ function PosItemCustomizerModal({
           </div>
 
           {detailQuery.isLoading ? (
-            <div className="flex items-center gap-2 py-6 text-[0.875rem]" style={{ color: 'var(--text-secondary)' }}>
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              <span>Loading customization options…</span>
-            </div>
+            <InlineListSkeleton
+              rows={3}
+              rowHeightClass="h-14"
+              label="Loading customization options"
+            />
           ) : (
             <div className="max-h-[52vh] overflow-y-auto pr-1">
               <DrinkConfiguratorPanel

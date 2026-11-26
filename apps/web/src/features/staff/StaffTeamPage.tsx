@@ -9,7 +9,7 @@ import { Checkbox } from '../../design-system/FormControls.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { UserAvatar } from '../../design-system/MediaPlaceholders.js';
 import { PageTransition } from '../../design-system/MotionPrimitives.js';
-import { StaffSettingsSkeleton } from '../../design-system/PageSkeletons.js';
+import { StaffTeamSkeleton } from '../../design-system/PageSkeletons.js';
 import { SelectField } from '../../design-system/SelectField.js';
 import { StaffMetricCard, StaffPageHeader } from '../../design-system/StaffLayoutPrimitives.js';
 import { useToast } from '../../design-system/ToastContext.js';
@@ -163,7 +163,7 @@ export function StaffTeamPage() {
   }
 
   if (usersQuery.isLoading) {
-    return <StaffSettingsSkeleton />;
+    return <StaffTeamSkeleton />;
   }
 
   const activeCount = users.filter((u) => u.isActive).length;

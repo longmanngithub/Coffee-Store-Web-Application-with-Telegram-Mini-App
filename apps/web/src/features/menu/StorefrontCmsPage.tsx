@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Sparkles } from 'lucide-react';
 import { Link, useParams } from 'react-router';
 import { ErrorBanner } from '../../design-system/Feedback.js';
-import { LegalPageSkeleton } from '../../design-system/PageSkeletons.js';
+import { StorefrontCmsSkeleton } from '../../design-system/PageSkeletons.js';
 import { api } from '../../lib/apiClient.js';
 import { buildMerchantPath } from '../../lib/tenantPath.js';
 
@@ -18,7 +18,7 @@ export function StorefrontCmsPage() {
   });
 
   if (pageQuery.isLoading) {
-    return <LegalPageSkeleton />;
+    return <StorefrontCmsSkeleton />;
   }
 
   if (pageQuery.isError || !pageQuery.data?.page) {

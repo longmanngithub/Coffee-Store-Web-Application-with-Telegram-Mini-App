@@ -5,6 +5,7 @@ import { formatUsdCents, type CustomerDto, type CustomerFavoriteDto } from '@cof
 import { Button } from '../../design-system/Button.js';
 import { DrinkImage } from '../../design-system/DrinkImage.js';
 import { EmptyState } from '../../design-system/Feedback.js';
+import { Skeleton } from '../../design-system/PageSkeletons.js';
 import { useToast } from '../../design-system/ToastContext.js';
 import { api, ApiClientError } from '../../lib/apiClient.js';
 import { buildMerchantPath, getActiveMerchantSlug } from '../../lib/tenantPath.js';
@@ -112,10 +113,21 @@ export function SavedFavoritesSection({
 
       {favoritesQuery.isLoading ? (
         <div
-          className="surface-card rounded-2xl p-4 text-[0.875rem]"
-          style={{ color: 'var(--text-secondary)' }}
+          role="status"
+          aria-busy="true"
+          aria-label="Loading saved favorites"
+          className="grid grid-cols-1 gap-3 sm:grid-cols-2"
         >
-          Loading saved drinks…
+          {[0, 1].map((idx) => (
+            <div key={idx} className="surface-card flex items-center gap-3 rounded-2xl p-3.5">
+              <Skeleton className="h-14 w-14 shrink-0 rounded-xl" />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <Skeleton className="h-4 w-36 rounded-md" />
+                <Skeleton className="h-3.5 w-24 rounded-md" />
+              </div>
+              <Skeleton className="h-8 w-16 shrink-0 rounded-full" />
+            </div>
+          ))}
         </div>
       ) : favorites.length === 0 ? (
         <EmptyState

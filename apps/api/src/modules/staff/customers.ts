@@ -9,6 +9,7 @@ import type { AppDb } from '../../db/client.js';
 import { KAMPOT_MERCHANT_ID } from '../../db/merchantsSchema.js';
 import { authAccounts } from '../../db/schema.js';
 import { mapProviderIdsToAuthMethods } from '../../lib/auth.js';
+import { toCacheableImageUrl } from '../../lib/storage.js';
 
 interface RawAdminCustomerRow {
   id: string;
@@ -18,6 +19,7 @@ interface RawAdminCustomerRow {
   email: string | null;
   email_verified: boolean | null;
   image: string | null;
+  customer_avatar_url: string | null;
   customer_phone: string | null;
   user_phone: string | null;
   telegram_user_id: string | null;
@@ -91,12 +93,16 @@ function mapAdminCustomerRow(
   row: RawAdminCustomerRow,
   authMethods: AuthMethodType[]
 ): AdminCustomerDto {
+  const image = row.image && row.better_auth_user_id
+    ? toCacheableImageUrl(row.image, 'staff-avatar', row.better_auth_user_id)
+    : toCacheableImageUrl(row.customer_avatar_url, 'customer-avatar', row.id);
+
   return {
     id: row.id,
     displayName: row.user_name || row.display_name,
     email: row.email,
     emailVerified: Boolean(row.email_verified),
-    image: row.image,
+    image,
     phone: row.customer_phone ?? row.user_phone ?? null,
     hasWebAccount: Boolean(row.better_auth_user_id),
     hasTelegramAccount: Boolean(row.telegram_user_id),
@@ -207,6 +213,7 @@ export async function listAdminCustomers(
         u.email,
         u.email_verified,
         u.image,
+        c.avatar_url AS customer_avatar_url,
         c.phone AS customer_phone,
         u.phone AS user_phone,
         ti.provider_user_id AS telegram_user_id,
@@ -285,6 +292,7 @@ export async function getAdminCustomerById(
       u.email,
       u.email_verified,
       u.image,
+      c.avatar_url AS customer_avatar_url,
       c.phone AS customer_phone,
       u.phone AS user_phone,
       ti.provider_user_id AS telegram_user_id,

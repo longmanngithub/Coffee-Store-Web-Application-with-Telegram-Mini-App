@@ -284,11 +284,22 @@ export function registerCapacityAndKdsRoutes(
     if (countRows.length > 0) {
       const countOrderIds = Array.from(new Set(countRows.map((c) => c.orderId)));
       const openOrderRows = await db
-        .select({ id: orders.id, status: orders.status })
+        .select({
+          id: orders.id,
+          status: orders.status,
+          acceptanceStatus: orders.acceptanceStatus
+        })
         .from(orders)
         .where(inArray(orders.id, countOrderIds));
       const openOrderSet = new Set(
-        openOrderRows.filter((o) => o.status !== 'canceled' && o.status !== 'completed').map((o) => o.id)
+        openOrderRows
+          .filter(
+            (o) =>
+              o.status !== 'canceled' &&
+              o.status !== 'completed' &&
+              (o.status !== 'pending_payment' || o.acceptanceStatus === 'accepted')
+          )
+          .map((o) => o.id)
       );
       for (const c of countRows) {
         if (!openOrderSet.has(c.orderId)) continue;
@@ -319,7 +330,8 @@ export function registerCapacityAndKdsRoutes(
         .select({
           id: orders.id,
           orderNumber: orders.orderNumber,
-          status: orders.status
+          status: orders.status,
+          acceptanceStatus: orders.acceptanceStatus
         })
         .from(orders)
         .where(inArray(orders.id, orderIds)),
@@ -340,7 +352,12 @@ export function registerCapacityAndKdsRoutes(
     const tickets: KdsStationTicketDto[] = rows
       .filter((r) => {
         const ord = orderMap.get(r.orderId);
-        return ord && ord.status !== 'canceled' && ord.status !== 'completed';
+        return (
+          ord &&
+          ord.status !== 'canceled' &&
+          ord.status !== 'completed' &&
+          (ord.status !== 'pending_payment' || ord.acceptanceStatus === 'accepted')
+        );
       })
       .map((r) => {
         const ord = orderMap.get(r.orderId)!;

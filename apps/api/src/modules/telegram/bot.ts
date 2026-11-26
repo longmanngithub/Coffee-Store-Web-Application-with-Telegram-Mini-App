@@ -8,6 +8,7 @@ import {
   redeemLinkCodeFromTelegramBot,
   saveTelegramVerifiedPhone
 } from '../auth/linking.js';
+import { fetchTelegramBotProfilePhotoDataUrl } from '../auth/profilePicture.js';
 import {
   loadPickupLocations,
   loadProductSummaries,
@@ -116,6 +117,7 @@ export interface TelegramBotClient {
   setMyCommands(commands: readonly TelegramBotCommand[]): Promise<void>;
   setWebhook(url: string, secretToken?: string): Promise<void>;
   setChatMenuButton(params: { text: string; url: string }): Promise<void>;
+  getUserProfilePhotoDataUrl?(telegramUserId: string): Promise<string | null>;
 }
 
 export class DefaultTelegramBotClient implements TelegramBotClient {
@@ -199,6 +201,13 @@ export class DefaultTelegramBotClient implements TelegramBotClient {
     if (!ok) {
       throw new Error('Telegram setChatMenuButton failed.');
     }
+  }
+
+  async getUserProfilePhotoDataUrl(telegramUserId: string): Promise<string | null> {
+    return fetchTelegramBotProfilePhotoDataUrl({
+      telegramUserId,
+      botToken: this.botToken
+    });
   }
 }
 
@@ -884,13 +893,17 @@ export async function handleTelegramUpdate(
       const rawToken = data.slice('tg_login_approve:'.length).trim();
       await botClient.answerCallbackQuery(cq.id, 'Verifying sign-in…');
       try {
+        const photoUrl = botClient.getUserProfilePhotoDataUrl
+          ? await botClient.getUserProfilePhotoDataUrl(telegramUserId).catch(() => null)
+          : null;
         const result = await approveTelegramWebLoginToken(db, {
           rawToken,
           telegramUser: {
             id: cq.from.id,
             firstName: cq.from.first_name,
             lastName: cq.from.last_name,
-            username: cq.from.username
+            username: cq.from.username,
+            photoUrl
           }
         });
 

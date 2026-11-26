@@ -1,4 +1,4 @@
-import { Check, Flame, Minus, Plus, Snowflake } from 'lucide-react';
+import { Check, Flame, Lock, Minus, Plus, Snowflake } from 'lucide-react';
 import {
   formatUsdDelta,
   type AllergenTag,
@@ -357,11 +357,28 @@ function CupSizeGraphic({
   );
 }
 
+function GroupLockBadge() {
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+      style={{
+        backgroundColor: 'var(--bg-subtle)',
+        color: 'var(--text-secondary)'
+      }}
+    >
+      <Lock className="h-3 w-3" aria-hidden="true" />
+      <span>Locked by recipe</span>
+    </span>
+  );
+}
+
 export function DrinkConfiguratorPanel({
   visibleGroups,
   selections,
   optionQuantities,
   optionLimitsByValueId,
+  lockedGroupIds,
+  disableNote = false,
   note,
   onOptionClick,
   onOptionQuantityChange,
@@ -373,6 +390,8 @@ export function DrinkConfiguratorPanel({
   selections: Map<string, string[]>;
   optionQuantities: Map<string, number>;
   optionLimitsByValueId?: Map<string, number>;
+  lockedGroupIds?: ReadonlySet<string>;
+  disableNote?: boolean;
   note: string;
   onOptionClick: (group: OptionGroupDto, valueId: string) => void;
   onOptionQuantityChange: (optionValueId: string, delta: number, maxQty: number) => void;
@@ -384,20 +403,22 @@ export function DrinkConfiguratorPanel({
     <div className="space-y-6">
       {visibleGroups.map((group) => {
         const chosenIds = selections.get(group.id) ?? [];
+        const isGroupLocked = Boolean(lockedGroupIds?.has(group.id));
 
         if (group.code === 'temperature') {
           return (
             <fieldset key={group.id} className="animate-section-reveal space-y-2.5">
-              <legend className="flex items-baseline gap-2">
+              <legend className="flex flex-wrap items-center gap-2">
                 <span className="text-[1rem] font-bold tracking-tight">{group.name}</span>
                 <span className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
                   Choose 1
                 </span>
+                {isGroupLocked ? <GroupLockBadge /> : null}
               </legend>
               <div className="grid grid-cols-2 gap-3">
                 {group.values.map((val) => {
                   const active = chosenIds.includes(val.id);
-                  const disabled = !val.isAvailable;
+                  const disabled = !val.isAvailable || isGroupLocked;
                   const isIcedVal = val.code === 'iced';
                   return (
                     <button
@@ -430,7 +451,7 @@ export function DrinkConfiguratorPanel({
         if (group.code === 'size') {
           return (
             <fieldset key={group.id} className="animate-section-reveal space-y-3">
-              <legend className="flex items-baseline gap-2">
+              <legend className="flex flex-wrap items-center gap-2">
                 <span className="text-[1rem] font-bold tracking-tight">{group.name}</span>
                 <span
                   className="text-[0.8125rem] font-normal"
@@ -438,12 +459,14 @@ export function DrinkConfiguratorPanel({
                 >
                   Choose 1
                 </span>
+                {isGroupLocked ? <GroupLockBadge /> : null}
               </legend>
 
               <div className="grid grid-cols-2 gap-3 sm:flex sm:flex-wrap sm:items-stretch">
                 {group.values.map((val) => {
                   const active = chosenIds.includes(val.id);
-                  const disabled = !val.isAvailable;
+                  const isSoldOut = !val.isAvailable;
+                  const disabled = isSoldOut || isGroupLocked;
                   return (
                     <button
                       key={val.id}
@@ -475,7 +498,7 @@ export function DrinkConfiguratorPanel({
                         >
                           {val.priceDeltaCents > 0 ? formatUsdDelta(val.priceDeltaCents) : 'Included'}
                         </div>
-                        {disabled ? (
+                        {isSoldOut ? (
                           <div
                             className="text-[0.6875rem] font-medium"
                             style={{ color: 'var(--signal-danger)' }}
@@ -495,16 +518,17 @@ export function DrinkConfiguratorPanel({
         if (group.code === 'ice_level') {
           return (
             <fieldset key={group.id} className="animate-section-reveal space-y-2.5">
-              <legend className="flex items-baseline gap-2">
+              <legend className="flex flex-wrap items-center gap-2">
                 <span className="text-[1rem] font-bold tracking-tight">{group.name}</span>
                 <span className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
                   Choose 1
                 </span>
+                {isGroupLocked ? <GroupLockBadge /> : null}
               </legend>
               <div className="grid grid-cols-3 gap-2.5">
                 {group.values.map((val) => {
                   const active = chosenIds.includes(val.id);
-                  const disabled = !val.isAvailable;
+                  const disabled = !val.isAvailable || isGroupLocked;
                   const cubes = getIceCubesCount(val.code, val.label);
                   return (
                     <button
@@ -553,16 +577,17 @@ export function DrinkConfiguratorPanel({
         if (group.code === 'sweetness') {
           return (
             <fieldset key={group.id} className="animate-section-reveal space-y-2.5">
-              <legend className="flex items-baseline gap-2">
+              <legend className="flex flex-wrap items-center gap-2">
                 <span className="text-[1rem] font-bold tracking-tight">{group.name}</span>
                 <span className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
                   {group.isRequired ? 'Choose 1' : 'Optional'}
                 </span>
+                {isGroupLocked ? <GroupLockBadge /> : null}
               </legend>
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                 {group.values.map((val) => {
                   const active = chosenIds.includes(val.id);
-                  const disabled = !val.isAvailable;
+                  const disabled = !val.isAvailable || isGroupLocked;
                   const dots = getSweetnessDots(val.code, val.label);
                   return (
                     <button
@@ -608,7 +633,7 @@ export function DrinkConfiguratorPanel({
         const isMulti = group.selectionType === 'multi';
         return (
           <fieldset key={group.id} className="animate-section-reveal space-y-2.5">
-            <legend className="flex items-baseline gap-2">
+            <legend className="flex flex-wrap items-center gap-2">
               <span className="text-[1rem] font-bold tracking-tight">{group.name}</span>
               <span
                 className="text-[0.8125rem] font-normal"
@@ -620,6 +645,7 @@ export function DrinkConfiguratorPanel({
                     ? 'Choose 1'
                     : 'Optional'}
               </span>
+              {isGroupLocked ? <GroupLockBadge /> : null}
             </legend>
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -634,12 +660,13 @@ export function DrinkConfiguratorPanel({
                         : (val.maxQuantity ?? 1)
                     )
                   : 1;
-                const disabled = !val.isAvailable || optionServerMax === 0;
+                const isSoldOut = !val.isAvailable || optionServerMax === 0;
+                const disabled = isSoldOut || isGroupLocked;
                 const milkTag = group.code === 'milk' ? getMilkTypeTag(val.code) : null;
                 const optionQty = active
                   ? Math.max(1, Math.min(maxQty, optionQuantities.get(val.id) ?? 1))
                   : 1;
-                const showMultiQtyStepper = isMulti && active && maxQty > 1;
+                const showMultiQtyStepper = isMulti && active && maxQty > 1 && !isGroupLocked;
 
                 return (
                   <div key={val.id} className="flex items-stretch gap-2">
@@ -693,7 +720,7 @@ export function DrinkConfiguratorPanel({
                             }}
                           >
                             {val.label}
-                            {disabled ? (
+                            {isSoldOut ? (
                               <span
                                 className="ml-1.5 text-[0.75rem]"
                                 style={{ color: 'var(--signal-danger)' }}
@@ -804,10 +831,11 @@ export function DrinkConfiguratorPanel({
           id={noteInputId}
           rows={2}
           maxLength={200}
+          disabled={disableNote}
           value={note}
           onChange={(e) => onNoteChange(e.target.value)}
           placeholder={notePlaceholder}
-          className="w-full rounded-2xl p-3.5 text-[0.9375rem]"
+          className="w-full rounded-2xl p-3.5 text-[0.9375rem] disabled:opacity-60 disabled:cursor-not-allowed"
           style={{
             backgroundColor: 'var(--bg-subtle)',
             color: 'var(--text-primary)'

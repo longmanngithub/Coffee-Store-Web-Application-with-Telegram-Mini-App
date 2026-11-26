@@ -8,6 +8,9 @@ import type {
   AdminCustomerDetailResponseDto,
   AdminCustomersListResponseDto,
   CartDto,
+  CheckoutCutluySessionResponseDto,
+  CheckoutSessionStatusDto,
+  CheckoutStripeSessionResponseDto,
   CustomerDto,
   CutluyPaymentResponseDto,
   CutluyUsageDto,
@@ -460,6 +463,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
         order_status_events,
         cutluy_webhook_events,
         stripe_webhook_events,
+        checkout_payment_sessions,
         payments,
         order_item_options,
         order_items,
@@ -2864,5 +2868,444 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     });
     expect(fetchedSecond.statusCode).toBe(200);
     expect(fetchedSecond.json().order.status).toBe('paid');
+  });
+
+  it('withholds order creation and KDS visibility until payment completes via /api/checkout/* sessions', async () => {
+    const signUpRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-up/email',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+      payload: {
+        email: 'prepay.guard@example.com',
+        password: 'PrepayGuard#2026!',
+        name: 'Prepay Guard'
+      }
+    });
+    expect(signUpRes.statusCode).toBe(200);
+    const custCookie = extractCookieHeader(signUpRes.headers['set-cookie']);
+
+    const { cookie: staffCookie } = await signInWithBetterAuth(
+      app,
+      env.SEED_STAFF_EMAIL,
+      env.SEED_STAFF_PASSWORD
+    );
+
+    const menuRes = await app.inject({ method: 'GET', url: '/api/menu' });
+    const menu = menuRes.json() as MenuResponseDto;
+    const latteSummary = menu.products.find((p) => p.slug === 'caffe-latte')!;
+    const detail = (
+      await app.inject({ method: 'GET', url: `/api/menu/${latteSummary.slug}` })
+    ).json().product as ProductDetailDto;
+    const reqOpts = detail.optionGroups
+      .filter((g) => g.isRequired && !g.onlyWhenIced)
+      .map((g) => g.defaultOptionValueId ?? g.values[0]!.id);
+
+    const addCartRes = await app.inject({
+      method: 'POST',
+      url: '/api/cart/items',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+      payload: { productId: detail.id, quantity: 1, optionValueIds: reqOpts }
+    });
+    expect(addCartRes.statusCode).toBe(201);
+
+    // 1. Start Stripe checkout session -> 0 orders & 0 KDS tickets should exist
+    const stripeSessRes = await app.inject({
+      method: 'POST',
+      url: '/api/checkout/stripe-session',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+      payload: {
+        pickupName: 'Prepay Guard',
+        contactPhone: '+855 12 800 901',
+        pickupLocationId: menu.locations[0]!.id
+      }
+    });
+    expect(stripeSessRes.statusCode).toBe(200);
+    const stripeSess = stripeSessRes.json() as CheckoutStripeSessionResponseDto;
+    expect(stripeSess.checkoutSessionId).toBeTruthy();
+
+    const ordersCountAfterInit = await db.execute<{ cnt: number }>(
+      sql`SELECT count(*)::int AS cnt FROM orders`
+    );
+    expect(ordersCountAfterInit.rows[0]!.cnt).toBe(0);
+
+    const kdsTicketsRes = await app.inject({
+      method: 'GET',
+      url: '/api/staff/kds/tickets',
+      headers: { host: 'localhost:5173', cookie: staffCookie }
+    });
+    expect(kdsTicketsRes.statusCode).toBe(200);
+    expect(kdsTicketsRes.json().tickets).toHaveLength(0);
+
+    // Confirming while unpaid leaves 0 orders
+    const unconfirmedStripe = await app.inject({
+      method: 'POST',
+      url: `/api/checkout/sessions/${stripeSess.checkoutSessionId}/stripe-confirm`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+      payload: {}
+    });
+    expect(unconfirmedStripe.statusCode).toBe(200);
+    expect(unconfirmedStripe.json()).toEqual({ confirmed: false, order: null });
+    expect((await db.execute<{ cnt: number }>(sql`SELECT count(*)::int AS cnt FROM orders`)).rows[0]!.cnt).toBe(0);
+
+    // Canceling unpaid Stripe session keeps 0 orders and keeps cart items intact
+    const cancelStripeSess = await app.inject({
+      method: 'POST',
+      url: `/api/checkout/sessions/${stripeSess.checkoutSessionId}/cancel`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie }
+    });
+    expect(cancelStripeSess.statusCode).toBe(200);
+    expect((await db.execute<{ cnt: number }>(sql`SELECT count(*)::int AS cnt FROM orders`)).rows[0]!.cnt).toBe(0);
+
+    // 2. Start CutLuy session -> payment.scanned leaves 0 orders; payment.completed materializes paid order
+    const cutluySessRes = await app.inject({
+      method: 'POST',
+      url: '/api/checkout/cutluy-session',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+      payload: {
+        pickupName: 'Prepay Guard',
+        contactPhone: '+855 12 800 901',
+        pickupLocationId: menu.locations[0]!.id
+      }
+    });
+    expect(cutluySessRes.statusCode).toBe(200);
+    const cutluySess = cutluySessRes.json() as CheckoutCutluySessionResponseDto;
+    expect((await db.execute<{ cnt: number }>(sql`SELECT count(*)::int AS cnt FROM orders`)).rows[0]!.cnt).toBe(0);
+
+    const scannedWebhook = cutluyGateway.buildSignedWebhook({
+      eventId: 'evt_prepay_scanned_1',
+      type: 'payment.scanned',
+      payment: {
+        id: cutluySess.cutluyPaymentId,
+        status: 'scanned',
+        amount: (cutluySess.amountCents / 100).toFixed(2)
+      }
+    });
+    const scannedRes = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/cutluy',
+      headers: {
+        'content-type': 'application/json',
+        'x-cutluy-event': scannedWebhook.eventHeader,
+        'x-cutluy-signature': scannedWebhook.signatureHeader
+      },
+      payload: scannedWebhook.payload
+    });
+    expect(scannedRes.statusCode).toBe(200);
+    expect((await db.execute<{ cnt: number }>(sql`SELECT count(*)::int AS cnt FROM orders`)).rows[0]!.cnt).toBe(0);
+
+    const statusAfterScan = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/checkout/sessions/${cutluySess.checkoutSessionId}`,
+        headers: { host: 'localhost:5173', cookie: custCookie }
+      })
+    ).json() as CheckoutSessionStatusDto;
+    expect(statusAfterScan.session.status).toBe('scanned');
+    expect(statusAfterScan.order).toBeNull();
+
+    const paidWebhook = cutluyGateway.buildSignedWebhook({
+      eventId: 'evt_prepay_paid_1',
+      type: 'payment.completed',
+      payment: {
+        id: cutluySess.cutluyPaymentId,
+        status: 'paid',
+        amount: (cutluySess.amountCents / 100).toFixed(2)
+      }
+    });
+    const paidRes = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/cutluy',
+      headers: {
+        'content-type': 'application/json',
+        'x-cutluy-event': paidWebhook.eventHeader,
+        'x-cutluy-signature': paidWebhook.signatureHeader
+      },
+      payload: paidWebhook.payload
+    });
+    expect(paidRes.statusCode).toBe(200);
+
+    const statusAfterPaid = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/checkout/sessions/${cutluySess.checkoutSessionId}`,
+        headers: { host: 'localhost:5173', cookie: custCookie }
+      })
+    ).json() as CheckoutSessionStatusDto;
+    expect(statusAfterPaid.session.status).toBe('completed');
+    expect(statusAfterPaid.order?.status).toBe('paid');
+
+    // Cart was cleared only once paid order materialized, and KDS now shows the paid order's ticket
+    const cartAfterPaid = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/cart',
+        headers: { host: 'localhost:5173', cookie: custCookie }
+      })
+    ).json() as { cart: CartDto };
+    expect(cartAfterPaid.cart.items).toHaveLength(0);
+
+    const kdsAfterPaid = await app.inject({
+      method: 'GET',
+      url: '/api/staff/kds/tickets',
+      headers: { host: 'localhost:5173', cookie: staffCookie }
+    });
+    expect(kdsAfterPaid.statusCode).toBe(200);
+    expect(kdsAfterPaid.json().tickets.some((t: { orderId: string }) => t.orderId === statusAfterPaid.order!.id)).toBe(true);
+
+    // 3. Stripe checkout session materializes on /stripe-confirm only once paid, and legacy pending_payment stays off KDS
+    await app.inject({
+      method: 'POST',
+      url: '/api/cart/items',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+      payload: { productId: detail.id, quantity: 1, optionValueIds: reqOpts }
+    });
+    const stripeSess2Res = await app.inject({
+      method: 'POST',
+      url: '/api/checkout/stripe-session',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+      payload: {
+        pickupName: 'Prepay Stripe',
+        contactPhone: '+855 12 800 902',
+        pickupLocationId: menu.locations[0]!.id
+      }
+    });
+    expect(stripeSess2Res.statusCode).toBe(200);
+    const stripeSess2 = stripeSess2Res.json() as CheckoutStripeSessionResponseDto;
+    const storedSess2 = stripeGateway.sessions.get(stripeSess2.sessionId)!;
+    stripeGateway.sessions.set(stripeSess2.sessionId, {
+      ...storedSess2,
+      status: 'complete',
+      paymentStatus: 'paid',
+      paymentIntentId: 'pi_prepay_confirmed_2'
+    });
+    const confirm2 = await app.inject({
+      method: 'POST',
+      url: `/api/checkout/sessions/${stripeSess2.checkoutSessionId}/stripe-confirm`,
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+      payload: {}
+    });
+    expect(confirm2.statusCode).toBe(200);
+    expect(confirm2.json()).toMatchObject({
+      confirmed: true,
+      order: { status: 'paid' }
+    });
+
+    // Legacy POST /api/orders (pending_payment) must NOT appear on KDS tickets
+    await app.inject({
+      method: 'POST',
+      url: '/api/cart/items',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+      payload: { productId: detail.id, quantity: 1, optionValueIds: reqOpts }
+    });
+    const legacyPendingRes = await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: custCookie },
+      payload: {
+        pickupName: 'Legacy Pending',
+        contactPhone: '+855 12 800 903',
+        pickupLocationId: menu.locations[0]!.id
+      }
+    });
+    expect(legacyPendingRes.statusCode).toBe(201);
+    const legacyPendingId = legacyPendingRes.json().order.id as string;
+    const kdsWithLegacyPending = await app.inject({
+      method: 'GET',
+      url: '/api/staff/kds/tickets',
+      headers: { host: 'localhost:5173', cookie: staffCookie }
+    });
+    expect(
+      kdsWithLegacyPending.json().tickets.some((t: { orderId: string }) => t.orderId === legacyPendingId)
+    ).toBe(false);
+  });
+
+  it('queries third-party profile pictures for Google/Facebook/Telegram logins while blocking local email/password sign-up accounts', async () => {
+    const appWithThirdPartyMock = await buildApp({
+      env,
+      db,
+      stripeGateway,
+      cutluyGateway,
+      telegramNotifier,
+      emailSender,
+      enableRateLimit: false,
+      logger: false,
+      thirdPartyPictureDeps: {
+        fetchImpl: (async (url: string | URL) => {
+          const s = String(url);
+          if (s.includes('googleapis.com')) {
+            return new Response(
+              JSON.stringify({ picture: 'https://lh3.googleusercontent.com/a/oauth-avatar-v2' }),
+              { status: 200 }
+            );
+          }
+          if (s.includes('lh3.googleusercontent.com')) {
+            return new Response(Buffer.from([0x89, 0x50, 0x4e, 0x47]), {
+              status: 200,
+              headers: { 'content-type': 'image/png' }
+            });
+          }
+          return new Response('{}', { status: 404 });
+        }) as unknown as typeof fetch,
+        getTelegramPhotoDataUrl: async () =>
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+      }
+    });
+
+    try {
+      // 1. Local email + password sign-up never sets or queries a third-party profile picture
+      const localSignUp = await appWithThirdPartyMock.inject({
+        method: 'POST',
+        url: '/api/auth/sign-up/email',
+        headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+        payload: {
+          email: 'local.only@example.com',
+          password: 'LocalOnlyPass#2026',
+          name: 'Local Signup User',
+          image: 'https://evil.example/injected-avatar.png'
+        }
+      });
+      expect(localSignUp.statusCode).toBe(200);
+      const localCookie = extractCookieHeader(localSignUp.headers['set-cookie']);
+
+      const localMe = await appWithThirdPartyMock.inject({
+        method: 'GET',
+        url: '/api/auth/me',
+        headers: { host: 'localhost:5173', cookie: localCookie }
+      });
+      expect(localMe.statusCode).toBe(200);
+      expect(localMe.json().customer.image).toBeNull();
+      expect(localMe.json().customer.authMethods).toEqual(['email']);
+
+      const localQueryGet = await appWithThirdPartyMock.inject({
+        method: 'GET',
+        url: '/api/auth/profile/third-party-picture',
+        headers: { host: 'localhost:5173', cookie: localCookie }
+      });
+      expect(localQueryGet.statusCode).toBe(400);
+      expect(localQueryGet.json().error.code).toBe('THIRD_PARTY_AUTH_REQUIRED');
+
+      const localQueryPost = await appWithThirdPartyMock.inject({
+        method: 'POST',
+        url: '/api/auth/profile/third-party-picture',
+        headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: localCookie },
+        payload: {}
+      });
+      expect(localQueryPost.statusCode).toBe(400);
+      expect(localQueryPost.json().error.code).toBe('THIRD_PARTY_AUTH_REQUIRED');
+
+      // 2. Guest checkout sessions cannot query third-party profile pictures either
+      const guestRes = await appWithThirdPartyMock.inject({
+        method: 'POST',
+        url: '/api/auth/guest',
+        headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+        payload: { displayName: 'Guest Tester' }
+      });
+      expect(guestRes.statusCode).toBe(201);
+      const guestCookie = extractCookieHeader(guestRes.headers['set-cookie']);
+      const guestQuery = await appWithThirdPartyMock.inject({
+        method: 'GET',
+        url: '/api/auth/profile/third-party-picture',
+        headers: { host: 'localhost:5173', cookie: guestCookie }
+      });
+      expect(guestQuery.statusCode).toBe(400);
+      expect(guestQuery.json().error.code).toBe('THIRD_PARTY_AUTH_REQUIRED');
+
+      // 3. Telegram Mini App login extracts verified photo_url and allows querying/syncing Telegram photo
+      const nowSec = Math.floor(Date.now() / 1000);
+      const tgInit = signTelegramInitData(
+        {
+          auth_date: String(nowSec),
+          user: JSON.stringify({
+            id: 55112233,
+            first_name: 'Nadia',
+            username: 'nadia_tg',
+            photo_url: 'https://t.me/i/userpic/320/nadia.jpg',
+            allows_write_to_pm: true
+          })
+        },
+        env.TELEGRAM_BOT_TOKEN
+      );
+      const tgVerifyRes = await appWithThirdPartyMock.inject({
+        method: 'POST',
+        url: '/api/auth/telegram/verify',
+        headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+        payload: { initData: tgInit }
+      });
+      expect(tgVerifyRes.statusCode).toBe(200);
+      expect(tgVerifyRes.json().customer.image).toBe('https://t.me/i/userpic/320/nadia.jpg');
+      const tgBearer = tgVerifyRes.json().sessionToken as string;
+
+      const tgPictureSync = await appWithThirdPartyMock.inject({
+        method: 'POST',
+        url: '/api/auth/profile/third-party-picture',
+        headers: { authorization: `Bearer ${tgBearer}` },
+        payload: { provider: 'telegram' }
+      });
+      expect(tgPictureSync.statusCode).toBe(200);
+      expect(tgPictureSync.json().provider).toBe('telegram');
+      expect(tgPictureSync.json().customer.image).toMatch(/^\/api\/media\/inline\/customer-avatar\//);
+
+      // 4. Google third-party login user can query and sync their Google profile picture
+      const googleUserSignUp = await appWithThirdPartyMock.inject({
+        method: 'POST',
+        url: '/api/auth/sign-up/email',
+        headers: { host: 'localhost:5173', origin: 'http://localhost:5173' },
+        payload: {
+          email: 'oauth.google@example.com',
+          password: 'GoogleUser#2026!',
+          name: 'OAuth Google User'
+        }
+      });
+      expect(googleUserSignUp.statusCode).toBe(200);
+      const googleCookie = extractCookieHeader(googleUserSignUp.headers['set-cookie']);
+      const googleCustomerId = (
+        await appWithThirdPartyMock.inject({
+          method: 'GET',
+          url: '/api/auth/me',
+          headers: { host: 'localhost:5173', cookie: googleCookie }
+        })
+      ).json().customer.id as string;
+
+      const baUserRow = await db.execute<{ better_auth_user_id: string }>(
+        sql`SELECT better_auth_user_id FROM customers WHERE id = ${googleCustomerId}::uuid`
+      );
+      const baUserId = baUserRow.rows[0]!.better_auth_user_id;
+      await db.execute(sql`
+        INSERT INTO auth_accounts (id, account_id, provider_id, user_id, access_token)
+        VALUES ('acc_google_test_1', 'goog_sub_123', 'google', ${baUserId}, 'mock-google-token')
+      `);
+
+      const googleGetRes = await appWithThirdPartyMock.inject({
+        method: 'GET',
+        url: '/api/auth/profile/third-party-picture?provider=google',
+        headers: { host: 'localhost:5173', cookie: googleCookie }
+      });
+      expect(googleGetRes.statusCode).toBe(200);
+      expect(googleGetRes.json()).toEqual({
+        provider: 'google',
+        imageUrl: 'https://lh3.googleusercontent.com/a/oauth-avatar-v2'
+      });
+
+      const googlePostRes = await appWithThirdPartyMock.inject({
+        method: 'POST',
+        url: '/api/auth/profile/third-party-picture',
+        headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: googleCookie },
+        payload: { provider: 'google' }
+      });
+      expect(googlePostRes.statusCode).toBe(200);
+      expect(googlePostRes.json().customer.image).toBe(
+        'https://lh3.googleusercontent.com/a/oauth-avatar-v2'
+      );
+
+      const googleAvatarProxy = await appWithThirdPartyMock.inject({
+        method: 'GET',
+        url: '/api/auth/profile/avatar',
+        headers: { host: 'localhost:5173', cookie: googleCookie }
+      });
+      expect(googleAvatarProxy.statusCode).toBe(200);
+      expect(googleAvatarProxy.headers['content-type']).toBe('image/png');
+    } finally {
+      await appWithThirdPartyMock.close();
+    }
   });
 });

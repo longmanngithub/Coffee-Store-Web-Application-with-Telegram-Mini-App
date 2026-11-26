@@ -1,7 +1,12 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type Stripe from 'stripe';
+import { z } from 'zod';
 import type {
+  CheckoutCutluySessionResponseDto,
+  CheckoutSessionStatusDto,
+  CheckoutStripeSessionResponseDto,
   CutluyPaymentResponseDto,
   CutluyUsageDto,
   PaymentIntentResponseDto,
@@ -12,6 +17,7 @@ import type {
 import {
   confirmCodOrderSchema,
   correctOrderPaymentSchema,
+  createOrderSchema,
   recordManualPaymentSchema,
   verifyOrderPaymentSchema
 } from '@coffee/shared';
@@ -21,6 +27,7 @@ import {
   authUsers,
   cartItems,
   carts,
+  checkoutPaymentSessions,
   customers,
   cutluyWebhookEvents,
   orders,
@@ -39,7 +46,12 @@ import { kdsOrderItemTickets } from '../../db/operationsPosSchema.js';
 import { paymentVerifications } from '../../db/platformTenancySchema.js';
 import { createPendingAssignmentForOrder } from '../delivery/dispatchService.js';
 import { enqueueOrderStatusNotifications } from '../notifications/orderNotificationOutbox.js';
-import { ensureOrderReceiptSnapshot } from '../orders/operations.js';
+import {
+  insertOrderFromPreparedData,
+  materializeCheckoutSessionOrderInTx,
+  prepareValidatedCheckoutSnapshot
+} from '../orders/checkoutService.js';
+import { ensureOrderOperationalArtifacts, ensureOrderReceiptSnapshot } from '../orders/operations.js';
 import { loadOrderDtoById, type DbOrTx } from '../orders/queries.js';
 import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
 import { finalizePassAndLoyaltyForOrderMilestone, releaseOrderLoyaltyAndPass } from '../loyalty/service.js';
@@ -101,6 +113,10 @@ const ACTIVE_LOCAL_PAYMENT_STATUSES = new Set<PaymentStatus>([
 
 const ORDER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const confirmCheckoutCodSchema = createOrderSchema.extend({
+  note: z.string().trim().max(240).optional()
+});
+
 async function findStripePaymentRowForIntent(
   tx: DbOrTx,
   pi: Stripe.PaymentIntent
@@ -123,6 +139,70 @@ async function findStripePaymentRowForIntent(
       .orderBy(desc(payments.createdAt))
       .limit(1);
     return byOrderId;
+  }
+
+  return undefined;
+}
+
+async function findStripeCheckoutSessionRowForIntent(
+  tx: DbOrTx,
+  pi: Stripe.PaymentIntent
+): Promise<typeof checkoutPaymentSessions.$inferSelect | undefined> {
+  const [byIntentId] = await tx
+    .select()
+    .from(checkoutPaymentSessions)
+    .where(eq(checkoutPaymentSessions.stripePaymentIntentId, pi.id))
+    .limit(1);
+  if (byIntentId) {
+    return byIntentId;
+  }
+
+  const metadataCheckoutSessionId = pi.metadata?.checkoutSessionId?.trim();
+  if (metadataCheckoutSessionId && ORDER_UUID_RE.test(metadataCheckoutSessionId)) {
+    const [bySessionId] = await tx
+      .select()
+      .from(checkoutPaymentSessions)
+      .where(eq(checkoutPaymentSessions.id, metadataCheckoutSessionId))
+      .limit(1);
+    return bySessionId;
+  }
+
+  return undefined;
+}
+
+async function findStripeCheckoutSessionRowForCheckoutSession(
+  tx: DbOrTx,
+  session: Stripe.Checkout.Session,
+  piId: string | null
+): Promise<typeof checkoutPaymentSessions.$inferSelect | undefined> {
+  const [byStripeSession] = await tx
+    .select()
+    .from(checkoutPaymentSessions)
+    .where(eq(checkoutPaymentSessions.stripeSessionId, session.id))
+    .limit(1);
+  if (byStripeSession) {
+    return byStripeSession;
+  }
+
+  if (piId) {
+    const [byIntent] = await tx
+      .select()
+      .from(checkoutPaymentSessions)
+      .where(eq(checkoutPaymentSessions.stripePaymentIntentId, piId))
+      .limit(1);
+    if (byIntent) {
+      return byIntent;
+    }
+  }
+
+  const metadataCheckoutSessionId = session.metadata?.checkoutSessionId?.trim();
+  if (metadataCheckoutSessionId && ORDER_UUID_RE.test(metadataCheckoutSessionId)) {
+    const [byCheckoutId] = await tx
+      .select()
+      .from(checkoutPaymentSessions)
+      .where(eq(checkoutPaymentSessions.id, metadataCheckoutSessionId))
+      .limit(1);
+    return byCheckoutId;
   }
 
   return undefined;
@@ -235,6 +315,11 @@ async function finalizeStripePaidOrderInTx(
   if (customerCart) {
     await tx.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
   }
+
+  await ensureOrderOperationalArtifacts(tx, {
+    merchantId: updatedOrder.merchantId,
+    orderId: updatedOrder.id
+  });
 
   await ensureOrderReceiptSnapshot(tx, {
     merchantId: updatedOrder.merchantId,
@@ -409,6 +494,18 @@ export function registerPaymentRoutes(
         await tx.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
       }
 
+      await ensureOrderOperationalArtifacts(tx, {
+        merchantId: lockedOrder.merchantId,
+        orderId: lockedOrder.id
+      });
+
+      await ensureOrderReceiptSnapshot(tx, {
+        merchantId: lockedOrder.merchantId,
+        orderId: lockedOrder.id,
+        documentType: 'receipt',
+        issuedByUserId: null
+      });
+
       if (lockedOrder.pickupLocationId) {
         await createPendingAssignmentForOrder(tx, {
           merchantId: lockedOrder.merchantId,
@@ -456,6 +553,537 @@ export function registerPaymentRoutes(
     const dto = await loadOrderDtoById(db, updated.id, true, merchant.merchantId, true);
     return { order: dto };
   });
+
+  fastify.post('/api/checkout/cod', async (request, reply) => {
+    const auth = await authenticateCustomer(request);
+    const merchant = await requireActiveMerchant(db, request, reply);
+    if (!merchant) return;
+    const body = parseBody(confirmCheckoutCodSchema, request.body);
+
+    const { note, ...orderInput } = body;
+    let realtimeNotice: {
+      merchantId: string;
+      pickupLocationId: string | null;
+      orderId: string;
+      orderNumber: string;
+      customerId: string;
+      updatedAt: string;
+    } | null = null;
+
+    const created = await db.transaction(async (tx) => {
+      const now = new Date();
+      const snapshot = await prepareValidatedCheckoutSnapshot(tx, {
+        merchant,
+        auth,
+        body: orderInput,
+        env,
+        now
+      });
+
+      if (snapshot.fulfillmentMode !== 'delivery') {
+        throw badRequest(
+          'COD_DELIVERY_ONLY',
+          'Cash on Delivery is only available for delivery orders.'
+        );
+      }
+
+      const insertedOrder = await insertOrderFromPreparedData(tx, {
+        snapshot,
+        status: 'paid',
+        verificationStatus: 'unverified',
+        providerEvidenceStatus: 'none',
+        paidAt: null,
+        verifiedAt: null,
+        isCod: true,
+        codNote: note ?? null,
+        statusEventActorType: 'customer',
+        statusEventActorId: auth.customerId,
+        statusEventNote: `Cash on Delivery confirmed ($${(snapshot.totalCents / 100).toFixed(2)} to collect on delivery)`,
+        allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
+        createOperationalArtifacts: true,
+        finalizePaidLoyaltyMilestone: false,
+        now
+      });
+
+      if (insertedOrder.totalCents > 0) {
+        await tx.insert(payments).values({
+          merchantId: insertedOrder.merchantId,
+          orderId: insertedOrder.id,
+          provider: 'cod',
+          idempotencyKey: `order:${insertedOrder.id}:cod`,
+          amountCents: insertedOrder.totalCents,
+          currency: insertedOrder.currency.trim() || 'USD',
+          status: 'processing',
+          paymentClassification: 'real_external',
+          verificationStatus: 'unverified',
+          providerEvidenceStatus: 'none',
+          externalReference: `COD-${insertedOrder.orderNumber}`
+        });
+      }
+
+      await enqueueOrderStatusNotifications(tx, {
+        merchantId: insertedOrder.merchantId,
+        orderId: insertedOrder.id,
+        status: 'paid',
+        dedupeKey: `cod:${insertedOrder.id}:confirmed`,
+        appBaseUrl
+      });
+
+      realtimeNotice = {
+        merchantId: insertedOrder.merchantId,
+        pickupLocationId: insertedOrder.pickupLocationId,
+        orderId: insertedOrder.id,
+        orderNumber: insertedOrder.orderNumber,
+        customerId: insertedOrder.customerId,
+        updatedAt: now.toISOString()
+      };
+
+      return insertedOrder;
+    });
+
+    if (realtimeNotice) {
+      realtimeHub?.publishOrderEvent({
+        type: 'order.created',
+        ...(realtimeNotice as {
+          merchantId: string;
+          pickupLocationId: string | null;
+          orderId: string;
+          orderNumber: string;
+          customerId: string;
+          updatedAt: string;
+        }),
+        status: 'paid'
+      });
+    }
+
+    const dto = await loadOrderDtoById(db, created.id, true, merchant.merchantId, true);
+    return reply.status(201).send({ order: dto });
+  });
+
+  fastify.post('/api/checkout/stripe-session', async (request, reply) => {
+    const auth = await authenticateCustomer(request);
+    const merchant = await requireActiveMerchant(db, request, reply);
+    if (!merchant) return;
+    const body = parseBody(createOrderSchema, request.body);
+
+    const now = new Date();
+    const snapshot = await db.transaction((tx) =>
+      prepareValidatedCheckoutSnapshot(tx, {
+        merchant,
+        auth,
+        body,
+        env,
+        now
+      })
+    );
+
+    if (snapshot.totalCents < 50) {
+      throw badRequest(
+        'AMOUNT_BELOW_STRIPE_MINIMUM',
+        'Order total must be at least $0.50 USD for Stripe Sandbox processing.'
+      );
+    }
+
+    if (!stripeGateway.createCheckoutSession) {
+      throw badRequest(
+        'STRIPE_CHECKOUT_SESSIONS_UNSUPPORTED',
+        'Stripe Checkout Sessions API is not configured on this gateway.'
+      );
+    }
+
+    const [customerRow] = await db
+      .select({ email: authUsers.email })
+      .from(customers)
+      .leftJoin(authUsers, eq(customers.betterAuthUserId, authUsers.id))
+      .where(eq(customers.id, auth.customerId))
+      .limit(1);
+    const rawCustomerEmail = customerRow?.email?.trim() ?? '';
+    const resolvedCustomerEmail =
+      rawCustomerEmail.includes('@') && rawCustomerEmail.includes('.')
+        ? rawCustomerEmail
+        : `guest+${auth.customerId.slice(0, 8)}@kampotcoffee.com`;
+
+    const checkoutSessionId = randomUUID();
+    const sessionOrderRef = `CHK-${checkoutSessionId.slice(0, 8).toUpperCase()}`;
+    const idempotencyKey = `checkout-session:${checkoutSessionId}:stripe`;
+    const baseOrigin = (
+      appBaseUrl ||
+      env.FRONTEND_ORIGINS[0] ||
+      'http://localhost:5173'
+    ).replace(/\/$/, '');
+    const returnUrl = `${baseOrigin}/checkout?checkoutSessionId=${checkoutSessionId}&stripeReturn=1`;
+
+    const session = await stripeGateway.createCheckoutSession({
+      amountCents: snapshot.totalCents,
+      currency: 'USD',
+      orderId: checkoutSessionId,
+      orderNumber: sessionOrderRef,
+      checkoutSessionId,
+      customerId: auth.customerId,
+      customerEmail: resolvedCustomerEmail,
+      idempotencyKey,
+      returnUrl
+    });
+
+    if (!session.clientSecret) {
+      throw new Error('Stripe Checkout Session did not return a client_secret.');
+    }
+
+    await db.insert(checkoutPaymentSessions).values({
+      id: checkoutSessionId,
+      merchantId: merchant.merchantId,
+      customerId: auth.customerId,
+      sourcePlatform: auth.platform,
+      provider: 'stripe',
+      status: 'requires_action',
+      amountCents: snapshot.totalCents,
+      currency: 'USD',
+      stripeSessionId: session.id,
+      stripePaymentIntentId: session.paymentIntentId ?? null,
+      clientSecret: session.clientSecret,
+      snapshotJson: snapshot as unknown as Record<string, unknown>,
+      expiresAt: new Date(now.getTime() + 30 * 60_000)
+    });
+
+    const response: CheckoutStripeSessionResponseDto = {
+      checkoutSessionId,
+      paymentId: checkoutSessionId,
+      sessionId: session.id,
+      clientSecret: session.clientSecret,
+      amountCents: snapshot.totalCents,
+      currency: 'USD',
+      sandbox: true
+    };
+    return response;
+  });
+
+  fastify.post<{ Params: { sessionId: string } }>(
+    '/api/checkout/sessions/:sessionId/stripe-confirm',
+    async (request, reply) => {
+      const auth = await authenticateCustomer(request);
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
+      const sessionId = parseUuid(request.params.sessionId, 'sessionId');
+
+      const [sessionRow] = await db
+        .select()
+        .from(checkoutPaymentSessions)
+        .where(
+          and(
+            eq(checkoutPaymentSessions.id, sessionId),
+            eq(checkoutPaymentSessions.merchantId, merchant.merchantId),
+            eq(checkoutPaymentSessions.customerId, auth.customerId),
+            eq(checkoutPaymentSessions.provider, 'stripe')
+          )
+        )
+        .limit(1);
+
+      if (!sessionRow) {
+        throw notFound('CHECKOUT_SESSION_NOT_FOUND', 'Checkout session not found.');
+      }
+
+      if (sessionRow.orderId) {
+        const dto = await loadOrderDtoById(
+          db,
+          sessionRow.orderId,
+          true,
+          merchant.merchantId,
+          true,
+          true
+        );
+        return {
+          confirmed: Boolean(
+            dto && ['paid', 'preparing', 'ready_for_pickup', 'completed'].includes(dto.status)
+          ),
+          order: dto
+        };
+      }
+
+      let verifiedPayment: {
+        verifiedRef: string;
+        stripePaymentIntentId: string | null;
+        sourceLabel: string;
+      } | null = null;
+
+      if (sessionRow.stripeSessionId && stripeGateway.retrieveCheckoutSession) {
+        const remoteSession = await stripeGateway.retrieveCheckoutSession(sessionRow.stripeSessionId);
+        if (remoteSession.status === 'complete' && remoteSession.paymentStatus === 'paid') {
+          if (remoteSession.amountTotal !== sessionRow.amountCents) {
+            request.log.error(
+              {
+                expectedCents: sessionRow.amountCents,
+                receivedCents: remoteSession.amountTotal,
+                sessionId: remoteSession.id
+              },
+              'Stripe CheckoutSession amount mismatch during checkout stripe-confirm'
+            );
+            throw badRequest('AMOUNT_MISMATCH', 'Payment amount mismatch.');
+          }
+          verifiedPayment = {
+            verifiedRef: remoteSession.paymentIntentId ?? remoteSession.id,
+            stripePaymentIntentId: remoteSession.paymentIntentId,
+            sourceLabel: 'Stripe Checkout Session'
+          };
+        }
+      }
+
+      if (!verifiedPayment && sessionRow.stripePaymentIntentId) {
+        const pi = await stripeGateway.retrievePaymentIntent(sessionRow.stripePaymentIntentId);
+        if (pi.status === 'succeeded') {
+          if (pi.amount !== sessionRow.amountCents) {
+            request.log.error(
+              {
+                expectedCents: sessionRow.amountCents,
+                receivedCents: pi.amount,
+                paymentIntentId: pi.id
+              },
+              'Stripe PaymentIntent amount mismatch during checkout stripe-confirm'
+            );
+            throw badRequest('AMOUNT_MISMATCH', 'Payment amount mismatch.');
+          }
+          verifiedPayment = {
+            verifiedRef: pi.id,
+            stripePaymentIntentId: pi.id,
+            sourceLabel: 'Stripe PaymentIntent'
+          };
+        }
+      }
+
+      if (!verifiedPayment) {
+        return { confirmed: false, order: null };
+      }
+
+      const confirmedAt = new Date();
+      const materialized = await db.transaction((tx) =>
+        materializeCheckoutSessionOrderInTx(tx, {
+          checkoutSessionId: sessionRow.id,
+          provider: 'stripe',
+          externalRef: verifiedPayment!.verifiedRef,
+          stripePaymentIntentId: verifiedPayment!.stripePaymentIntentId,
+          sourceLabel: verifiedPayment!.sourceLabel,
+          now: confirmedAt,
+          appBaseUrl,
+          allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
+        })
+      );
+
+      if (!materialized) {
+        return { confirmed: false, order: null };
+      }
+
+      if (!materialized.alreadyMaterialized) {
+        realtimeHub?.publishOrderEvent({
+          type: 'order.created',
+          merchantId: materialized.merchantId,
+          pickupLocationId: materialized.pickupLocationId,
+          orderId: materialized.orderId,
+          orderNumber: materialized.orderNumber,
+          customerId: materialized.customerId,
+          status: 'paid',
+          updatedAt: confirmedAt.toISOString()
+        });
+      }
+
+      const updatedDto = await loadOrderDtoById(
+        db,
+        materialized.orderId,
+        true,
+        merchant.merchantId,
+        true,
+        true
+      );
+      return {
+        confirmed: Boolean(
+          updatedDto &&
+            ['paid', 'preparing', 'ready_for_pickup', 'completed'].includes(updatedDto.status)
+        ),
+        order: updatedDto
+      };
+    }
+  );
+
+  fastify.post('/api/checkout/cutluy-session', async (request, reply) => {
+    const auth = await authenticateCustomer(request);
+    const merchant = await requireActiveMerchant(db, request, reply);
+    if (!merchant) return;
+    const body = parseBody(createOrderSchema, request.body);
+
+    const now = new Date();
+    const snapshot = await db.transaction((tx) =>
+      prepareValidatedCheckoutSnapshot(tx, {
+        merchant,
+        auth,
+        body,
+        env,
+        now
+      })
+    );
+
+    if (snapshot.totalCents < 1) {
+      throw badRequest(
+        'AMOUNT_BELOW_CUTLUY_MINIMUM',
+        'Order total must be at least $0.01 USD for CutLuy KHQR payment.'
+      );
+    }
+
+    if (!cutluyGateway.isConfigured()) {
+      throw new AppError(
+        503,
+        'CUTLUY_NOT_CONFIGURED',
+        'CutLuy KHQR payment is not configured on this server. Please use Stripe Sandbox.',
+        { fallbackProvider: 'stripe' }
+      );
+    }
+
+    const checkoutSessionId = randomUUID();
+    const sessionOrderRef = `CHK-${checkoutSessionId.slice(0, 8).toUpperCase()}`;
+    const idempotencyKey = `checkout-session:${checkoutSessionId}:cutluy`;
+
+    const created = await cutluyGateway.createPayment({
+      amountCents: snapshot.totalCents,
+      orderId: checkoutSessionId,
+      orderNumber: sessionOrderRef,
+      customerId: auth.customerId,
+      idempotencyKey
+    });
+
+    const mappedStatus = mapCutluyPaymentStatus(created.status);
+
+    await db.insert(checkoutPaymentSessions).values({
+      id: checkoutSessionId,
+      merchantId: merchant.merchantId,
+      customerId: auth.customerId,
+      sourcePlatform: auth.platform,
+      provider: 'cutluy',
+      status: mappedStatus,
+      amountCents: snapshot.totalCents,
+      currency: created.currency || 'USD',
+      cutluyPaymentId: created.id,
+      checkoutUrl: created.checkoutUrl,
+      qrString: created.qrString,
+      snapshotJson: snapshot as unknown as Record<string, unknown>,
+      expiresAt: new Date(now.getTime() + 30 * 60_000)
+    });
+
+    const cutluyRes: CheckoutCutluySessionResponseDto = {
+      checkoutSessionId,
+      paymentId: checkoutSessionId,
+      cutluyPaymentId: created.id,
+      status: mappedStatus,
+      amountCents: snapshot.totalCents,
+      currency: created.currency || 'USD',
+      checkoutUrl: created.checkoutUrl,
+      qrString: created.qrString
+    };
+    return cutluyRes;
+  });
+
+  fastify.get<{ Params: { sessionId: string } }>(
+    '/api/checkout/sessions/:sessionId',
+    async (request, reply) => {
+      const auth = await authenticateCustomer(request);
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
+      const sessionId = parseUuid(request.params.sessionId, 'sessionId');
+
+      const [sessionRow] = await db
+        .select()
+        .from(checkoutPaymentSessions)
+        .where(
+          and(
+            eq(checkoutPaymentSessions.id, sessionId),
+            eq(checkoutPaymentSessions.merchantId, merchant.merchantId),
+            eq(checkoutPaymentSessions.customerId, auth.customerId)
+          )
+        )
+        .limit(1);
+
+      if (!sessionRow) {
+        throw notFound('CHECKOUT_SESSION_NOT_FOUND', 'Checkout session not found.');
+      }
+
+      const orderDto = sessionRow.orderId
+        ? await loadOrderDtoById(db, sessionRow.orderId, true, merchant.merchantId, true, true)
+        : null;
+
+      const res: CheckoutSessionStatusDto = {
+        session: {
+          id: sessionRow.id,
+          provider: sessionRow.provider as 'stripe' | 'cutluy',
+          status: sessionRow.status as PaymentStatus | 'completed',
+          amountCents: sessionRow.amountCents,
+          currency: sessionRow.currency.trim() || 'USD',
+          checkoutUrl: sessionRow.checkoutUrl,
+          qrString: sessionRow.qrString,
+          lastErrorCode: sessionRow.lastErrorCode,
+          lastErrorMessage: sessionRow.lastErrorMessage,
+          orderId: sessionRow.orderId
+        },
+        order: orderDto
+      };
+      return res;
+    }
+  );
+
+  fastify.post<{ Params: { sessionId: string } }>(
+    '/api/checkout/sessions/:sessionId/cancel',
+    async (request, reply) => {
+      const auth = await authenticateCustomer(request);
+      const merchant = await requireActiveMerchant(db, request, reply);
+      if (!merchant) return;
+      const sessionId = parseUuid(request.params.sessionId, 'sessionId');
+
+      const [sessionRow] = await db
+        .select()
+        .from(checkoutPaymentSessions)
+        .where(
+          and(
+            eq(checkoutPaymentSessions.id, sessionId),
+            eq(checkoutPaymentSessions.merchantId, merchant.merchantId),
+            eq(checkoutPaymentSessions.customerId, auth.customerId)
+          )
+        )
+        .limit(1);
+
+      if (!sessionRow) {
+        throw notFound('CHECKOUT_SESSION_NOT_FOUND', 'Checkout session not found.');
+      }
+
+      if (sessionRow.orderId) {
+        throw conflict('ORDER_ALREADY_CREATED', 'Payment was already completed for this order.');
+      }
+
+      if (
+        sessionRow.provider === 'stripe' &&
+        sessionRow.stripePaymentIntentId &&
+        ACTIVE_LOCAL_PAYMENT_STATUSES.has(sessionRow.status as PaymentStatus)
+      ) {
+        try {
+          await stripeGateway.cancelPaymentIntent(sessionRow.stripePaymentIntentId);
+        } catch (err) {
+          request.log.warn(
+            { err, paymentIntentId: sessionRow.stripePaymentIntentId },
+            'Best-effort checkout session PaymentIntent cancel failed or was already terminal'
+          );
+        }
+      }
+
+      const [canceledRow] = await db
+        .update(checkoutPaymentSessions)
+        .set({
+          status: 'canceled',
+          updatedAt: new Date()
+        })
+        .where(and(eq(checkoutPaymentSessions.id, sessionRow.id), isNull(checkoutPaymentSessions.orderId)))
+        .returning({ id: checkoutPaymentSessions.id });
+
+      if (!canceledRow) {
+        throw conflict('ORDER_ALREADY_CREATED', 'Payment was already completed for this order.');
+      }
+
+      return { ok: true };
+    }
+  );
 
   fastify.get('/api/staff/payments/cutluy-usage', async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
@@ -1476,6 +2104,7 @@ export function registerPaymentRoutes(
             orderNumber: string;
             customerId: string;
             sourcePlatform: string;
+            eventType?: 'order.created' | 'order.updated';
           }
         | null = null;
 
@@ -1498,7 +2127,46 @@ export function registerPaymentRoutes(
             const paymentRow = await findStripePaymentRowForIntent(tx, pi);
 
             if (!paymentRow) {
-              return 'ignored' as const;
+              const checkoutSession = await findStripeCheckoutSessionRowForIntent(tx, pi);
+              if (!checkoutSession) {
+                return 'ignored' as const;
+              }
+              if (pi.amount !== checkoutSession.amountCents) {
+                request.log.error(
+                  {
+                    expectedCents: checkoutSession.amountCents,
+                    receivedCents: pi.amount,
+                    paymentIntentId: pi.id
+                  },
+                  'Stripe webhook PaymentIntent amount mismatch for checkout session'
+                );
+                throw badRequest('AMOUNT_MISMATCH', 'Payment amount mismatch.');
+              }
+
+              const now = new Date();
+              const materialized = await materializeCheckoutSessionOrderInTx(tx, {
+                checkoutSessionId: checkoutSession.id,
+                provider: 'stripe',
+                externalRef: pi.id,
+                stripePaymentIntentId: pi.id,
+                sourceLabel: 'Stripe PaymentIntent',
+                now,
+                appBaseUrl,
+                allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
+              });
+
+              if (materialized && !materialized.alreadyMaterialized) {
+                postCommitPaidNotification = {
+                  orderId: materialized.orderId,
+                  merchantId: materialized.merchantId,
+                  pickupLocationId: materialized.pickupLocationId,
+                  orderNumber: materialized.orderNumber,
+                  customerId: materialized.customerId,
+                  sourcePlatform: checkoutSession.sourcePlatform,
+                  eventType: 'order.created'
+                };
+              }
+              return 'processed' as const;
             }
 
             if (pi.amount !== paymentRow.amountCents) {
@@ -1563,7 +2231,59 @@ export function registerPaymentRoutes(
             }
 
             if (!paymentRow) {
-              return 'ignored' as const;
+              const checkoutSession = await findStripeCheckoutSessionRowForCheckoutSession(
+                tx,
+                session,
+                piId
+              );
+              if (!checkoutSession) {
+                return 'ignored' as const;
+              }
+              if (
+                typeof session.amount_total === 'number' &&
+                session.amount_total !== checkoutSession.amountCents
+              ) {
+                request.log.error(
+                  {
+                    expectedCents: checkoutSession.amountCents,
+                    receivedCents: session.amount_total,
+                    sessionId: session.id
+                  },
+                  'Stripe webhook CheckoutSession amount mismatch for checkout session'
+                );
+                throw badRequest('AMOUNT_MISMATCH', 'Payment amount mismatch.');
+              }
+              if (piId && !checkoutSession.stripePaymentIntentId) {
+                await tx
+                  .update(checkoutPaymentSessions)
+                  .set({ stripePaymentIntentId: piId, updatedAt: new Date() })
+                  .where(eq(checkoutPaymentSessions.id, checkoutSession.id));
+              }
+
+              const now = new Date();
+              const materialized = await materializeCheckoutSessionOrderInTx(tx, {
+                checkoutSessionId: checkoutSession.id,
+                provider: 'stripe',
+                externalRef: piId ?? session.id,
+                stripePaymentIntentId: piId ?? session.id,
+                sourceLabel: 'Stripe Checkout Session',
+                now,
+                appBaseUrl,
+                allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
+              });
+
+              if (materialized && !materialized.alreadyMaterialized) {
+                postCommitPaidNotification = {
+                  orderId: materialized.orderId,
+                  merchantId: materialized.merchantId,
+                  pickupLocationId: materialized.pickupLocationId,
+                  orderNumber: materialized.orderNumber,
+                  customerId: materialized.customerId,
+                  sourcePlatform: checkoutSession.sourcePlatform,
+                  eventType: 'order.created'
+                };
+              }
+              return 'processed' as const;
             }
 
             if (
@@ -1612,6 +2332,21 @@ export function registerPaymentRoutes(
                 updatedAt: new Date()
               })
               .where(eq(payments.id, paymentRow.id));
+          } else if (!paymentRow) {
+            const checkoutSession = await findStripeCheckoutSessionRowForIntent(tx, pi);
+            if (checkoutSession && !checkoutSession.orderId && checkoutSession.status !== 'completed') {
+              await tx
+                .update(checkoutPaymentSessions)
+                .set({
+                  status: 'failed',
+                  stripePaymentIntentId: checkoutSession.stripePaymentIntentId ?? pi.id,
+                  lastErrorCode: pi.last_payment_error?.code ?? 'payment_failed',
+                  lastErrorMessage:
+                    pi.last_payment_error?.message ?? 'Simulated Stripe Sandbox payment failed.',
+                  updatedAt: new Date()
+                })
+                .where(eq(checkoutPaymentSessions.id, checkoutSession.id));
+            }
           }
         } else if (event.type === 'payment_intent.canceled') {
           const pi = event.data.object as Stripe.PaymentIntent;
@@ -1624,6 +2359,18 @@ export function registerPaymentRoutes(
                 updatedAt: new Date()
               })
               .where(eq(payments.id, paymentRow.id));
+          } else if (!paymentRow) {
+            const checkoutSession = await findStripeCheckoutSessionRowForIntent(tx, pi);
+            if (checkoutSession && !checkoutSession.orderId && checkoutSession.status !== 'completed') {
+              await tx
+                .update(checkoutPaymentSessions)
+                .set({
+                  status: 'canceled',
+                  stripePaymentIntentId: checkoutSession.stripePaymentIntentId ?? pi.id,
+                  updatedAt: new Date()
+                })
+                .where(eq(checkoutPaymentSessions.id, checkoutSession.id));
+            }
           }
         }
 
@@ -1638,12 +2385,13 @@ export function registerPaymentRoutes(
             orderNumber: string;
             customerId: string;
             sourcePlatform: string;
+            eventType?: 'order.created' | 'order.updated';
           }
         | null;
 
       if (paidNotice) {
         realtimeHub?.publishOrderEvent({
-          type: 'order.updated',
+          type: paidNotice.eventType ?? 'order.updated',
           merchantId: paidNotice.merchantId,
           pickupLocationId: paidNotice.pickupLocationId,
           orderId: paidNotice.orderId,
@@ -1742,6 +2490,111 @@ export function registerPaymentRoutes(
           .limit(1);
 
         if (!paymentRow) {
+          const [checkoutSession] = await tx
+            .select()
+            .from(checkoutPaymentSessions)
+            .where(eq(checkoutPaymentSessions.cutluyPaymentId, event.payment.id))
+            .for('update')
+            .limit(1);
+
+          if (!checkoutSession) {
+            return 'ignored' as const;
+          }
+
+          const now = new Date();
+          if (event.type === 'payment.scanned') {
+            // Never create or fulfill an order on payment.scanned.
+            if (checkoutSession.status === 'created') {
+              await tx
+                .update(checkoutPaymentSessions)
+                .set({ status: 'scanned', updatedAt: now })
+                .where(eq(checkoutPaymentSessions.id, checkoutSession.id));
+            }
+            return 'processed' as const;
+          }
+
+          if (event.type === 'payment.expired') {
+            if (!checkoutSession.orderId && checkoutSession.status !== 'completed') {
+              await tx
+                .update(checkoutPaymentSessions)
+                .set({
+                  status: 'expired',
+                  lastErrorCode: 'payment_expired',
+                  lastErrorMessage: 'CutLuy KHQR code expired before payment was completed.',
+                  updatedAt: now
+                })
+                .where(eq(checkoutPaymentSessions.id, checkoutSession.id));
+            }
+            return 'processed' as const;
+          }
+
+          if (event.type === 'payment.failed') {
+            if (!checkoutSession.orderId && checkoutSession.status !== 'completed') {
+              await tx
+                .update(checkoutPaymentSessions)
+                .set({
+                  status: 'failed',
+                  lastErrorCode: 'payment_failed',
+                  lastErrorMessage: 'CutLuy KHQR payment failed.',
+                  updatedAt: now
+                })
+                .where(eq(checkoutPaymentSessions.id, checkoutSession.id));
+            }
+            return 'processed' as const;
+          }
+
+          if (event.type === 'payment.completed') {
+            if (event.payment.status.trim().toLowerCase() !== 'paid') {
+              throw badRequest(
+                'INVALID_CUTLUY_PAYMENT_STATUS',
+                `CutLuy completion webhook expected status "paid", received "${event.payment.status}".`
+              );
+            }
+            const parsedAmount = Number(event.payment.amount);
+            const receivedCents = Math.round(parsedAmount * 100);
+            if (
+              !Number.isFinite(parsedAmount) ||
+              receivedCents <= 0 ||
+              receivedCents !== checkoutSession.amountCents
+            ) {
+              request.log.error(
+                {
+                  expectedCents: checkoutSession.amountCents,
+                  receivedCents,
+                  cutluyPaymentId: event.payment.id
+                },
+                'CutLuy webhook payment amount mismatch for checkout session'
+              );
+              throw badRequest('AMOUNT_MISMATCH', 'CutLuy payment amount mismatch.');
+            }
+
+            const materialized = await materializeCheckoutSessionOrderInTx(tx, {
+              checkoutSessionId: checkoutSession.id,
+              provider: 'cutluy',
+              externalRef: event.payment.id,
+              cutluyPaymentId: event.payment.id,
+              sourceLabel: 'CutLuy KHQR',
+              now,
+              appBaseUrl,
+              allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES
+            });
+
+            if (materialized && !materialized.alreadyMaterialized) {
+              postCommitPaidNotification = { orderId: materialized.orderId };
+              postCommitRealtimeEvent = {
+                type: 'order.created',
+                merchantId: materialized.merchantId,
+                pickupLocationId: materialized.pickupLocationId,
+                orderId: materialized.orderId,
+                orderNumber: materialized.orderNumber,
+                customerId: materialized.customerId,
+                status: 'paid',
+                updatedAt: now.toISOString()
+              };
+            }
+            return 'processed' as const;
+          }
+
           return 'ignored' as const;
         }
 
@@ -1941,6 +2794,36 @@ export function registerPaymentRoutes(
             if (customerCart) {
               await tx.delete(cartItems).where(eq(cartItems.cartId, customerCart.id));
             }
+
+            await ensureOrderOperationalArtifacts(tx, {
+              merchantId: updatedOrder.merchantId,
+              orderId: updatedOrder.id
+            });
+
+            await ensureOrderReceiptSnapshot(tx, {
+              merchantId: updatedOrder.merchantId,
+              orderId: updatedOrder.id,
+              documentType: 'receipt',
+              issuedByUserId: null
+            });
+
+            if (updatedOrder.fulfillmentMode === 'delivery' && updatedOrder.pickupLocationId) {
+              await createPendingAssignmentForOrder(tx, {
+                merchantId: updatedOrder.merchantId,
+                orderId: updatedOrder.id,
+                branchId: updatedOrder.pickupLocationId,
+                actorUserId: null
+              });
+            }
+
+            await finalizePassAndLoyaltyForOrderMilestone(tx, {
+              merchantId: updatedOrder.merchantId,
+              orderId: updatedOrder.id,
+              milestone: 'paid',
+              actorUserId: null,
+              allowStagingLoyaltyRules: env.ALLOW_STAGING_LOYALTY_RULES,
+              now
+            });
 
             await enqueueOrderStatusNotifications(tx, {
               merchantId: updatedOrder.merchantId,

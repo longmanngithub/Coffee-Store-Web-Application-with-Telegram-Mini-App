@@ -857,7 +857,7 @@ export function StaffMenuPage() {
         </div>
       ) : null}
 
-      {staffMenuQuery.isLoading ? <StaffMenuSkeleton showHeader={false} /> : null}
+      {staffMenuQuery.isLoading ? <StaffMenuSkeleton showHeader={false} layout={itemsLayout} /> : null}
 
       {/* Menu Cards / List */}
       {data ? (

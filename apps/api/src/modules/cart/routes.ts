@@ -151,9 +151,10 @@ export interface CartBundleComponentCheckInput {
 function matchesBaristaPresetSelection(
   selectedOptionValueIds: string[],
   optionQuantities: Record<string, number> | undefined,
-  baristaDefaultIds: string[]
+  baristaDefaultIds: string[],
+  allowEmptyFallback = false
 ): boolean {
-  if (selectedOptionValueIds.length === 0) return true;
+  if (allowEmptyFallback && selectedOptionValueIds.length === 0) return true;
   const expectedSig = [...baristaDefaultIds].sort().join(',');
   const actualSig = [...selectedOptionValueIds].sort().join(',');
   if (actualSig !== expectedSig) return false;
@@ -172,6 +173,7 @@ function assertUnlockedBundleGroupSelections(params: {
   unlockedOptionGroupIdsJson: string[] | null | undefined;
   groups: Array<{ id: string; name: string; values: Array<{ id: string }> }>;
   selectedOptionValueIds: string[];
+  optionQuantities?: Record<string, number>;
 }): void {
   const {
     bundleName,
@@ -179,9 +181,9 @@ function assertUnlockedBundleGroupSelections(params: {
     baristaDefaultIds,
     unlockedOptionGroupIdsJson,
     groups,
-    selectedOptionValueIds
+    selectedOptionValueIds,
+    optionQuantities
   } = params;
-  if (selectedOptionValueIds.length === 0) return;
 
   const unlockedGroupSet = new Set(
     Array.isArray(unlockedOptionGroupIdsJson) ? unlockedOptionGroupIdsJson : []
@@ -203,7 +205,8 @@ function assertUnlockedBundleGroupSelections(params: {
     const expectedDefaultId = baristaByGroupId.get(grp.id) ?? null;
     const chosenIds = selectedByGroupId.get(grp.id) ?? [];
     if (expectedDefaultId) {
-      if (chosenIds.length !== 1 || chosenIds[0] !== expectedDefaultId) {
+      const chosenQty = optionQuantities?.[expectedDefaultId] ?? 1;
+      if (chosenIds.length !== 1 || chosenIds[0] !== expectedDefaultId || chosenQty !== 1) {
         throw badRequest(
           'COMBO_OPTION_LOCKED',
           `${grp.name} is locked by barista preset for ${productName} in ${bundleName}.`
@@ -1322,7 +1325,8 @@ export function registerCartRoutes(
           baristaDefaultIds,
           unlockedOptionGroupIdsJson: eligible.unlockedOptionGroupIdsJson,
           groups: loaded.groups,
-          selectedOptionValueIds: sel.optionValueIds
+          selectedOptionValueIds: sel.optionValueIds,
+          optionQuantities: sel.optionQuantities
         });
       }
 
@@ -1362,7 +1366,8 @@ export function registerCartRoutes(
         !matchesBaristaPresetSelection(
           sel.optionValueIds,
           sel.optionQuantities,
-          baristaDefaultIds
+          baristaDefaultIds,
+          true
         )
       ) {
         throw badRequest(
@@ -1880,7 +1885,8 @@ export function registerCartRoutes(
                   baristaDefaultIds,
                   unlockedOptionGroupIdsJson: matchedEligible.unlockedOptionGroupIdsJson,
                   groups: loaded.groups,
-                  selectedOptionValueIds: optionValueIds
+                  selectedOptionValueIds: optionValueIds,
+                  optionQuantities: effectiveOptionQuantities
                 });
               }
             }

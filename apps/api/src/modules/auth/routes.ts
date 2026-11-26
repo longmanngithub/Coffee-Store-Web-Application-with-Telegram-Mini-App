@@ -7,6 +7,7 @@ import {
   telegramLoginPollSchema,
   telegramVerifySchema,
   telegramWidgetAuthSchema,
+  thirdPartyProfilePictureQuerySchema,
   updateCustomerProfileSchema,
   updateStaffSelfProfileSchema,
   type AuthProvidersDto,
@@ -31,9 +32,10 @@ import {
 } from '../../db/schema.js';
 import { loadCustomerAuthMethods, type BetterAuthInstance } from '../../lib/auth.js';
 import { generateSessionToken, hashToken } from '../../lib/crypto.js';
-import { badRequest, forbidden, unauthorized } from '../../lib/errors.js';
+import { badRequest, forbidden, notFound, unauthorized } from '../../lib/errors.js';
 import {
   isInlineImageProxyUrl,
+  parseImageDataUrl,
   resolveAvatarImagePath,
   toCacheableImageUrl
 } from '../../lib/storage.js';
@@ -61,6 +63,13 @@ import {
   upsertTelegramCustomer
 } from './linking.js';
 import type { SharedRateLimitStore } from '../../lib/rateLimitStore.js';
+import type { TelegramBotClient } from '../telegram/bot.js';
+import {
+  persistThirdPartyAvatarIfEmpty,
+  queryThirdPartyProfilePicture,
+  syncThirdPartyProfilePictureToAccount,
+  type ThirdPartyPictureDeps
+} from './profilePicture.js';
 import {
   AuthRateLimitGuard,
   rateLimitedError,
@@ -235,9 +244,26 @@ export function registerAuthRoutes(
   db: AppDb,
   env: AppEnv,
   betterAuth: BetterAuthInstance,
-  options: { enableRateLimit?: boolean; rateLimitStore?: SharedRateLimitStore } = {}
+  options: {
+    enableRateLimit?: boolean;
+    rateLimitStore?: SharedRateLimitStore;
+    telegramBotClient?: TelegramBotClient;
+    hasCustomTelegramBotClient?: boolean;
+    thirdPartyPictureDeps?: ThirdPartyPictureDeps;
+  } = {}
 ): void {
   const { authenticateCustomer, authenticateStaff } = createAuthMiddleware(db, env, betterAuth);
+  const pictureDeps: ThirdPartyPictureDeps = {
+    ...(options.thirdPartyPictureDeps ?? {}),
+    ...(!options.thirdPartyPictureDeps?.getTelegramPhotoDataUrl &&
+    options.telegramBotClient?.getUserProfilePhotoDataUrl &&
+    (env.NODE_ENV !== 'test' || options.hasCustomTelegramBotClient)
+      ? {
+          getTelegramPhotoDataUrl: (telegramUserId: string) =>
+            options.telegramBotClient!.getUserProfilePhotoDataUrl!(telegramUserId)
+        }
+      : {})
+  };
   const authGuard = new AuthRateLimitGuard({
     store: options.rateLimitStore,
     failClosedOnStoreError:
@@ -264,7 +290,7 @@ export function registerAuthRoutes(
     });
     const baseDto = toCustomerDto(auth);
 
-    const [[custRow], [mfaRow], [mcRow], rawMemberships] = await Promise.all([
+    const [[custRow], [baUserRow], [mfaRow], [mcRow], rawMemberships] = await Promise.all([
       db
         .select({
           isGuest: customers.isGuest,
@@ -275,6 +301,16 @@ export function registerAuthRoutes(
         .from(customers)
         .where(eq(customers.id, auth.customerId))
         .limit(1),
+      auth.betterAuthUserId
+        ? db
+            .select({
+              image: authUsers.image,
+              updatedAt: authUsers.updatedAt
+            })
+            .from(authUsers)
+            .where(eq(authUsers.id, auth.betterAuthUserId))
+            .limit(1)
+        : Promise.resolve([undefined]),
       auth.betterAuthUserId
         ? db
             .select({ enabled: userMfaConfigs.enabled })
@@ -298,18 +334,19 @@ export function registerAuthRoutes(
     ]);
 
     const memberships = rawMemberships.filter((m) => m.merchantSlug === env.ACTIVE_MERCHANT_SLUG);
+    const resolvedMeImage = baUserRow?.image
+      ? toCacheableImageUrl(baUserRow.image, 'staff-avatar', auth.betterAuthUserId!, baUserRow.updatedAt)
+      : toCacheableImageUrl(
+          custRow?.avatarUrl ?? null,
+          'customer-avatar',
+          auth.customerId,
+          custRow?.updatedAt
+        );
 
     return {
       customer: {
         ...baseDto,
-        image:
-          baseDto.image ??
-          toCacheableImageUrl(
-            custRow?.avatarUrl ?? null,
-            'customer-avatar',
-            auth.customerId,
-            custRow?.updatedAt
-          ),
+        image: resolvedMeImage ?? baseDto.image,
         isGuest: Boolean(custRow?.isGuest),
         preferredLocale: custRow?.preferredLocale === 'kh' ? 'kh' : 'en',
         mfaEnabled: Boolean(mfaRow?.enabled),
@@ -471,7 +508,9 @@ export function registerAuthRoutes(
       const [existing] = await tx
         .select({
           identityId: authIdentities.id,
-          customerId: customers.id
+          customerId: customers.id,
+          avatarUrl: customers.avatarUrl,
+          betterAuthUserId: customers.betterAuthUserId
         })
         .from(authIdentities)
         .innerJoin(customers, eq(authIdentities.customerId, customers.id))
@@ -495,11 +534,19 @@ export function registerAuthRoutes(
             updatedAt: new Date()
           })
           .where(eq(authIdentities.id, existing.identityId));
+
+        if (!existing.avatarUrl && verified.photoUrl) {
+          await tx
+            .update(customers)
+            .set({ avatarUrl: verified.photoUrl, updatedAt: new Date() })
+            .where(eq(customers.id, existing.customerId));
+        }
       } else {
         const [created] = await tx
           .insert(customers)
           .values({
-            displayName: verified.displayName
+            displayName: verified.displayName,
+            ...(verified.photoUrl ? { avatarUrl: verified.photoUrl } : {})
           })
           .returning({ id: customers.id });
 
@@ -527,6 +574,23 @@ export function registerAuthRoutes(
 
       return resolvedCustomerId;
     });
+
+    if (verified.photoUrl) {
+      await persistThirdPartyAvatarIfEmpty(db, {
+        customerId,
+        avatarUrl: verified.photoUrl
+      });
+    } else if (pictureDeps.getTelegramPhotoDataUrl) {
+      const botPhoto = await pictureDeps
+        .getTelegramPhotoDataUrl(verified.telegramUserId)
+        .catch(() => null);
+      if (botPhoto) {
+        await persistThirdPartyAvatarIfEmpty(db, {
+          customerId,
+          avatarUrl: botPhoto
+        });
+      }
+    }
 
     const merchant = await resolveMerchantFromRequest(db, request, {
       allowInactiveForStaffOrPlatform: true
@@ -722,8 +786,21 @@ export function registerAuthRoutes(
       telegramUserId: verified.telegramUserId,
       displayName: verified.displayName,
       username: verified.username,
+      photoUrl: verified.photoUrl,
       allowsWriteToPm: true
     });
+
+    if (!verified.photoUrl && pictureDeps.getTelegramPhotoDataUrl) {
+      const botPhoto = await pictureDeps
+        .getTelegramPhotoDataUrl(verified.telegramUserId)
+        .catch(() => null);
+      if (botPhoto) {
+        await persistThirdPartyAvatarIfEmpty(db, {
+          customerId,
+          avatarUrl: botPhoto
+        });
+      }
+    }
 
     const rawSessionToken = generateSessionToken();
     const sessionExpiresAt = new Date(Date.now() + TELEGRAM_SESSION_TTL_MS);
@@ -826,6 +903,111 @@ export function registerAuthRoutes(
 
     const customer = await loadUnifiedCustomerDto(db, auth.customerId, auth.platform);
     return { customer };
+  });
+
+  fastify.get<{ Querystring: { provider?: string } }>(
+    '/api/auth/profile/third-party-picture',
+    async (request, reply) => {
+      setNoStoreHeaders(reply);
+      const auth = await authenticateCustomer(request);
+      const query = parseBody(thirdPartyProfilePictureQuerySchema, request.query ?? {});
+      const result = await queryThirdPartyProfilePicture(
+        db,
+        env,
+        {
+          customerId: auth.customerId,
+          betterAuthUserId: auth.betterAuthUserId,
+          provider: query.provider
+        },
+        pictureDeps
+      );
+      return result;
+    }
+  );
+
+  fastify.post('/api/auth/profile/third-party-picture', async (request, reply) => {
+    setNoStoreHeaders(reply);
+    const auth = await authenticateCustomer(request);
+    const body = parseBody(thirdPartyProfilePictureQuerySchema, request.body ?? {});
+    const result = await syncThirdPartyProfilePictureToAccount(
+      db,
+      env,
+      {
+        customerId: auth.customerId,
+        betterAuthUserId: auth.betterAuthUserId,
+        provider: body.provider
+      },
+      pictureDeps
+    );
+    const customer = await loadUnifiedCustomerDto(db, auth.customerId, auth.platform);
+    return {
+      provider: result.provider,
+      imageUrl: result.imageUrl,
+      customer
+    };
+  });
+
+  fastify.get('/api/auth/profile/avatar', async (request, reply) => {
+    const auth = await authenticateCustomer(request);
+    const [[custRow], [baUserRow]] = await Promise.all([
+      db
+        .select({ avatarUrl: customers.avatarUrl })
+        .from(customers)
+        .where(eq(customers.id, auth.customerId))
+        .limit(1),
+      auth.betterAuthUserId
+        ? db
+            .select({ image: authUsers.image })
+            .from(authUsers)
+            .where(eq(authUsers.id, auth.betterAuthUserId))
+            .limit(1)
+        : Promise.resolve([undefined])
+    ]);
+
+    const rawUrl = baUserRow?.image ?? custRow?.avatarUrl ?? null;
+    if (!rawUrl) {
+      throw notFound('AVATAR_NOT_FOUND', 'No profile picture found for this account.');
+    }
+
+    if (rawUrl.startsWith('data:image/')) {
+      const parsed = parseImageDataUrl(rawUrl);
+      if (!parsed) {
+        throw notFound('AVATAR_NOT_FOUND', 'Profile picture payload is invalid.');
+      }
+      reply.header('Content-Type', parsed.mimeType);
+      reply.header('Cache-Control', 'private, max-age=300');
+      reply.header('Cross-Origin-Resource-Policy', 'same-site');
+      return reply.send(parsed.buffer);
+    }
+
+    if (!rawUrl.startsWith('https://')) {
+      throw notFound('AVATAR_NOT_FOUND', 'Profile picture URL is not externally fetchable.');
+    }
+
+    const fetchFn = pictureDeps.fetchImpl ?? fetch;
+    const upstream = await fetchFn(rawUrl, {
+      method: 'GET',
+      signal: AbortSignal.timeout(5000)
+    }).catch(() => null);
+
+    if (!upstream || !upstream.ok) {
+      throw notFound('AVATAR_UNAVAILABLE', 'Unable to fetch third-party profile picture.');
+    }
+
+    const contentType = upstream.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (!contentType.startsWith('image/')) {
+      throw notFound('AVATAR_INVALID', 'Third-party avatar response is not an image.');
+    }
+
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    if (buf.length === 0 || buf.length > 5 * 1024 * 1024) {
+      throw notFound('AVATAR_UNAVAILABLE', 'Third-party profile picture size is invalid.');
+    }
+
+    reply.header('Content-Type', contentType);
+    reply.header('Cache-Control', 'private, max-age=300');
+    reply.header('Cross-Origin-Resource-Policy', 'same-site');
+    return reply.send(buf);
   });
 
   fastify.post('/api/auth/link/code', async (request, reply) => {

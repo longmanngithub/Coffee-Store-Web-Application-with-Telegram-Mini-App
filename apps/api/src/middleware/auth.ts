@@ -236,6 +236,7 @@ export function createAuthMiddleware(
             customerId: sessions.customerId,
             displayName: customers.displayName,
             phone: customers.phone,
+            avatarUrl: customers.avatarUrl,
             betterAuthUserId: customers.betterAuthUserId
           })
           .from(sessions)
@@ -275,7 +276,8 @@ export function createAuthMiddleware(
       id: userRecord.id,
       name: userRecord.name,
       email: userRecord.email,
-      phone: userRecord.phone ?? null
+      phone: userRecord.phone ?? null,
+      image: userRecord.image ?? null
     });
 
     const [[tgIdentity], authMethods] = await Promise.all([
@@ -307,7 +309,7 @@ export function createAuthMiddleware(
       phone: customer.phone ?? userRecord.phone ?? null,
       email: userRecord.email,
       emailVerified: Boolean(userRecord.emailVerified),
-      image: userRecord.image ?? null,
+      image: userRecord.image ?? customer.avatarUrl ?? null,
       role: normalizeUserRole(userRecord.role),
       hasWebAccount: true,
       hasTelegramAccount: hasTelegram,

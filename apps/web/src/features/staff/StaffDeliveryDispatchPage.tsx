@@ -851,7 +851,7 @@ export function StaffDeliveryDispatchPage() {
       {/* TAB 1: FULL-SCREEN DISPATCH & LIVE FLEET MAP */}
       {tab === 'dispatch' ? (
         dispatchQuery.isLoading ? (
-          <StaffDeliverySkeleton />
+          <StaffDeliverySkeleton showHeader={false} />
         ) : (
           <div
             className="relative h-[calc(100dvh-13rem)] min-h-[600px] w-full overflow-hidden rounded-3xl border shadow-sm"

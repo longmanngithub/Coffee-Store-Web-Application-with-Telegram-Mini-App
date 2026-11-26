@@ -288,6 +288,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           order_status_events,
           cutluy_webhook_events,
           stripe_webhook_events,
+          checkout_payment_sessions,
           payments,
           order_item_options,
           order_items,

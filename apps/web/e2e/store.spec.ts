@@ -112,15 +112,15 @@ test('Desktop customer flow: menu filters, configurator, web registration, cart 
   await page.getByRole('button', { name: /Show Stripe Sandbox test cards/i }).click();
   await expect(page.getByText('4242 4242 4242 4242')).toBeVisible();
 
-  await page.getByRole('button', { name: /Continue to Simulated Payment · \$16\.00/i }).click();
-  await expect(page.getByRole('heading', { name: /Pay Order KC-/ })).toBeVisible();
+  await page.getByRole('button', { name: /Continue to Payment · \$16\.00/i }).click();
+  await expect(page.getByRole('heading', { name: /Complete Payment · \$16\.00/i })).toBeVisible();
 
-  await expect(page.getByRole('button', { name: 'Cancel Unpaid Order' })).toBeVisible({ timeout: 10000 });
-  await page.getByRole('button', { name: 'Cancel Unpaid Order' }).click();
+  await expect(page.getByRole('button', { name: 'Cancel Payment' })).toBeVisible({ timeout: 10000 });
+  await page.getByRole('button', { name: 'Cancel Payment' }).click();
   await expect(page).toHaveURL(/\/cart$/);
 
   await page.goto('/orders');
-  await expect(page.getByText('Canceled').first()).toBeVisible();
+  await expect(page.getByText(/No orders yet/i).first()).toBeVisible();
   expect(pageErrors).toEqual([]);
   await context.close();
 });

@@ -48,7 +48,7 @@ import { Checkbox, ToggleSwitch } from '../../design-system/FormControls.js';
 import { InfiniteScrollSentinel, useInfiniteScroll } from '../../design-system/InfiniteScrollList.js';
 import { ModalDialog } from '../../design-system/ModalDialog.js';
 import { PageTransition } from '../../design-system/MotionPrimitives.js';
-import { StaffInventorySkeleton } from '../../design-system/PageSkeletons.js';
+import { Skeleton, StaffInventorySkeleton } from '../../design-system/PageSkeletons.js';
 import {
   StaffMetricCard,
   StaffPageHeader,
@@ -3137,9 +3137,16 @@ function RecipesAvailabilityTab({
         </div>
 
         {menuQuery.isLoading ? (
-          <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-            Loading menu recipes…
-          </p>
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label="Loading menu recipes"
+            className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3"
+          >
+            {[0, 1, 2].map((i) => (
+              <Skeleton key={i} className="h-36 w-full rounded-3xl" />
+            ))}
+          </div>
         ) : filteredRows.length === 0 ? (
           <EmptyState title="No items match your recipe filter" message="Switch filter pills or edit a drink recipe." />
         ) : (

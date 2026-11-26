@@ -179,6 +179,8 @@ export const createOrderSchema = z.object({
   expectedQuote: expectedDeliveryQuoteSchema.optional()
 });
 
+export type CreateOrderInput = z.infer<typeof createOrderSchema>;
+
 export const productImagePathSchema = z
   .string()
   .trim()
@@ -212,6 +214,10 @@ export const updateCustomerProfileSchema = z
 
 export const telegramLoginPollSchema = z.object({
   loginToken: z.string().trim().min(16).max(128)
+});
+
+export const thirdPartyProfilePictureQuerySchema = z.object({
+  provider: z.enum(['google', 'facebook', 'telegram']).optional()
 });
 
 export const telegramWidgetAuthSchema = z.object({

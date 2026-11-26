@@ -294,6 +294,26 @@ export async function redeemAccountLinkCode(
       .set({ customerId: webCustomer.id })
       .where(eq(sessions.customerId, telegramCustomer.id));
 
+    if (!webCustomer.avatarUrl && telegramCustomer.avatarUrl) {
+      await tx
+        .update(customers)
+        .set({ avatarUrl: telegramCustomer.avatarUrl, updatedAt: now })
+        .where(eq(customers.id, webCustomer.id));
+
+      const [linkedWebUser] = await tx
+        .select({ image: authUsers.image })
+        .from(authUsers)
+        .where(eq(authUsers.id, webCustomer.betterAuthUserId))
+        .limit(1);
+
+      if (linkedWebUser && !linkedWebUser.image) {
+        await tx
+          .update(authUsers)
+          .set({ image: telegramCustomer.avatarUrl, updatedAt: now })
+          .where(eq(authUsers.id, webCustomer.betterAuthUserId));
+      }
+    }
+
     // Merge per-merchant carts cleanly, combining identical drink configurations up to max qty 20
     const sourceCarts = await tx
       .select({ id: carts.id, merchantId: carts.merchantId })
@@ -599,6 +619,7 @@ export async function upsertTelegramCustomer(
     telegramUserId: string;
     displayName: string;
     username?: string;
+    photoUrl?: string | null;
     allowsWriteToPm: boolean;
   }
 ): Promise<{ customerId: string; phone: string | null }> {
@@ -609,6 +630,7 @@ export async function upsertTelegramCustomer(
         identityId: authIdentities.id,
         customerId: customers.id,
         phone: customers.phone,
+        avatarUrl: customers.avatarUrl,
         betterAuthUserId: customers.betterAuthUserId
       })
       .from(authIdentities)
@@ -621,6 +643,8 @@ export async function upsertTelegramCustomer(
       )
       .limit(1);
 
+    const normalizedPhotoUrl = telegramUser.photoUrl?.trim() || null;
+
     if (existing) {
       await tx
         .update(authIdentities)
@@ -631,14 +655,29 @@ export async function upsertTelegramCustomer(
         })
         .where(eq(authIdentities.id, existing.identityId));
 
+      if (!existing.avatarUrl && normalizedPhotoUrl) {
+        await tx
+          .update(customers)
+          .set({ avatarUrl: normalizedPhotoUrl, updatedAt: now })
+          .where(eq(customers.id, existing.customerId));
+      }
+
       let resolvedPhone = existing.phone;
-      if (!resolvedPhone && existing.betterAuthUserId) {
+      if (existing.betterAuthUserId) {
         const [linkedUser] = await tx
-          .select({ phone: authUsers.phone })
+          .select({ phone: authUsers.phone, image: authUsers.image })
           .from(authUsers)
           .where(eq(authUsers.id, existing.betterAuthUserId))
           .limit(1);
-        resolvedPhone = linkedUser?.phone ?? null;
+        if (!resolvedPhone) {
+          resolvedPhone = linkedUser?.phone ?? null;
+        }
+        if (linkedUser && !linkedUser.image && normalizedPhotoUrl) {
+          await tx
+            .update(authUsers)
+            .set({ image: normalizedPhotoUrl, updatedAt: now })
+            .where(eq(authUsers.id, existing.betterAuthUserId));
+        }
       }
 
       return {
@@ -650,7 +689,8 @@ export async function upsertTelegramCustomer(
     const [created] = await tx
       .insert(customers)
       .values({
-        displayName: telegramUser.displayName
+        displayName: telegramUser.displayName,
+        ...(normalizedPhotoUrl ? { avatarUrl: normalizedPhotoUrl } : {})
       })
       .returning({ id: customers.id });
 
@@ -682,6 +722,7 @@ export async function approveTelegramWebLoginToken(
       firstName?: string;
       lastName?: string;
       username?: string;
+      photoUrl?: string | null;
     };
   }
 ): Promise<{ customerId: string; phone: string | null }> {
@@ -712,6 +753,7 @@ export async function approveTelegramWebLoginToken(
     telegramUserId: String(params.telegramUser.id),
     displayName,
     username: params.telegramUser.username,
+    photoUrl: params.telegramUser.photoUrl,
     allowsWriteToPm: true
   });
 

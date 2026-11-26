@@ -16,6 +16,7 @@ import { Button } from '../../design-system/Button.js';
 import { EmptyState, ErrorBanner } from '../../design-system/Feedback.js';
 import { Checkbox } from '../../design-system/FormControls.js';
 import { PageTransition } from '../../design-system/MotionPrimitives.js';
+import { StaffLoyaltySkeleton } from '../../design-system/PageSkeletons.js';
 import {
   StaffMetricCard,
   StaffPageHeader,
@@ -378,6 +379,10 @@ export function StaffLoyaltyPage() {
     setPlanValidityDays(String(pl.validityDays));
     setPlanCapDollars((pl.coveredUnitCapCents / 100).toFixed(2));
     setPlanActive(pl.isActive);
+  }
+
+  if (configQuery.isLoading && plansQuery.isLoading && purchasesQuery.isLoading) {
+    return <StaffLoyaltySkeleton />;
   }
 
   return (

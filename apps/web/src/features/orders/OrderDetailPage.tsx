@@ -371,10 +371,15 @@ export function OrderDetailPage() {
 
   // Open the printed receipt popup automatically right after checkout placement
   useEffect(() => {
-    if (justPlaced && orderQuery.data) {
+    if (
+      justPlaced &&
+      orderQuery.data &&
+      orderQuery.data.status !== 'pending_payment' &&
+      orderQuery.data.status !== 'canceled'
+    ) {
       setReceiptOpen(true);
     }
-  }, [justPlaced, orderQuery.data?.id]);
+  }, [justPlaced, orderQuery.data?.id, orderQuery.data?.status]);
 
   const mobileSheetTopOffset =
     isDeliveryOrder && deliveryTrackingQuery.data ? 116 : SHEET_TOP_OFFSET;

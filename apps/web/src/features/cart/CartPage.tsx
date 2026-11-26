@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Layers, MapPin, Pencil, Plus, ShoppingBag, Trash2 } from 'lucide-react';
+import { Check, Layers, Lock, MapPin, Pencil, Plus, ShoppingBag, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import {
@@ -453,14 +453,21 @@ export function CartPage() {
                         const matchedBundle = entry.bundleId
                           ? bundles.find((b) => b.id === entry.bundleId)
                           : undefined;
-                        const matchedSlot = matchedBundle?.slots.find(
-                          (s) => s.slotName === comp.bundleSlotNameSnapshot
-                        );
+                        const matchedSlot =
+                          matchedBundle?.slots.find(
+                            (s) => s.slotName === comp.bundleSlotNameSnapshot
+                          ) ??
+                          matchedBundle?.slots.find((s) =>
+                            s.items.some((si) => si.productId === comp.productId)
+                          );
                         const matchedSlotItem = matchedSlot?.items.find(
                           (si) => si.productId === comp.productId
                         );
-                        const canEditCompModifiers =
-                          !matchedSlotItem || matchedSlotItem.allowModifiers !== false;
+                        const canEditCompModifiers = Boolean(
+                          matchedSlotItem &&
+                            matchedSlotItem.allowModifiers !== false &&
+                            (matchedSlotItem.unlockedOptionGroupIds?.length ?? 0) > 0
+                        );
                         return (
                           <div key={comp.id} className="flex items-start justify-between gap-2.5">
                             <div className="flex min-w-0 items-start gap-2.5">
@@ -496,6 +503,18 @@ export function CartPage() {
                                 <Pencil className="h-3 w-3" aria-hidden="true" />
                                 <span>Edit</span>
                               </Link>
+                            ) : matchedSlotItem ? (
+                              <span
+                                aria-label={`Recipe locked for ${comp.productName}`}
+                                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[0.6875rem] font-semibold"
+                                style={{
+                                  backgroundColor: 'var(--bg-subtle)',
+                                  color: 'var(--text-secondary)'
+                                }}
+                              >
+                                <Lock className="h-3 w-3" aria-hidden="true" />
+                                <span>Locked</span>
+                              </span>
                             ) : null}
                           </div>
                         );

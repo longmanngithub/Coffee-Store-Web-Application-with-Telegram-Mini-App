@@ -287,4 +287,77 @@ describe('AuthPage', () => {
     await user.click(screen.getByRole('tab', { name: /Addresses/i }));
     expect(screen.getAllByRole('button', { name: 'Sign Out' }).length).toBe(1);
   });
+
+  it('offers third-party profile picture sync only for third-party logins and hides it for local email/password users', async () => {
+    const syncSpy = vi.spyOn(api.auth, 'syncThirdPartyPicture').mockResolvedValue({
+      provider: 'google',
+      imageUrl: 'https://lh3.googleusercontent.com/a/synced-pic',
+      customer: {
+        id: 'cust-oauth',
+        displayName: 'Google User',
+        email: 'google@example.com',
+        emailVerified: true,
+        image: 'https://lh3.googleusercontent.com/a/synced-pic',
+        phone: null,
+        role: 'customer',
+        platform: 'web',
+        hasWebAccount: true,
+        hasTelegramAccount: true,
+        authMethods: ['google', 'telegram'],
+        telegramUsername: 'google_tg',
+        allowsWriteToPm: true
+      }
+    });
+    spies.push(syncSpy);
+
+    const user = userEvent.setup();
+    const first = renderAuthPage({
+      customer: {
+        id: 'cust-local',
+        displayName: 'Local User',
+        email: 'local@example.com',
+        emailVerified: true,
+        image: null,
+        phone: null,
+        role: 'customer',
+        platform: 'web',
+        hasWebAccount: true,
+        hasTelegramAccount: false,
+        authMethods: ['email'],
+        telegramUsername: null,
+        allowsWriteToPm: false
+      }
+    });
+
+    await user.click(screen.getByRole('button', { name: /Add photo/i }));
+    expect(screen.queryByRole('button', { name: /Sync Google Photo/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Sync Telegram Photo/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    first.unmount();
+
+    renderAuthPage({
+      customer: {
+        id: 'cust-oauth',
+        displayName: 'Google User',
+        email: 'google@example.com',
+        emailVerified: true,
+        image: null,
+        phone: null,
+        role: 'customer',
+        platform: 'web',
+        hasWebAccount: true,
+        hasTelegramAccount: true,
+        authMethods: ['google', 'telegram'],
+        telegramUsername: 'google_tg',
+        allowsWriteToPm: true
+      }
+    });
+
+    await user.click(screen.getByRole('button', { name: /Add photo/i }));
+    const syncGoogleBtn = await screen.findByRole('button', { name: /Sync Google Photo/i });
+    expect(screen.getByRole('button', { name: /Sync Telegram Photo/i })).toBeInTheDocument();
+    await user.click(syncGoogleBtn);
+
+    expect(syncSpy).toHaveBeenCalledWith('google');
+  });
 });
