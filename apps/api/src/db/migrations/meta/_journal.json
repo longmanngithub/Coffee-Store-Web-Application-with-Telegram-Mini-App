@@ -15,6 +15,13 @@
       "when": 1795673632336,
       "tag": "0001_checkout_payment_sessions",
       "breakpoints": false
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797490000000,
+      "tag": "0002_integrations_vault",
+      "breakpoints": false
     }
   ]
 }

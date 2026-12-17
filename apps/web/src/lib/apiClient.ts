@@ -8,6 +8,7 @@ import type {
   ApiErrorEnvelope,
   AuditLogEntryDto,
   AuthProvidersDto,
+  StaffAuditLogsResponseDto,
   BranchCapacityStatusDto,
   BranchDeliveryConfigDto,
   BranchDeliveryReadinessRowDto,
@@ -79,6 +80,10 @@ import type {
   EvidenceMigrationExecutionResultDto,
   EvidenceMigrationStatusResponseDto,
   InspectionOutcome,
+  IntegrationAuditEventDto,
+  IntegrationCredentialRowDto,
+  IntegrationProviderItemDto,
+  IntegrationTestResultDto,
   InventoryCostAdjustmentDto,
   InventoryCountSessionDto,
   InventoryItemDto,
@@ -1747,7 +1752,24 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload)
       }),
-    auditLogs: () => request<{ logs: AuditLogEntryDto[] }>('/api/staff/audit-logs'),
+    auditLogs: (params?: {
+      page?: number;
+      limit?: number;
+      action?: string;
+      targetType?: string;
+      actorType?: string;
+      search?: string;
+    }) => {
+      const sp = new URLSearchParams();
+      if (params?.page) sp.set('page', String(params.page));
+      if (params?.limit) sp.set('limit', String(params.limit));
+      if (params?.action) sp.set('action', params.action);
+      if (params?.targetType) sp.set('targetType', params.targetType);
+      if (params?.actorType) sp.set('actorType', params.actorType);
+      if (params?.search) sp.set('search', params.search);
+      const qs = sp.toString();
+      return request<StaffAuditLogsResponseDto>(`/api/staff/audit-logs${qs ? `?${qs}` : ''}`);
+    },
     notifications: () =>
       request<{ deliveries: NotificationDeliveryDto[] }>('/api/staff/notifications')
   },
@@ -4117,6 +4139,54 @@ export const api = {
       request<{ expense: DriverExpenseDto }>('/api/staff/driver/expenses', {
         method: 'POST',
         body: JSON.stringify(payload)
+      })
+  },
+
+  staffIntegrations: {
+    list: () => request<{ data: IntegrationProviderItemDto[] }>('/api/staff/integrations'),
+    credentials: () =>
+      request<{ data: IntegrationCredentialRowDto[] }>('/api/staff/integrations/credentials'),
+    audit: () => request<{ data: IntegrationAuditEventDto[] }>('/api/staff/integrations/audit'),
+    update: (
+      provider: string,
+      payload: {
+        enabled: boolean;
+        publicConfig: Record<string, string>;
+        secrets?: Record<string, string>;
+        clearSecrets?: string[];
+      }
+    ) =>
+      request<{ saved: boolean; provider: string; webhookNote?: string }>(
+        `/api/staff/integrations/${encodeURIComponent(provider)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload)
+        }
+      ),
+    reset: (provider: string) =>
+      request<{ deleted: boolean; provider: string }>(
+        `/api/staff/integrations/${encodeURIComponent(provider)}`,
+        {
+          method: 'DELETE'
+        }
+      ),
+    test: (provider: string) =>
+      request<IntegrationTestResultDto>(
+        `/api/staff/integrations/${encodeURIComponent(provider)}/test`,
+        {
+          method: 'POST',
+          body: JSON.stringify({})
+        }
+      ),
+    reveal: (provider: string, key: string) =>
+      request<{ value: string }>('/api/staff/integrations/reveal', {
+        method: 'POST',
+        body: JSON.stringify({ provider, key })
+      }),
+    sendTestEmail: (to: string) =>
+      request<{ ok: boolean; message: string }>('/api/staff/integrations/gmail_smtp/send-test', {
+        method: 'POST',
+        body: JSON.stringify({ to })
       })
   }
 };

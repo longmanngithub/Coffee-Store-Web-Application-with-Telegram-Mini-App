@@ -387,12 +387,28 @@ describe('Domain 1 tenant routing & receipt classification UI', () => {
     expect(screen.getAllByText('Owner').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('MERCHANT_OWNER')).toBeNull();
 
-    // Collapsing desktop sidebar reveals the vertically centered protruding Show Sidebar handle
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Hide sidebar' }));
-    const showBtn = screen.getByRole('button', { name: 'Show sidebar' });
-    expect(showBtn).toBeInTheDocument();
-    expect(showBtn.className).toContain('top-1/2');
-    expect(showBtn.className).toContain('-translate-y-1/2');
+    // Desktop sidebar follows Stockly's hover-to-expand rail: collapsed (72px) by default,
+    // expands to 276px floating overlay on hover, and collapses back on mouse leave.
+    expect(screen.queryByRole('button', { name: 'Hide sidebar' })).toBeNull();
+    const sidebar = screen.getByLabelText('Workspace sidebar');
+    expect(sidebar).toHaveAttribute('data-expanded', 'false');
+    expect(sidebar.className).toContain('w-[72px]');
+
+    fireEvent.mouseEnter(sidebar);
+    expect(sidebar).toHaveAttribute('data-expanded', 'true');
+    expect(sidebar.className).toContain('w-[276px]');
+    expect(within(sidebar).getByRole('link', { name: 'Audit Logs' })).toHaveAttribute(
+      'href',
+      '/staff/audit'
+    );
+    expect(within(sidebar).getByRole('link', { name: 'Integrations' })).toHaveAttribute(
+      'href',
+      '/staff/integrations'
+    );
+
+    fireEvent.mouseLeave(sidebar.parentElement!);
+    expect(sidebar).toHaveAttribute('data-expanded', 'false');
+    expect(sidebar.className).toContain('w-[72px]');
     storeSpy.mockRestore();
   });
 

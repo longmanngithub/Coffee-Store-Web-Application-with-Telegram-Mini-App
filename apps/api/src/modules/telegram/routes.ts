@@ -5,6 +5,8 @@ import type { AppDb } from '../../db/client.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { unauthorized } from '../../lib/errors.js';
 import { requireScopedStaff } from '../access/guard.js';
+import { resolveRuntimeTelegramConfig } from '../integrations/adapters.js';
+import type { IntegrationRuntimeResolver } from '../integrations/runtime.js';
 import {
   handleTelegramUpdate,
   TELEGRAM_BOT_COMMANDS,
@@ -30,18 +32,21 @@ export function registerTelegramRoutes(
   env: AppEnv,
   betterAuth: BetterAuthInstance,
   botClient: TelegramBotClient,
-  appBaseUrl?: string
+  appBaseUrl?: string,
+  integrationResolver?: IntegrationRuntimeResolver
 ): void {
   fastify.post('/api/webhooks/telegram', async (request) => {
-    if (env.NODE_ENV === 'production' && !env.TELEGRAM_WEBHOOK_SECRET) {
+    const tgCfg = await resolveRuntimeTelegramConfig(integrationResolver, env);
+    const webhookSecret = tgCfg.webhookSecret;
+    if (env.NODE_ENV === 'production' && !webhookSecret) {
       throw unauthorized(
         'TELEGRAM_WEBHOOK_SECRET_REQUIRED',
         'Telegram webhook secret is not configured.'
       );
     }
-    if (env.TELEGRAM_WEBHOOK_SECRET) {
+    if (webhookSecret) {
       const token = request.headers['x-telegram-bot-api-secret-token'];
-      if (!verifyTelegramWebhookSecret(token, env.TELEGRAM_WEBHOOK_SECRET)) {
+      if (!verifyTelegramWebhookSecret(token, webhookSecret)) {
         throw unauthorized('INVALID_TELEGRAM_WEBHOOK_SECRET', 'Invalid Telegram webhook secret.');
       }
     }

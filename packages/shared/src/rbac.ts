@@ -272,6 +272,11 @@ export const PERMISSION_CLASSIFICATION: Readonly<
   },
 
   // Security, Audit & Platform
+  'merchant.integrations.manage': {
+    granularity: 'coarse',
+    resourceScope: 'merchant',
+    riskLevel: 'critical'
+  },
   'audit.read': { granularity: 'coarse', resourceScope: 'branch', riskLevel: 'elevated' },
   'notifications.read': { granularity: 'coarse', resourceScope: 'merchant', riskLevel: 'standard' },
   'platform.merchants.review': { granularity: 'coarse', resourceScope: 'platform', riskLevel: 'elevated' },
@@ -671,7 +676,16 @@ const RAW_PERMISSION_CATALOG: ReadonlyArray<BasePermissionDefinition> = [
     scope: 'merchant'
   },
 
-  // Security, Audit & Platform (6)
+  // Security, Audit & Platform (7)
+  {
+    key: 'merchant.integrations.manage',
+    categoryKey: 'security',
+    categoryLabel: 'Security, Audit & Platform',
+    title: 'Manage Integrations & Secrets Vault',
+    description:
+      'Configures encrypted API credentials, live connection tests, secret reveals, and environment overrides.',
+    scope: 'merchant'
+  },
   {
     key: 'audit.read',
     categoryKey: 'security',
@@ -808,7 +822,8 @@ const ORDERED_PERMISSION_SPECS: ReadonlyArray<{
   { key: 'delivery.expenses.submit', depth: 0 },
   { key: 'delivery.expenses.approve', depth: 0 },
 
-  // Security & Audit (2 merchant)
+  // Security & Audit (3 merchant)
+  { key: 'merchant.integrations.manage', depth: 0 },
   { key: 'audit.read', depth: 0 },
   { key: 'notifications.read', depth: 0 }
 ];
@@ -853,6 +868,7 @@ export const PERMISSION_IMPLICATIONS: Readonly<
     'catalog.promotions.manage'
   ],
   'merchant.settings.read': ['merchant.branches.read', 'merchant.integrations.read'],
+  'merchant.integrations.manage': ['merchant.integrations.read', 'merchant.settings.read'],
   'merchant.settings.write': ['merchant.settings.read', 'merchant.exchange_rates.manage'],
   'merchant.branches.manage': ['merchant.branches.read', 'merchant.branches.overrides'],
   'merchant.team.manage': ['merchant.team.read', 'merchant.roles.read'],
@@ -928,6 +944,7 @@ export const ADMIN_TIER_PERMISSIONS: readonly Domain1Permission[] = [
   'merchant.team.manage',
   'merchant.roles.manage',
   'merchant.settings.write',
+  'merchant.integrations.manage',
   'merchant.branches.manage',
   'catalog.write',
   'payments.verify',

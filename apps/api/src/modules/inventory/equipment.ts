@@ -19,6 +19,8 @@ import { pickupLocations, products } from '../../db/schema.js';
 import type { BetterAuthInstance } from '../../lib/auth.js';
 import { conflict, forbidden, notFound, unauthorized } from '../../lib/errors.js';
 import { parseBody, parseUuid } from '../../lib/validation.js';
+import { resolveRuntimeAutomationSecrets } from '../integrations/adapters.js';
+import type { IntegrationRuntimeResolver } from '../integrations/runtime.js';
 import { canAccessBranch, requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { requireActiveMerchant } from '../tenancy/resolver.js';
@@ -332,7 +334,8 @@ export function registerEquipmentTelemetryRoutes(
   fastify: FastifyInstance,
   db: AppDb,
   env: AppEnv,
-  betterAuth: BetterAuthInstance
+  betterAuth: BetterAuthInstance,
+  integrationResolver?: IntegrationRuntimeResolver
 ): void {
   // 1. Authenticated External Device Telemetry Ingestion (with timing-safe shared secret)
   fastify.post('/api/equipment/telemetry', async (request, reply) => {
@@ -343,7 +346,12 @@ export function registerEquipmentTelemetryRoutes(
       typeof request.headers['x-equipment-telemetry-token'] === 'string'
         ? request.headers['x-equipment-telemetry-token']
         : undefined;
-    if (!verifyTimingSafeSecret(providedToken, env.EQUIPMENT_TELEMETRY_SECRET)) {
+    const autoSecrets = await resolveRuntimeAutomationSecrets(
+      integrationResolver,
+      env,
+      merchant.merchantId
+    );
+    if (!verifyTimingSafeSecret(providedToken, autoSecrets.equipmentTelemetrySecret)) {
       throw unauthorized(
         'INVALID_TELEMETRY_TOKEN',
         'Valid X-Equipment-Telemetry-Token header is required.'

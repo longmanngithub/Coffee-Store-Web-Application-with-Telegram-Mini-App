@@ -1102,7 +1102,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
           auth_date: String(Math.floor(Date.now() / 1000)),
           user: JSON.stringify({ id: 99887766, first_name: 'M9', username: 'm9_tg_user' })
         },
-        env.TELEGRAM_BOT_TOKEN
+        env.TELEGRAM_BOT_TOKEN!
       );
       const tgVerifyRes = await app.inject({
         method: 'POST',

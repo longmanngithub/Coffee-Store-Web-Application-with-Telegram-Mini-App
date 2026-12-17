@@ -269,7 +269,7 @@ describeIfDb('Shared Redis Rate-Limit, Lockout & Replay Protection Across Instan
         username: 'multi_inst',
         auth_date: Math.floor(Date.now() / 1000) - 5
       },
-      env.TELEGRAM_BOT_TOKEN
+      env.TELEGRAM_BOT_TOKEN!
     );
 
     const first = await appA.inject({
@@ -450,7 +450,7 @@ describeIfDb('Shared Redis Rate-Limit, Lockout & Replay Protection Across Instan
         username: 'cold_start_user',
         auth_date: Math.floor(Date.now() / 1000) - 3
       },
-      coldEnv.TELEGRAM_BOT_TOKEN
+      coldEnv.TELEGRAM_BOT_TOKEN!
     );
     const otSecret = 'cold-owntracks-secret-never-plaintext';
     const otHeader = `Basic ${Buffer.from(`cold-dev:${otSecret}`).toString('base64')}`;

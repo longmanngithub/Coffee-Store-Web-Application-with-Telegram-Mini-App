@@ -7,7 +7,8 @@ export type SchedulerJobName =
   | 'cleanup_delivery_locations'
   | 'expire_unpaid_orders'
   | 'staff_ops_checklists'
-  | 'notification_worker';
+  | 'notification_worker'
+  | 'supabase_keep_alive';
 
 function extractSanitizedErrorCode(err: unknown): string {
   if (err && typeof err === 'object') {

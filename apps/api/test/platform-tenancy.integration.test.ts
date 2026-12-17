@@ -754,7 +754,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
         'evt_d1_sandbox_paid',
         'payment_intent.succeeded',
         { id: pi.paymentIntentId, amount: sandboxOrder.totalCents },
-        env.STRIPE_WEBHOOK_SECRET
+        env.STRIPE_WEBHOOK_SECRET!
       );
       await app.inject({
         method: 'POST',
@@ -1704,7 +1704,7 @@ describe.skipIf(!isSafeTestDatabase(TEST_DATABASE_URL))(
       };
       const sortedEntries = Object.entries(initFields).sort(([a], [b]) => a.localeCompare(b));
       const checkString = sortedEntries.map(([k, v]) => `${k}=${v}`).join('\n');
-      const secretKey = crypto.createHmac('sha256', 'WebAppData').update(env.TELEGRAM_BOT_TOKEN).digest();
+      const secretKey = crypto.createHmac('sha256', 'WebAppData').update(env.TELEGRAM_BOT_TOKEN!).digest();
       const tmaHash = crypto.createHmac('sha256', secretKey).update(checkString).digest('hex');
       const tmaParams = new URLSearchParams();
       for (const [k, v] of sortedEntries) {

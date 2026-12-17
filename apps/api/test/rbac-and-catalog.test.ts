@@ -31,23 +31,28 @@ const TINY_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 describe('RBAC engine & sharp image pipeline', () => {
-  it('defines 51 unique permissions (47 merchant + 4 platform), 8 categories, and 17 color swatches', () => {
-    expect(DOMAIN1_PERMISSIONS).toHaveLength(51);
-    expect(PERMISSION_CATALOG).toHaveLength(51);
-    expect(MERCHANT_PERMISSION_CATALOG).toHaveLength(47);
+  it('defines 52 unique permissions (48 merchant + 4 platform), 8 categories, and 17 color swatches', () => {
+    expect(DOMAIN1_PERMISSIONS).toHaveLength(52);
+    expect(PERMISSION_CATALOG).toHaveLength(52);
+    expect(MERCHANT_PERMISSION_CATALOG).toHaveLength(48);
     expect(PERMISSION_CATEGORIES).toHaveLength(8);
     expect(ROLE_COLORS).toHaveLength(17);
 
     const uniqueKeys = new Set(PERMISSION_CATALOG.map((p) => p.key));
-    expect(uniqueKeys.size).toBe(51);
+    expect(uniqueKeys.size).toBe(52);
   });
 
   it('expands parent-to-child implied permissions and excludes platform permissions from merchant_owner', () => {
     const ownerPerms = resolveEffectivePermissions([], 'merchant_owner');
-    expect(ownerPerms.size).toBe(47);
+    expect(ownerPerms.size).toBe(48);
     expect(ownerPerms.has('merchant.roles.manage')).toBe(true);
+    expect(ownerPerms.has('merchant.integrations.manage')).toBe(true);
     expect(ownerPerms.has('ops.maintenance.manage')).toBe(true);
     expect(ownerPerms.has('platform.merchants.manage')).toBe(false);
+
+    const integrationsAdmin = resolveEffectivePermissions(['merchant.integrations.manage']);
+    expect(integrationsAdmin.has('merchant.integrations.read')).toBe(true);
+    expect(integrationsAdmin.has('merchant.settings.read')).toBe(true);
 
     const catalogEditor = resolveEffectivePermissions(['catalog.write']);
     expect(catalogEditor.has('catalog.read')).toBe(true);
@@ -146,7 +151,7 @@ describe('RBAC engine & sharp image pipeline', () => {
     const ownerPerms = resolveEffectivePermissionsWithOpa([], 'merchant_owner', {
       stripPlatform: true
     });
-    expect(ownerPerms.size).toBe(47);
+    expect(ownerPerms.size).toBe(48);
     expect(ownerPerms.has('platform.merchants.manage')).toBe(false);
 
     const selfOnlyDecision = await evaluateMerchantAccessWithOpa({

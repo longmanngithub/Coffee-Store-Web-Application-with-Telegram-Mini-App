@@ -57,6 +57,8 @@ import { syncOrderBranchStockLifecycle } from '../orders/stockLedger.js';
 import { finalizePassAndLoyaltyForOrderMilestone, releaseOrderLoyaltyAndPass } from '../loyalty/service.js';
 import type { OrderRealtimeEvent, OrderRealtimeHub } from '../realtime/hub.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
+import type { DynamicCutluyGateway, DynamicStripeGateway } from '../integrations/adapters.js';
+import type { IntegrationRuntimeResolver } from '../integrations/runtime.js';
 import { requireActiveMerchant } from '../tenancy/resolver.js';
 import { RealCutluyGateway, type CutluyGateway } from './cutluyGateway.js';
 import type { StripeGateway } from './gateway.js';
@@ -374,7 +376,8 @@ export function registerPaymentRoutes(
   realtimeHub?: OrderRealtimeHub,
   emailSender?: EmailSender,
   appBaseUrl?: string,
-  cutluyGatewayArg?: CutluyGateway
+  cutluyGatewayArg?: CutluyGateway,
+  integrationResolver?: IntegrationRuntimeResolver
 ): void {
   const { authenticateCustomer } = createAuthMiddleware(db, env, betterAuth);
   const cutluyGateway =
@@ -385,10 +388,39 @@ export function registerPaymentRoutes(
       baseUrl: env.CUTLUY_BASE_URL
     });
 
-  fastify.get('/api/payments/providers', async (): Promise<PaymentProvidersConfigDto> => {
+  fastify.get('/api/payments/providers', async (request, reply): Promise<PaymentProvidersConfigDto> => {
+    reply.header('Cache-Control', 'no-store');
+    let stripeSandbox = true;
+    let stripePublishableKey: string | null = null;
+    let cutluy = cutluyGateway.isConfigured();
+
+    if (integrationResolver) {
+      const merchant = await requireActiveMerchant(db, request, reply, {
+        allowInactiveForStaffOrPlatform: true
+      }).catch(() => null);
+      const merchantId = merchant?.merchantId;
+      const stripeCfg = await integrationResolver.resolveProvider('stripe', merchantId);
+      const dynStripe = stripeGateway as Partial<DynamicStripeGateway>;
+      if (typeof dynStripe.resolveRuntime === 'function') {
+        const rt = await dynStripe.resolveRuntime(merchantId);
+        stripeSandbox = rt.enabled;
+        stripePublishableKey = rt.publishableKey;
+      } else {
+        stripeSandbox = stripeCfg.source === 'vault' ? stripeCfg.enabled : true;
+        const pk = stripeCfg.publicConfig.publishable_key?.trim() || null;
+        stripePublishableKey = stripeSandbox && pk && pk.startsWith('pk_test_') ? pk : null;
+      }
+
+      const dynCutluy = cutluyGateway as Partial<DynamicCutluyGateway>;
+      if (typeof dynCutluy.isConfiguredAsync === 'function') {
+        cutluy = await dynCutluy.isConfiguredAsync(merchantId);
+      }
+    }
+
     return {
-      stripeSandbox: true,
-      cutluy: cutluyGateway.isConfigured(),
+      stripeSandbox,
+      stripePublishableKey,
+      cutluy,
       cod: true
     };
   });
@@ -2078,12 +2110,26 @@ export function registerPaymentRoutes(
         throw badRequest('INVALID_WEBHOOK_BODY', 'Expected raw JSON payload buffer.');
       }
 
+      let stripeWebhookSecret = env.STRIPE_WEBHOOK_SECRET;
+      if (integrationResolver) {
+        const stripeCfg = await integrationResolver.resolveProvider('stripe');
+        if (stripeCfg.enabled && stripeCfg.secrets.webhook_secret?.trim()) {
+          stripeWebhookSecret = stripeCfg.secrets.webhook_secret.trim();
+        }
+      }
+      if (!stripeWebhookSecret) {
+        throw badRequest(
+          'STRIPE_WEBHOOK_SECRET_MISSING',
+          'Stripe webhook signing secret is not configured.'
+        );
+      }
+
       let event: Stripe.Event;
       try {
         event = stripeGateway.constructWebhookEvent(
           request.body,
           signature,
-          env.STRIPE_WEBHOOK_SECRET
+          stripeWebhookSecret
         );
       } catch (err) {
         request.log.warn({ err }, 'Invalid Stripe webhook signature');
@@ -2435,13 +2481,21 @@ export function registerPaymentRoutes(
           ? request.headers['x-cutluy-event']
           : undefined;
 
+      let cutluyWebhookSecret = env.CUTLUY_WEBHOOK_SECRET;
+      if (integrationResolver) {
+        const cutluyCfg = await integrationResolver.resolveProvider('cutluy');
+        if (cutluyCfg.enabled && cutluyCfg.secrets.webhook_secret?.trim()) {
+          cutluyWebhookSecret = cutluyCfg.secrets.webhook_secret.trim();
+        }
+      }
+
       let event;
       try {
         event = cutluyGateway.verifyAndParseWebhook({
           rawBody: request.body,
           signatureHeader: signature,
           eventHeader,
-          webhookSecret: env.CUTLUY_WEBHOOK_SECRET
+          webhookSecret: cutluyWebhookSecret
         });
       } catch (err) {
         request.log.warn({ err }, 'CutLuy webhook verification failed');

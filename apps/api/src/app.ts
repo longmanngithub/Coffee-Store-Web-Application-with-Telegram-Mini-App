@@ -11,7 +11,7 @@ const gzipAsync = promisify(gzip);
 import type { AppEnv } from './config/env.js';
 import type { AppDb } from './db/client.js';
 import { createBetterAuth } from './lib/auth.js';
-import { DefaultEmailSender, type EmailSender } from './lib/email.js';
+import { type EmailSender } from './lib/email.js';
 import { AppError } from './lib/errors.js';
 import {
   createFastifyRateLimitStoreClass,
@@ -34,8 +34,8 @@ import { registerDomain5LoyaltyRoutes } from './modules/loyalty/routes.js';
 import { registerReportingRoutes } from './modules/reporting/routes.js';
 import { registerDomain6StaffOpsRoutes } from './modules/staffOps/routes.js';
 import { registerDeliveryRoutes } from './modules/delivery/routes.js';
-import { RealCutluyGateway, type CutluyGateway } from './modules/payments/cutluyGateway.js';
-import { RealStripeGateway, type StripeGateway } from './modules/payments/gateway.js';
+import { type CutluyGateway } from './modules/payments/cutluyGateway.js';
+import { type StripeGateway } from './modules/payments/gateway.js';
 import { registerPosAndRegisterRoutes } from './modules/payments/posAndRegisters.js';
 import { registerPaymentRoutes } from './modules/payments/routes.js';
 import { registerPrivacyRoutes } from './modules/privacy/routes.js';
@@ -45,9 +45,24 @@ import { registerCapacityAndKdsRoutes } from './modules/staff/capacityAndKds.js'
 import { registerStaffRoutes } from './modules/staff/routes.js';
 import { registerStoreRoutes } from './modules/store/routes.js';
 import { registerStorefrontCmsRoutes } from './modules/storefront/routes.js';
-import { DefaultTelegramBotClient, type TelegramBotClient } from './modules/telegram/bot.js';
-import { DefaultTelegramNotifier, type TelegramNotifier } from './modules/telegram/notifier.js';
+import { type TelegramBotClient } from './modules/telegram/bot.js';
+import { type TelegramNotifier } from './modules/telegram/notifier.js';
 import { registerTelegramRoutes } from './modules/telegram/routes.js';
+import {
+  DynamicCutluyGateway,
+  DynamicEmailSender,
+  DynamicStripeGateway,
+  DynamicTelegramBotClient,
+  DynamicTelegramNotifier
+} from './modules/integrations/adapters.js';
+import { registerIntegrationRoutes } from './modules/integrations/routes.js';
+import {
+  IntegrationRuntimeResolver,
+  RedisVersionTracker,
+  type IntegrationVersionTracker
+} from './modules/integrations/runtime.js';
+import { PostgresIntegrationStore, type IntegrationStore } from './modules/integrations/store.js';
+import { VaultCrypto } from './modules/integrations/vaultCrypto.js';
 import {
   hasPendingNotificationContextEnqueue,
   runWithNotificationContext
@@ -65,6 +80,8 @@ export interface BuildAppOptions {
   telegramBotClient?: TelegramBotClient;
   thirdPartyPictureDeps?: ThirdPartyPictureDeps;
   evidenceStorageFetch?: typeof fetch;
+  integrationStore?: IntegrationStore;
+  integrationFetch?: typeof fetch;
   rateLimitStore?: SharedRateLimitStore;
   enableRateLimit?: boolean;
   logger?: boolean;
@@ -263,22 +280,34 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     });
   });
 
-  const stripeGateway = options.stripeGateway ?? new RealStripeGateway(env.STRIPE_SECRET_KEY);
-  const cutluyGateway =
-    options.cutluyGateway ??
-    new RealCutluyGateway({
-      apiKey: env.CUTLUY_API_KEY,
-      webhookSecret: env.CUTLUY_WEBHOOK_SECRET,
-      baseUrl: env.CUTLUY_BASE_URL
-    });
+  const vaultCrypto = VaultCrypto.fromSecrets({
+    masterKey: env.INTEGRATIONS_MASTER_KEY,
+    fallbackSecret: env.BETTER_AUTH_SECRET,
+    isProduction: env.NODE_ENV === 'production'
+  });
+  const integrationStore = options.integrationStore ?? new PostgresIntegrationStore(db, vaultCrypto);
+  const versionTracker: IntegrationVersionTracker | undefined = env.REDIS_URL
+    ? new RedisVersionTracker(env.REDIS_URL, env.REDIS_KEY_PREFIX)
+    : undefined;
+  const integrationResolver = new IntegrationRuntimeResolver({
+    store: integrationStore,
+    envSource: env as unknown as Record<string, string | number | boolean | undefined>,
+    versionTracker
+  });
+  fastify.addHook('onClose', async () => {
+    await integrationResolver.close();
+  });
+
+  const stripeGateway = options.stripeGateway ?? new DynamicStripeGateway(integrationResolver);
+  const cutluyGateway = options.cutluyGateway ?? new DynamicCutluyGateway(integrationResolver);
   const telegramAppBaseUrl =
     env.FRONTEND_ORIGINS.find((origin) => origin.startsWith('https://')) ?? env.FRONTEND_ORIGINS[0];
   const telegramNotifier =
     options.telegramNotifier ??
-    new DefaultTelegramNotifier(env.TELEGRAM_BOT_TOKEN, fastify.log, telegramAppBaseUrl);
+    new DynamicTelegramNotifier(integrationResolver, fastify.log, telegramAppBaseUrl);
   const telegramBotClient =
     options.telegramBotClient ??
-    new DefaultTelegramBotClient(env.TELEGRAM_BOT_TOKEN, fastify.log);
+    new DynamicTelegramBotClient(integrationResolver, fastify.log);
 
   fastify.get('/api/health', async () => {
     await db.execute(sql`SELECT 1`);
@@ -290,20 +319,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   const realtimeHub = new OrderRealtimeHub();
-  const emailSender =
-    options.emailSender ??
-    new DefaultEmailSender({
-      smtpHost: env.SMTP_HOST,
-      smtpPort: env.SMTP_PORT,
-      smtpUser: env.SMTP_USER,
-      smtpPass: env.SMTP_PASS,
-      from:
-        env.EMAIL_FROM ??
-        (env.SMTP_USER
-          ? `Kampot Coffee <${env.SMTP_USER}>`
-          : 'Kampot Coffee <noreply@kampotcoffee.local>'),
-      logger: fastify.log
-    });
+  const dynamicEmailSender = options.emailSender
+    ? undefined
+    : new DynamicEmailSender(integrationResolver, fastify.log);
+  const emailSender = options.emailSender ?? dynamicEmailSender!;
   fastify.addHook('onClose', async () => {
     emailSender.close?.();
   });
@@ -346,7 +365,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     rateLimitStore,
     telegramBotClient,
     hasCustomTelegramBotClient: Boolean(options.telegramBotClient),
-    thirdPartyPictureDeps: options.thirdPartyPictureDeps
+    thirdPartyPictureDeps: options.thirdPartyPictureDeps,
+    integrationResolver
   });
   registerDomain1AuthRoutes(fastify, db, env, betterAuth, emailSender, {
     enableRateLimit: options.enableRateLimit !== false,
@@ -356,9 +376,15 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   registerStoreRoutes(fastify, db, env, betterAuth);
   registerCatalogRoutes(fastify, db, env, betterAuth);
   registerCartRoutes(fastify, db, env, betterAuth);
-  registerMediaRoutes(fastify, db, env, betterAuth);
+  registerMediaRoutes(fastify, db, env, betterAuth, integrationResolver);
   registerStorefrontCmsRoutes(fastify, db, env, betterAuth);
   registerFavoritesRoutes(fastify, db, env, betterAuth);
+  registerIntegrationRoutes(fastify, db, env, betterAuth, integrationResolver, {
+    appBaseUrl: telegramAppBaseUrl,
+    dynamicEmailSender,
+    enableRateLimit: options.enableRateLimit !== false,
+    fetchImpl: options.integrationFetch
+  });
 
   // Deactivate deferred SaaS platform administration/onboarding and cross-business marketplace discovery.
   const sendDeferredEndpointDisabled = async (_request: unknown, reply: any) => {
@@ -394,7 +420,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     realtimeHub,
     emailSender,
     telegramAppBaseUrl,
-    cutluyGateway
+    cutluyGateway,
+    integrationResolver
   );
   registerStaffRoutes(
     fastify,
@@ -405,7 +432,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     realtimeHub,
     emailSender,
     telegramAppBaseUrl,
-    rateLimitStore
+    rateLimitStore,
+    integrationResolver
   );
   registerPosAndRegisterRoutes(fastify, db, env, betterAuth, realtimeHub, cutluyGateway);
   registerCapacityAndKdsRoutes(
@@ -429,7 +457,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     telegramAppBaseUrl
   );
   registerBranchInventoryLedgerRoutes(fastify, db, env, betterAuth);
-  registerDomain4InventoryRoutes(fastify, db, env, betterAuth, realtimeHub);
+  registerDomain4InventoryRoutes(fastify, db, env, betterAuth, realtimeHub, integrationResolver);
   registerDomain5LoyaltyRoutes(fastify, db, env, betterAuth);
   registerDomain6StaffOpsRoutes(
     fastify,
@@ -439,7 +467,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     realtimeHub,
     emailSender,
     telegramNotifier,
-    options.evidenceStorageFetch
+    options.evidenceStorageFetch,
+    integrationResolver
   );
   registerDeliveryRoutes(
     fastify,
@@ -450,11 +479,20 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     telegramNotifier,
     emailSender,
     telegramAppBaseUrl,
-    options.evidenceStorageFetch
+    options.evidenceStorageFetch,
+    integrationResolver
   );
   registerReportingRoutes(fastify, db, env, betterAuth);
   registerRealtimeRoutes(fastify, db, env, betterAuth, realtimeHub);
-  registerTelegramRoutes(fastify, db, env, betterAuth, telegramBotClient, telegramAppBaseUrl);
+  registerTelegramRoutes(
+    fastify,
+    db,
+    env,
+    betterAuth,
+    telegramBotClient,
+    telegramAppBaseUrl,
+    integrationResolver
+  );
 
   return fastify;
 }

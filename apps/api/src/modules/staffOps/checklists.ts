@@ -67,6 +67,8 @@ import { parseBody, parseUuid } from '../../lib/validation.js';
 import { requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { dispatchTrackedNotification } from '../notifications/outbox.js';
+import { resolveRuntimeAutomationSecrets } from '../integrations/adapters.js';
+import type { IntegrationRuntimeResolver } from '../integrations/runtime.js';
 import { recordSchedulerRun } from '../ops/diagnostics.js';
 import type { DbOrTx } from '../orders/queries.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
@@ -789,6 +791,7 @@ export function registerStaffOpsChecklistRoutes(
     emailSender?: EmailSender;
     telegramNotifier?: TelegramNotifier;
     evidenceStorageFetch?: typeof fetch;
+    integrationResolver?: IntegrationRuntimeResolver;
   }
 ): void {
   const storageFetch = deps.evidenceStorageFetch ?? fetch;
@@ -2760,7 +2763,8 @@ export function registerStaffOpsChecklistRoutes(
     query?: unknown;
     body?: unknown;
   }) => {
-    const expectedSecret = env.CRON_SECRET;
+    const autoSecrets = await resolveRuntimeAutomationSecrets(deps.integrationResolver, env);
+    const expectedSecret = autoSecrets.cronSecret;
     if (!expectedSecret) {
       throw conflict(
         'CRON_SECRET_NOT_CONFIGURED',

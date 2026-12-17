@@ -303,3 +303,19 @@ _Avoid_: Shared Fleet Passwords, Client-Claimed Driver IDs, Or Permanent Route H
 **Single-Use Customer Delivery PIN (`delivery_handoff_credentials`)**:
 Expiring, hashed 6-digit handoff credential (`timingSafeEqual` / single-use) presented by the customer to the currently assigned driver to atomically complete delivery and finalize eligible loyalty side effects, remaining usable offline during OwnTracks GPS outages.
 _Avoid_: Cash-On-Delivery Collection Or GPS-Gated Final Handoff
+
+---
+
+## Integrations Vault, Keep-Alive & System Governance
+
+**Integrations & Secrets Vault (`integration_provider_configs`, `integration_audit_events`)**:
+Per-merchant, AES-256-GCM encrypted runtime configuration store (`0002_integrations_vault.sql`, RLS-enabled) for modular third-party providers (`stripe`, `cutluy`, `telegram`, `gmail_smtp`, `supabase_storage`, `oauth_social`, `automation_security`) managed at `/staff/integrations` under OPA permission `merchant.integrations.manage`, resolving credentials in strict `vault > .env > unset` precedence with Redis cross-instance hot-reload, masked registry views, and 15-second auto-remasking audited secret reveals.
+_Avoid_: Storing Plaintext Provider Secrets In Database Rows, Requiring Redeploys To Rotate Integration Keys, Or Allowing Live Stripe (`sk_live_`/`pk_live_`) Keys
+
+**Supabase Keep-Alive (`supabase_keep_alive`, `/api/internal/cron/keep-alive`)**:
+`CRON_SECRET`-protected heartbeat endpoint recording real PostgreSQL table reads, `scheduler_runs` execution rows (60s cooldown), and optional Storage pings on a redundant 48-hour cadence (Vercel Schedules `0 3 */2 * *` + GitHub Actions `0 4 */2 * *`) to prevent Supabase Free-tier 7-day inactivity pauses.
+_Avoid_: Unauthenticated Keep-Alive Routes Or Relying On Static Non-Database Health Checks To Keep Postgres Active
+
+**System Audit Trail (`audit_logs`, `/staff/audit`)**:
+Merchant- and branch-scoped operational accountability log enriched with actor identity and branch names via `GET /api/staff/audit-logs` (`Cache-Control: private, no-store`), surfaced in the Staff Portal with infinite-scroll lazy loading, action/target/actor facets, CSV export, and raw JSON metadata inspection.
+_Avoid_: Logging Raw Secret Values In Audit Payloads Or Loading Unbounded Full-Table Audit History In One Request

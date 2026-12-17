@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+const emptyToUndefined = (v: unknown) =>
+  typeof v === 'string' && v.trim() === '' ? undefined : v;
+
 const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -14,37 +17,51 @@ const envSchema = z.object({
     .default('kampot-coffee'),
   FRONTEND_ORIGIN: z.string().trim().min(1).default('http://localhost:5173'),
   COOKIE_SECURE: z.preprocess(
-    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    emptyToUndefined,
     z
       .enum(['true', 'false'])
       .optional()
       .transform((v) => (v === undefined ? undefined : v === 'true'))
   ),
-  STRIPE_SECRET_KEY: z
-    .string()
-    .trim()
-    .refine((v) => v.startsWith('sk_test_'), {
-      message:
-        'STRIPE_SECRET_KEY must start with sk_test_. Live Stripe keys are strictly forbidden.'
-    }),
-  STRIPE_WEBHOOK_SECRET: z
-    .string()
-    .trim()
-    .refine((v) => v.startsWith('whsec_'), {
-      message: 'STRIPE_WEBHOOK_SECRET must start with whsec_.'
-    }),
-  CUTLUY_API_KEY: z.string().trim().min(1).optional(),
-  CUTLUY_WEBHOOK_SECRET: z.string().trim().min(1).optional(),
+  INTEGRATIONS_MASTER_KEY: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
+  STRIPE_SECRET_KEY: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .trim()
+      .refine((v) => v.startsWith('sk_test_'), {
+        message:
+          'STRIPE_SECRET_KEY must start with sk_test_. Live Stripe keys are strictly forbidden.'
+      })
+      .optional()
+  ),
+  STRIPE_WEBHOOK_SECRET: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .trim()
+      .refine((v) => v.startsWith('whsec_'), {
+        message: 'STRIPE_WEBHOOK_SECRET must start with whsec_.'
+      })
+      .optional()
+  ),
+  STRIPE_PUBLISHABLE_KEY: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
+  VITE_STRIPE_PUBLISHABLE_KEY: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
+  CUTLUY_API_KEY: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
+  CUTLUY_WEBHOOK_SECRET: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
   CUTLUY_BASE_URL: z.string().trim().url().default('https://cutluy.com'),
-  TELEGRAM_BOT_TOKEN: z.string().trim().min(1, 'TELEGRAM_BOT_TOKEN is required'),
-  TELEGRAM_WEBHOOK_SECRET: z.string().trim().min(1).optional(),
-  TELEGRAM_WEBHOOK_URL: z.string().trim().url().optional(),
-  TELEGRAM_BOT_USERNAME: z
-    .string()
-    .trim()
-    .min(1)
-    .optional()
-    .transform((v) => v?.replace(/^@/, '')),
+  TELEGRAM_BOT_TOKEN: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
+  TELEGRAM_WEBHOOK_SECRET: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
+  TELEGRAM_WEBHOOK_URL: z.preprocess(emptyToUndefined, z.string().trim().url().optional()),
+  TELEGRAM_BOT_USERNAME: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .transform((v) => v?.replace(/^@/, ''))
+  ),
   TELEGRAM_INIT_DATA_MAX_AGE_SECONDS: z.coerce.number().int().min(60).max(86400).default(900),
   BETTER_AUTH_SECRET: z.string().trim().min(32).optional(),
   BETTER_AUTH_URL: z.string().trim().url().optional(),
@@ -158,16 +175,24 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
       throw new Error('BETTER_AUTH_SECRET (unique 32+ chars) is required in production.');
     }
     if (
-      !parsed.TELEGRAM_WEBHOOK_SECRET ||
-      parsed.TELEGRAM_WEBHOOK_SECRET.length < 16 ||
-      parsed.TELEGRAM_WEBHOOK_SECRET.startsWith('replace_with_')
+      parsed.INTEGRATIONS_MASTER_KEY &&
+      (parsed.INTEGRATIONS_MASTER_KEY.length < 32 ||
+        parsed.INTEGRATIONS_MASTER_KEY.startsWith('replace_with_'))
+    ) {
+      throw new Error('INTEGRATIONS_MASTER_KEY must be at least 32 characters in production.');
+    }
+    if (
+      parsed.TELEGRAM_BOT_TOKEN &&
+      (!parsed.TELEGRAM_WEBHOOK_SECRET ||
+        parsed.TELEGRAM_WEBHOOK_SECRET.length < 16 ||
+        parsed.TELEGRAM_WEBHOOK_SECRET.startsWith('replace_with_'))
     ) {
       throw new Error('TELEGRAM_WEBHOOK_SECRET (min 16 chars) is required in production.');
     }
     if (
-      parsed.STRIPE_SECRET_KEY.includes('replace_with_') ||
-      parsed.STRIPE_WEBHOOK_SECRET.includes('replace_with_') ||
-      parsed.TELEGRAM_BOT_TOKEN.startsWith('replace_with_')
+      parsed.STRIPE_SECRET_KEY?.includes('replace_with_') ||
+      parsed.STRIPE_WEBHOOK_SECRET?.includes('replace_with_') ||
+      parsed.TELEGRAM_BOT_TOKEN?.startsWith('replace_with_')
     ) {
       throw new Error(
         'Production placeholder credentials are not allowed for Stripe or Telegram configuration.'
@@ -219,8 +244,11 @@ export function parseEnv(source: Record<string, string | undefined>): AppEnv {
     ACTIVE_MERCHANT_SLUG: parsed.ACTIVE_MERCHANT_SLUG,
     FRONTEND_ORIGINS: origins,
     COOKIE_SECURE: resolvedCookieSecure,
+    INTEGRATIONS_MASTER_KEY: parsed.INTEGRATIONS_MASTER_KEY,
     STRIPE_SECRET_KEY: parsed.STRIPE_SECRET_KEY,
     STRIPE_WEBHOOK_SECRET: parsed.STRIPE_WEBHOOK_SECRET,
+    STRIPE_PUBLISHABLE_KEY: parsed.STRIPE_PUBLISHABLE_KEY,
+    VITE_STRIPE_PUBLISHABLE_KEY: parsed.VITE_STRIPE_PUBLISHABLE_KEY,
     CUTLUY_API_KEY: parsed.CUTLUY_API_KEY,
     CUTLUY_WEBHOOK_SECRET: parsed.CUTLUY_WEBHOOK_SECRET,
     CUTLUY_BASE_URL: parsed.CUTLUY_BASE_URL,

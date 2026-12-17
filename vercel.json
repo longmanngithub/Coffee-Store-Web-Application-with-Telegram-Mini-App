@@ -59,5 +59,12 @@
       "source": "/((?!api/|assets/).*)",
       "destination": "/index.html"
     }
-  ]
+  ],
+  "schedules": {
+    "supabase-keep-alive": {
+      "schedule": "0 3 */2 * *",
+      "path": "/api/internal/cron/keep-alive",
+      "requestMethod": "GET"
+    }
+  }
 }

@@ -2308,3 +2308,23 @@ export const reviewDriverExpenseSchema = z.object({
   reviewNote: z.string().trim().max(300).optional(),
   externalPayoutReference: z.string().trim().max(120).optional()
 });
+
+// ---------------------------------------------------------------------------
+// Integrations & Configuration Vault Schemas
+// ---------------------------------------------------------------------------
+
+export const updateIntegrationProviderSchema = z.object({
+  enabled: z.boolean(),
+  publicConfig: z.record(z.string(), z.string()).default({}),
+  secrets: z.record(z.string(), z.string()).default({}),
+  clearSecrets: z.array(z.string().trim().min(1).max(64)).max(20).optional()
+});
+
+export const revealIntegrationSecretSchema = z.object({
+  provider: z.string().trim().min(1).max(64),
+  key: z.string().trim().min(1).max(64)
+});
+
+export const sendIntegrationTestEmailSchema = z.object({
+  to: z.string().trim().email()
+});

@@ -4,13 +4,27 @@ import { pathToFileURL } from 'node:url';
 import { parseEnv as parseDotEnv } from 'node:util';
 import { parseEnv } from './config/env.js';
 import { createDb } from './db/client.js';
-import { DefaultEmailSender } from './lib/email.js';
+import {
+  DynamicEmailSender,
+  DynamicTelegramNotifier
+} from './modules/integrations/adapters.js';
+import {
+  IntegrationRuntimeResolver,
+  RedisVersionTracker
+} from './modules/integrations/runtime.js';
+import { PostgresIntegrationStore } from './modules/integrations/store.js';
+import { VaultCrypto } from './modules/integrations/vaultCrypto.js';
 import { processNotificationBatch } from './modules/notifications/worker.js';
 import { recordSchedulerRun } from './modules/ops/diagnostics.js';
-import { DefaultTelegramNotifier } from './modules/telegram/notifier.js';
 
 function reloadLocalEnvInDev(): void {
-  if (process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'test') return;
+  if (
+    process.env.NODE_ENV === 'production' ||
+    process.env.NODE_ENV === 'test' ||
+    process.env.IN_DOCKER === '1'
+  ) {
+    return;
+  }
   const envPath = path.resolve(import.meta.dirname, '../../../.env');
   if (!fs.existsSync(envPath)) return;
   const parsed = parseDotEnv(fs.readFileSync(envPath, 'utf8'));
@@ -44,23 +58,26 @@ async function main() {
     warn: (obj: unknown, msg?: string) => console.warn(JSON.stringify({ level: 'warn', msg, obj }))
   };
 
-  const telegramNotifier = new DefaultTelegramNotifier(
-    env.TELEGRAM_BOT_TOKEN,
+  const vaultCrypto = VaultCrypto.fromSecrets({
+    masterKey: env.INTEGRATIONS_MASTER_KEY,
+    fallbackSecret: env.BETTER_AUTH_SECRET,
+    isProduction: env.NODE_ENV === 'production'
+  });
+  const integrationStore = new PostgresIntegrationStore(db, vaultCrypto);
+  const integrationResolver = new IntegrationRuntimeResolver({
+    store: integrationStore,
+    envSource: env as unknown as Record<string, string | number | boolean | undefined>,
+    versionTracker: env.REDIS_URL
+      ? new RedisVersionTracker(env.REDIS_URL, env.REDIS_KEY_PREFIX)
+      : undefined
+  });
+
+  const telegramNotifier = new DynamicTelegramNotifier(
+    integrationResolver,
     logger,
     telegramAppBaseUrl
   );
-  const emailSender = new DefaultEmailSender({
-    smtpHost: env.SMTP_HOST,
-    smtpPort: env.SMTP_PORT,
-    smtpUser: env.SMTP_USER,
-    smtpPass: env.SMTP_PASS,
-    from:
-      env.EMAIL_FROM ??
-      (env.SMTP_USER
-        ? `Kampot Coffee <${env.SMTP_USER}>`
-        : 'Kampot Coffee <noreply@kampotcoffee.local>'),
-    logger
-  });
+  const emailSender = new DynamicEmailSender(integrationResolver, logger);
 
   let shuttingDown = false;
   let sleepTimer: ReturnType<typeof setTimeout> | null = null;
@@ -131,6 +148,7 @@ async function main() {
     }
   } finally {
     emailSender.close();
+    await integrationResolver.close();
     await pool.end();
   }
 }

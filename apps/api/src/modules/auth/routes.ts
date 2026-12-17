@@ -57,6 +57,11 @@ import {
 } from '../tenancy/resolver.js';
 import { verifyTelegramInitData, verifyTelegramWidgetAuth } from '../telegram/verifyInitData.js';
 import {
+  resolveRuntimeOAuthConfig,
+  resolveRuntimeTelegramConfig
+} from '../integrations/adapters.js';
+import type { IntegrationRuntimeResolver } from '../integrations/runtime.js';
+import {
   generateAccountLinkCode,
   redeemAccountLinkCode,
   unlinkTelegramAccount,
@@ -250,6 +255,7 @@ export function registerAuthRoutes(
     telegramBotClient?: TelegramBotClient;
     hasCustomTelegramBotClient?: boolean;
     thirdPartyPictureDeps?: ThirdPartyPictureDeps;
+    integrationResolver?: IntegrationRuntimeResolver;
   } = {}
 ): void {
   const { authenticateCustomer, authenticateStaff } = createAuthMiddleware(db, env, betterAuth);
@@ -272,11 +278,15 @@ export function registerAuthRoutes(
   const authRateLimitEnabled = options.enableRateLimit !== false;
 
   fastify.get('/api/auth/providers', async (): Promise<AuthProvidersDto> => {
+    const [oauthCfg, tgCfg] = await Promise.all([
+      resolveRuntimeOAuthConfig(options.integrationResolver, env),
+      resolveRuntimeTelegramConfig(options.integrationResolver, env)
+    ]);
     return {
       emailPassword: true,
-      google: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
-      facebook: Boolean(env.FACEBOOK_CLIENT_ID && env.FACEBOOK_CLIENT_SECRET),
-      telegramBotUsername: env.TELEGRAM_BOT_USERNAME ?? null,
+      google: oauthCfg.google,
+      facebook: oauthCfg.facebook,
+      telegramBotUsername: tgCfg.botUsername ?? null,
       emailOtp: true,
       apple: false
     };
@@ -495,10 +505,17 @@ export function registerAuthRoutes(
       }
     }
     const body = parseBody(telegramVerifySchema, request.body);
+    const tgCfg = await resolveRuntimeTelegramConfig(options.integrationResolver, env);
+    if (!tgCfg.botToken) {
+      throw badRequest(
+        'TELEGRAM_NOT_CONFIGURED',
+        'Telegram Bot token is not configured on this server.'
+      );
+    }
     const verified = verifyTelegramInitData(
       body.initData,
-      env.TELEGRAM_BOT_TOKEN,
-      env.TELEGRAM_INIT_DATA_MAX_AGE_SECONDS
+      tgCfg.botToken,
+      tgCfg.initDataMaxAgeSeconds
     );
 
     const rawToken = generateSessionToken();
@@ -641,7 +658,8 @@ export function registerAuthRoutes(
         );
       }
     }
-    const botUsername = env.TELEGRAM_BOT_USERNAME?.replace(/^@/, '').trim();
+    const tgCfg = await resolveRuntimeTelegramConfig(options.integrationResolver, env);
+    const botUsername = tgCfg.botUsername?.replace(/^@/, '').trim();
     if (!botUsername) {
       throw badRequest(
         'TELEGRAM_BOT_USERNAME_MISSING',
@@ -769,13 +787,20 @@ export function registerAuthRoutes(
       }
     }
     const body = parseBody(telegramWidgetAuthSchema, request.body);
+    const tgCfg = await resolveRuntimeTelegramConfig(options.integrationResolver, env);
+    if (!tgCfg.botToken) {
+      throw badRequest(
+        'TELEGRAM_NOT_CONFIGURED',
+        'Telegram Bot token is not configured on this server.'
+      );
+    }
     const verified = verifyTelegramWidgetAuth(
       body,
-      env.TELEGRAM_BOT_TOKEN,
-      env.TELEGRAM_INIT_DATA_MAX_AGE_SECONDS
+      tgCfg.botToken,
+      tgCfg.initDataMaxAgeSeconds
     );
 
-    if (!(await authGuard.consumeOneTimeHash(body.hash, env.TELEGRAM_INIT_DATA_MAX_AGE_SECONDS))) {
+    if (!(await authGuard.consumeOneTimeHash(body.hash, tgCfg.initDataMaxAgeSeconds))) {
       throw unauthorized(
         'REPLAYED_TELEGRAM_AUTH',
         'This Telegram sign-in payload has already been used. Please sign in again.'
@@ -1013,10 +1038,11 @@ export function registerAuthRoutes(
   fastify.post('/api/auth/link/code', async (request, reply) => {
     setNoStoreHeaders(reply);
     const auth = await authenticateCustomer(request);
+    const tgCfg = await resolveRuntimeTelegramConfig(options.integrationResolver, env);
     return generateAccountLinkCode(db, {
       customerId: auth.customerId,
       platform: auth.platform,
-      botUsername: env.TELEGRAM_BOT_USERNAME
+      botUsername: tgCfg.botUsername
     });
   });
 

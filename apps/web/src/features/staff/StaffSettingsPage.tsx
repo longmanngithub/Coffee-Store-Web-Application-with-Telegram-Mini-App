@@ -7,6 +7,7 @@ import {
   LayoutGrid,
   MapPin,
   Pencil,
+  Plug,
   Plus,
   QrCode,
   Search,
@@ -951,7 +952,38 @@ export function StaffSettingsPage() {
   );
 
   const integrationsSection = (
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+    <div className="space-y-4">
+      <section
+        className="surface-card flex flex-wrap items-center justify-between gap-4 rounded-3xl border p-5"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex items-start gap-3">
+          <div
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
+            style={{
+              backgroundColor: 'var(--accent-tint)',
+              color: 'var(--accent-primary)'
+            }}
+          >
+            <Plug className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div>
+            <h2 className="text-[1rem] font-semibold">Integrations &amp; Secrets Vault</h2>
+            <p className="mt-0.5 text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+              Configure Stripe, CutLuy, Telegram Bot, Gmail SMTP, Supabase Storage, OAuth, and keep-alive automation on the fly without redeploying <code>.env</code>.
+            </p>
+          </div>
+        </div>
+        <SettingsRouterLink
+          to={buildMerchantPath('/staff/integrations', merchantSlug)}
+          className="inline-flex min-h-[38px] items-center gap-2 rounded-full px-4 text-[0.8125rem] font-semibold transition-opacity hover:opacity-90"
+          style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--on-accent)' }}
+        >
+          Open Integrations Vault
+        </SettingsRouterLink>
+      </section>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
       {/* CutLuy KHQR 30-Day Quota */}
       <section className="surface-card flex flex-col justify-between space-y-3 rounded-3xl p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1092,6 +1124,7 @@ export function StaffSettingsPage() {
           </Button>
         </div>
       </section>
+      </div>
     </div>
   );
 

@@ -1,6 +1,6 @@
 # System Architecture — Kampot Coffee
 
-> Status: **Single-Business Kampot Coffee Release (Domains 1–7, Delivery & Logistics Modules 27–29, Unified Baseline Migration `0000_unified_baseline.sql`, Coarse/Fine RBAC & Production Concurrency Hardening Built & Verified Locally; Shared/Live DB rollout, Redis provisioning, worker runtime & live deploy/delivery activation pending separate approval; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding, Shared Marketplace, Live Statutory Tax & Unapproved Live Loyalty Accrual Deferred)**
+> Status: **Single-Business Kampot Coffee Release (Domains 1–7, Delivery & Logistics Modules 27–29, Unified Baseline Migration `0000_unified_baseline.sql` + Integrations Vault `0002_integrations_vault.sql`, Coarse/Fine RBAC, System-Wide Khmer Localization, Audit Logs, Supabase Keep-Alive & Production Concurrency Hardening Built & Verified Locally; Shared/Live DB rollout, Redis provisioning, worker runtime & live deploy/delivery activation pending separate approval; Module 22 Dine-In, Future Pickup Slots, SaaS Onboarding, Shared Marketplace, Live Statutory Tax & Unapproved Live Loyalty Accrual Deferred)**
 > Scale target: Kampot Coffee (multi-branch Phnom Penh pickup network across 55 locations) across a unified **Telegram Mini App**, **Standalone Web Storefront** (`/`, `/m/kampot-coffee/*`), **Telegram Bot**, and **Staff & Roles Portal** (`/staff/*`, `/m/kampot-coffee/staff/*`).
 > Deployment lock: `ACTIVE_MERCHANT_SLUG=kampot-coffee` resolves all storefront and staff requests strictly to Kampot Coffee (`00000000-0000-4000-8000-000000000001`), blocks foreign merchant selectors across paths/headers/queries/hosts (`404`), bypasses SaaS plan/renewal gating, and deactivates `/api/platform/*` and `/api/discovery/*` (`404 ENDPOINT_DISABLED`).
 
@@ -105,17 +105,22 @@ telegram-bot/
 ├── api/
 │   └── index.mjs                        # Vercel serverless adapter (bodyParser: false for raw webhooks)
 ├── .github/workflows/
-│   └── ci.yml                           # GitHub Actions CI (typecheck, build, Postgres test) -> Vercel CD
+│   ├── ci.yml                           # GitHub Actions CI (typecheck, build, Postgres test) -> Vercel CD
+│   └── supabase-keep-alive.yml          # Redundant 48h Supabase free-tier keep-alive workflow (04:00 UTC)
 ├── package.json                         # pnpm workspace scripts (dev, build, typecheck, test, db:*, telegram:setup)
 ├── pnpm-workspace.yaml
-├── docker-compose.yml                   # Local PostgreSQL 16 (+ coffee_test DB init) & Redis 7
-├── vercel.json                          # Vercel static build, security headers, API/SPA rewrites
-├── .env.example                         # Environment template (Redis/Valkey, worker, optional OPA_URL / OPA_POLICY_PATH)
+├── docker/
+│   ├── Dockerfile.dev                   # Shared Node 22 + pnpm dev image for api, worker, web & db-init
+│   ├── db-init.sh                       # Auto-migrates & auto-seeds coffee_dev on first Docker Compose boot
+│   └── init-test-db.sql                 # Provisions coffee_test alongside coffee_dev
+├── docker-compose.yml                   # Full-stack local stack (postgres, redis, db-init, api, worker, web) with hot reload
+├── vercel.json                          # Vercel static build, security headers, API/SPA rewrites & supabase-keep-alive schedule (03:00 UTC)
+├── .env.example                         # Environment template (optional third-party secrets, INTEGRATIONS_MASTER_KEY, Redis/Valkey, worker, OPA)
 ├── GLOSSARY.md                          # Domain ubiquitous language definitions
 ├── LICENSE                              # MIT License
 ├── docs/                                # Architecture, Design System, Deployment, Operations, Testing, Driver Guide, Decisions, Legal docs
 ├── packages/
-│   └── shared/                          # Shared Zod schemas, DTO types, rbac.ts, i18n.ts, money.ts, eta.ts, passwordPolicy.ts, servings.ts, receipts.ts
+│   └── shared/                          # Shared Zod schemas, DTO types, rbac.ts (52 perms), i18n.ts + khmerPhrases.ts, money.ts, eta.ts, passwordPolicy.ts, servings.ts, receipts.ts
 ├── apps/
 │   ├── api/                             # Fastify 5 + TypeScript + Drizzle ORM backend
 │   │   └── src/
@@ -130,7 +135,8 @@ telegram-bot/
 │   │       │   ├── loyaltyPassesSchema.ts # Loyalty program configs/wallets/txns/stamps/vouchers/reservations, drink pass plans/purchases/redemptions, payment_settlements & pass_refund_claims
 │   │       │   ├── staffOpsSchema.ts    # Schedules, leave, swaps, kiosks/credentials, immutable punches/corrections, timesheets/exports, tip pools, training/reviews, SOP checklists, maintenance lockouts
 │   │       │   ├── deliveryLogisticsSchema.ts # Delivery defaults, 55-branch configs/zones, addresses, assignments/events, PIN handoff credentials, fleet, OwnTracks devices/latest GPS, expenses
-│   │       │   ├── migrations/          # Unified Drizzle baseline migration 0000_unified_baseline.sql (Domains 1–7, Delivery & Concurrency)
+│   │       │   ├── integrationsSchema.ts # Encrypted per-merchant/provider config vault (integration_provider_configs) & integration_audit_events
+│   │       │   ├── migrations/          # Drizzle SQL migrations: 0000_unified_baseline.sql (Domains 1–7, Delivery & Concurrency) + 0002_integrations_vault.sql (RLS Vault)
 │   │       │   ├── backfillPlatformTenancy.ts # Idempotent Kampot Coffee backfill + reconciliation checks
 │   │       │   ├── grantPlatformOperator.ts # Explicit CLI grant tool for Platform Operators
 │   │       │   ├── drinksCatalog.ts     # 13 categories, 3 promo banners, 160 drink & food items
@@ -152,18 +158,19 @@ telegram-bot/
 │   │       ├── middleware/auth.ts       # authenticateCustomer, authenticateStaff, CSRF Origin check
 │   │       ├── modules/
 │   │       │   ├── access/              # guard.ts, opaEngine.ts, policies/rbac.rego + rbac.wasm + rbacWasmBundle.ts
-│   │       │   ├── audit/               # Sensitive platform, merchant, role & verification audit logger
+│   │       │   ├── audit/               # Sensitive platform, merchant, role, verification & integration audit logger + enriched /api/staff/audit-logs query
 │   │       │   ├── auth/                # routes.ts, sessionAndMfa.ts (OTP/MFA/sessions/guest), linking.ts, security.ts
 │   │       │   ├── cart/                # Merchant-scoped cart CRUD, combo unit integrity (PUT/DELETE /bundles), guest merge & validation
 │   │       │   ├── catalog/             # queries.ts (pg_trgm search), routes.ts, catalogAdminRoutes.ts (CSV, reorder, banners), pricingBundlesRoutes.ts
 │   │       │   ├── delivery/            # Modules 27-29 (geo.ts, quoteEngine.ts, dispatchService.ts, owntracksIngest.ts, driverOpsService.ts, routes.ts)
 │   │       │   ├── entitlements/        # Active-deployment single-business bypass & legacy SaaS plan helpers
 │   │       │   ├── favorites/           # Saved custom drink favorites & 1-tap add-to-cart validation
+│   │       │   ├── integrations/        # AES-256-GCM vault (crypto.ts, providers.ts, configService.ts, liveAdapters.ts, routes.ts) with Redis cross-instance hot-reload
 │   │       │   ├── inventory/           # Ledger (FEFO/reserves/servings), FIFO costingAndBatch, suppliers/POs/transfers procurement, telemetry equipment, routes
 │   │       │   ├── loyalty/             # Loyalty wallet, stamps/vouchers, drink passes, allowance reservations & verified grant/refund service & routes
 │   │       │   ├── media/               # Staff Media Library with sharp WebP variants & in-use checks
 │   │       │   ├── notifications/       # Durable PG outbox (orderNotificationOutbox.ts), providerErrors.ts & bounded worker (worker.ts)
-│   │       │   ├── ops/                 # PII/secret-free operational diagnostics & scheduler telemetry (diagnostics.ts)
+│   │       │   ├── ops/                 # PII/secret-free operational diagnostics (diagnostics.ts) & Supabase keep-alive cron (keepAlive.ts)
 │   │       │   ├── orders/              # Order creation (KC-1001+), operations.ts (FOR NO KEY UPDATE capacity lock, KDS/packaging/PIN-QR, receipts), exceptions.ts (cancel/modify/refund/disruption), stockLedger.ts, queries.ts
 │   │       │   ├── payments/            # routes.ts, verification.ts, settlements.ts (canonical order/pass settlements & pass refund claims), posAndRegisters.ts (POS counter, sessions, invoices, reconciliation)
 │   │       │   ├── privacy/             # Consent tracking, verified export & PII anonymization
@@ -190,7 +197,7 @@ telegram-bot/
 │           ├── styles/                  # tokens.css, global.css (motion keyframes, reduced-transparency, print CSS)
 │           ├── design-system/           # Button, CupTicket, AnimatedSelect, DateTimeField, ModalDialog, ReceiptPrinter, ReactiveSkeleton, PageSkeletons, MediaPlaceholders, InfiniteScrollList, MotionPrimitives, StatusBadge, SandboxNotice, ToastContext
 │           ├── hooks/                   # useInfiniteScroll.tsx
-│           ├── lib/                     # apiClient.ts, authClient.ts, i18n.tsx, tenantPath.ts, queryClient.ts, qrcode.ts, imageUpload.ts, stripe.ts, useOrderEvents.ts, inventorySync.ts
+│           ├── lib/                     # apiClient.ts, authClient.ts, i18n.tsx, khmerDomTranslator.ts, tenantPath.ts, queryClient.ts, qrcode.ts, imageUpload.ts, stripe.ts, useOrderEvents.ts, inventorySync.ts
 │           ├── features/
 │           │   ├── auth/                # AuthPage (Account | Favorites tabs), AccountSecurityAndPrivacyPanels, Forgot/ResetPasswordPage
 │           │   ├── cart/                # CartPage (Combo Unit card, Change/Remove Combo, guest flow)
@@ -202,8 +209,8 @@ telegram-bot/
 │           │   ├── orders/              # OrdersPage, ReorderAction, OrderDetailPage (tracker, map sheet, Pickup PIN/QR card, non-completing Slide ack, ReceiptPrinter)
 │           │   ├── map/                 # StoreMapPage (OpenFreeMap + MapLibre GL JS + Nominatim + geo.ts)
 │           │   ├── legal/               # LegalPage (/legal/terms, /legal/privacy, /legal/compliance in EN/KH)
-│           │   └── staff/               # StaffDashboardPage, StaffReportsPage (/staff/reports), reportingUiHelpers.ts, StaffOperationsPage (/staff/operations), BranchKioskPage (/staff/kiosk), StaffOrdersPage, StaffKdsPage (/staff/kds), StaffPosPage (/staff/pos), StaffAvailabilityPage, StaffInventoryPage (/staff/inventory), StaffLoyaltyPage (/staff/loyalty), StaffMenuPage, StaffDiscountManagerPanel, StaffTeamPage, StaffDriverOnboardPage, StaffCatalogTools, StaffCommerceTools, StaffUsersPage, StaffRolesPage, StaffSettingsPage, ops/*
-│           ├── layouts/                 # CustomerShell & StaffShell (formatted role badge beside logo)
+│           │   └── staff/               # StaffDashboardPage, StaffReportsPage (/staff/reports), reportingUiHelpers.ts, StaffOperationsPage (/staff/operations), BranchKioskPage (/staff/kiosk), StaffOrdersPage, StaffKdsPage (/staff/kds), StaffPosPage (/staff/pos), StaffAvailabilityPage, StaffInventoryPage (/staff/inventory), StaffLoyaltyPage (/staff/loyalty), StaffMenuPage, StaffDiscountManagerPanel, StaffTeamPage, StaffDriverOnboardPage, StaffCatalogTools, StaffCommerceTools, StaffUsersPage, StaffRolesPage, StaffAuditLogsPage (/staff/audit), StaffIntegrationsPage (/staff/integrations), IntegrationBrandLogos, StaffSettingsPage, ops/*
+│           ├── layouts/                 # CustomerShell & auto-collapsing StaffShell (72px -> 276px hover rail, flush branch lock, compact 2-row profile footer)
 │           └── router.tsx               # Lazy-loaded routes supporting Kampot Coffee, /rewards, /pages/:slug, /m/kampot-coffee/*, and deferred redirects
 ```
 
@@ -212,9 +219,9 @@ Only `apps/web/src/platform/telegram.ts` may access `window.Telegram.WebApp`. Al
 
 ---
 
-## 3. PostgreSQL Schema Specification (`0000_unified_baseline.sql`, RLS Enabled)
+## 3. PostgreSQL Schema Specification (`0000_unified_baseline.sql` + `0002_integrations_vault.sql`, RLS Enabled)
 
-All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD` cents + converted `KHR` riel snapshots). All domain tables are consolidated into `apps/api/src/db/migrations/0000_unified_baseline.sql` and enable PostgreSQL Row-Level Security (`.enableRLS()`) to block unauthorized PostgREST/anon access on Supabase.
+All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD` cents + converted `KHR` riel snapshots). Domain tables live in `apps/api/src/db/migrations/0000_unified_baseline.sql` and `0002_integrations_vault.sql` with PostgreSQL Row-Level Security (`.enableRLS()`) enabled across all application tables to block unauthorized PostgREST/anon access on Supabase.
 
 ### Schema Highlights
 
@@ -243,7 +250,9 @@ All timestamps use `TIMESTAMPTZ` (UTC). Monetary amounts use integer cents (`USD
 10. **Delivery & Logistics Schema (Modules 27–29):**
    - 14 RLS-enabled tables (`merchant_delivery_defaults`, `branch_delivery_configs`, `branch_delivery_zones`, `customer_delivery_addresses`, `delivery_vehicles`, `driver_profiles`, `delivery_assignments` with `delivery_assignments_order_created_idx`, `delivery_assignment_events`, `delivery_handoff_credentials`, `driver_tracking_devices`, `driver_latest_locations` indexed on `expires_at`, `driver_documents`, `driver_safety_checks`, `driver_expenses`) plus additive delivery snapshot columns on `orders`, retaining `last_accepted_fix_at` on tracking devices and `primary_tracking_started_at` on `delivery_assignments`.
 11. **Durable Notification Outbox, Worker Fencing & Scheduler Telemetry:**
-   - `notification_event_seq`, `orders.telegram_receipt_sequence`, `orders.telegram_receipt_lock_token`, `telegram_receipt_lock_expires_at`, `telegram_receipt_ambiguous_at`, `notification_deliveries` (`claim_token` worker lease fencing + `notification_deliveries_dedupe_key_uq`), and `scheduler_runs` (recording cleanup, expiry, checklist, and notification sweep runs).
+   - `notification_event_seq`, `orders.telegram_receipt_sequence`, `orders.telegram_receipt_lock_token`, `telegram_receipt_lock_expires_at`, `telegram_receipt_ambiguous_at`, `notification_deliveries` (`claim_token` worker lease fencing + `notification_deliveries_dedupe_key_uq`), and `scheduler_runs` (recording cleanup, expiry, checklist, notification sweep, and `supabase_keep_alive` heartbeat runs).
+12. **Modular Integrations & Secrets Vault (`0002_integrations_vault.sql`):**
+   - `integration_provider_configs` (AES-256-GCM encrypted `secrets_ciphertext`/`secrets_iv`/`secrets_auth_tag` + non-secret `config_json` + `is_enabled` + `key_version`, scoped per `(merchant_id, provider_key)` with `tenant_isolation_policy` RLS and `anon`/`authenticated` revokes) and `integration_audit_events` (recording saves, 15s secret reveals, provider resets, and connection tests alongside central `audit_logs`). Resolves credentials live in `vault > .env > unset` order with Redis cross-instance cache invalidation and `merchant.integrations.manage` OPA RBAC enforcement (52 total permissions: 48 merchant + 4 platform).
 
 ---
 

@@ -511,7 +511,11 @@ export function CheckoutPage() {
     }
   }, [existingOrderQuery.data, navigate, qc]);
 
-  const { validation: stripeKeyStatus, stripePromise } = useMemo(() => getStripePromise(), []);
+  const runtimeStripePublishableKey = providersQuery.data?.stripePublishableKey ?? null;
+  const { validation: stripeKeyStatus, stripePromise } = useMemo(
+    () => getStripePromise(runtimeStripePublishableKey),
+    [runtimeStripePublishableKey]
+  );
 
   const activeStripeClientSecret = activeOrder
     ? paymentSession?.clientSecret
@@ -2616,7 +2620,7 @@ export function CheckoutPage() {
               ) : stripeKeyStatus.status === 'placeholder' ? (
                 <ErrorBanner
                   title="Stripe Sandbox Key Required"
-                  message="Set a real Stripe Sandbox publishable key (pk_test_...), secret key (sk_test_...), and webhook secret (whsec_...) in .env to render the interactive Stripe Payment Element."
+                  message="Configure a Stripe Sandbox publishable key (pk_test_...), secret key (sk_test_...), and webhook secret (whsec_...) in Staff Integrations (/staff/integrations) or .env to render the interactive Stripe Payment Element."
                   action={
                     <Button
                       size="sm"

@@ -16,11 +16,13 @@ import {
   MenuPageSkeleton,
   OrderDetailSkeleton,
   OrdersPageSkeleton,
+  StaffAuditLogsSkeleton,
   StaffAvailabilitySkeleton,
   StaffDashboardSkeleton,
   StaffDeliverySkeleton,
   StaffDriverOnboardSkeleton,
   StaffDriverWorkspaceSkeleton,
+  StaffIntegrationsSkeleton,
   StaffInventorySkeleton,
   StaffKdsSkeleton,
   StaffLoginSkeleton,
@@ -286,6 +288,16 @@ describe('System-wide PageSkeletons accuracy & accessibility', () => {
         name: 'StaffSettingsSkeleton',
         element: <StaffSettingsSkeleton />,
         expectedLabel: 'Loading store settings'
+      },
+      {
+        name: 'StaffIntegrationsSkeleton',
+        element: <StaffIntegrationsSkeleton />,
+        expectedLabel: 'Loading integrations vault'
+      },
+      {
+        name: 'StaffAuditLogsSkeleton',
+        element: <StaffAuditLogsSkeleton />,
+        expectedLabel: 'Loading audit logs'
       }
     ];
 

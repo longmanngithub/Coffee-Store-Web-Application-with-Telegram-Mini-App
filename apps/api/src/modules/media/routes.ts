@@ -24,6 +24,8 @@ import { parseBody, parseUuid } from '../../lib/validation.js';
 import { requireScopedStaff } from '../access/guard.js';
 import { recordAuditLog } from '../audit/logger.js';
 import { requireActiveMerchant } from '../tenancy/resolver.js';
+import { resolveRuntimeStorageEnv } from '../integrations/adapters.js';
+import type { IntegrationRuntimeResolver } from '../integrations/runtime.js';
 
 function mapMediaAssetDto(
   row: typeof mediaAssets.$inferSelect,
@@ -109,7 +111,8 @@ export function registerMediaRoutes(
   fastify: FastifyInstance,
   db: AppDb,
   env: AppEnv,
-  betterAuth: BetterAuthInstance
+  betterAuth: BetterAuthInstance,
+  integrationResolver?: IntegrationRuntimeResolver
 ): void {
   fastify.get<{ Querystring: { folder?: string; tag?: string; includeArchived?: string } }>(
     '/api/staff/media',
@@ -170,7 +173,8 @@ export function registerMediaRoutes(
       );
     }
 
-    const processed = await generateResponsiveImageVariants(env, {
+    const storageEnv = await resolveRuntimeStorageEnv(integrationResolver, env, merchantId);
+    const processed = await generateResponsiveImageVariants(storageEnv, {
       folder:
         body.folder === 'banners'
           ? 'banners'
@@ -290,7 +294,8 @@ export function registerMediaRoutes(
         throw notFound('MEDIA_ASSET_NOT_FOUND', 'Media asset not found.');
       }
 
-      const processed = await generateResponsiveImageVariants(env, {
+      const storageEnv = await resolveRuntimeStorageEnv(integrationResolver, env, merchantId);
+      const processed = await generateResponsiveImageVariants(storageEnv, {
         folder:
           existing.folder === 'banners'
             ? 'banners'

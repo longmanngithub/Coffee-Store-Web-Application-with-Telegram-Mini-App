@@ -6,7 +6,13 @@ import { parseEnv } from './config/env.js';
 import { createDb } from './db/client.js';
 
 function reloadLocalEnvInDev(): void {
-  if (process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'test') return;
+  if (
+    process.env.NODE_ENV === 'production' ||
+    process.env.NODE_ENV === 'test' ||
+    process.env.IN_DOCKER === '1'
+  ) {
+    return;
+  }
   const envPath = path.resolve(import.meta.dirname, '../../../.env');
   if (!fs.existsSync(envPath)) return;
   const parsed = parseDotEnv(fs.readFileSync(envPath, 'utf8'));

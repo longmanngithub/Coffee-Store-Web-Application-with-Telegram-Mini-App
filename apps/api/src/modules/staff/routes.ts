@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
   ALLOWED_STAFF_ORDER_TRANSITIONS,
@@ -36,7 +36,8 @@ import {
   authAccounts,
   authUsers,
   orders,
-  orderStatusEvents
+  orderStatusEvents,
+  pickupLocations
 } from '../../db/schema.js';
 import {
   deleteBetterAuthSessionsForUser,
@@ -90,6 +91,8 @@ import type { TelegramNotifier } from '../telegram/notifier.js';
 import { getAdminCustomerById, listAdminCustomers } from './customers.js';
 import { registerStaffRbacRoutes } from './rbacRoutes.js';
 import { expireAbandonedUnpaidOrders } from '../inventory/ledger.js';
+import { resolveRuntimeAutomationSecrets } from '../integrations/adapters.js';
+import type { IntegrationRuntimeResolver } from '../integrations/runtime.js';
 
 const STAFF_USER_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
 
@@ -111,7 +114,8 @@ export function registerStaffRoutes(
   realtimeHub?: OrderRealtimeHub,
   emailSender?: EmailSender,
   appBaseUrl?: string,
-  rateLimitStore?: SharedRateLimitStore
+  rateLimitStore?: SharedRateLimitStore,
+  integrationResolver?: IntegrationRuntimeResolver
 ): void {
   const effectiveRateLimitStore = rateLimitStore ?? new MemoryRateLimitStore();
   fastify.get<{ Querystring: { status?: string } }>(
@@ -1624,12 +1628,22 @@ export function registerStaffRoutes(
     }
   );
 
-  fastify.get('/api/staff/audit-logs', async (request, reply) => {
+  fastify.get<{
+    Querystring: {
+      action?: string;
+      targetType?: string;
+      actorType?: string;
+      search?: string;
+      page?: string;
+      limit?: string;
+    };
+  }>('/api/staff/audit-logs', async (request, reply) => {
     const scoped = await requireScopedStaff(db, env, betterAuth, request, reply, {
       permission: 'audit.read',
       allowApprovedMerchant: true
     });
     if (!scoped) return;
+    reply.header('Cache-Control', 'private, no-store');
 
     const branchScopedFilter =
       scoped.access.branchScopeMode === 'selected_branches'
@@ -1638,26 +1652,106 @@ export function registerStaffRoutes(
           : isNull(auditLogs.branchId)
         : undefined;
 
-    const rows = await db
-      .select()
-      .from(auditLogs)
-      .where(and(eq(auditLogs.merchantId, scoped.merchant.merchantId), branchScopedFilter))
-      .orderBy(desc(auditLogs.createdAt))
-      .limit(100);
+    const actionFilter = request.query.action?.trim() || '';
+    const targetTypeFilter = request.query.targetType?.trim() || '';
+    const actorTypeFilter = request.query.actorType?.trim() || '';
+    const searchFilter = request.query.search?.trim() || '';
+
+    const parsedPage = Number.parseInt(request.query.page ?? '1', 10);
+    const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+    const parsedLimit = Number.parseInt(request.query.limit ?? '30', 10);
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.min(100, Math.max(1, parsedLimit))
+      : 30;
+    const offset = (page - 1) * limit;
+
+    const baseScopeWhere = and(eq(auditLogs.merchantId, scoped.merchant.merchantId), branchScopedFilter);
+
+    const searchPattern = searchFilter ? `%${searchFilter}%` : null;
+    const filteredWhere = and(
+      baseScopeWhere,
+      actionFilter ? eq(auditLogs.action, actionFilter) : undefined,
+      targetTypeFilter ? eq(auditLogs.targetType, targetTypeFilter) : undefined,
+      actorTypeFilter ? eq(auditLogs.actorType, actorTypeFilter) : undefined,
+      searchPattern
+        ? or(
+            ilike(auditLogs.action, searchPattern),
+            ilike(auditLogs.targetType, searchPattern),
+            ilike(auditLogs.targetId, searchPattern),
+            ilike(authUsers.email, searchPattern),
+            ilike(authUsers.name, searchPattern),
+            sql`CAST(${auditLogs.metadataJson} AS text) ILIKE ${searchPattern}`
+          )
+        : undefined
+    );
+
+    const [rows, countRows, distinctActionsRows, distinctTargetsRows] = await Promise.all([
+      db
+        .select({
+          id: auditLogs.id,
+          merchantId: auditLogs.merchantId,
+          branchId: auditLogs.branchId,
+          branchName: pickupLocations.name,
+          actorUserId: auditLogs.actorUserId,
+          actorEmail: authUsers.email,
+          actorName: authUsers.name,
+          actorType: auditLogs.actorType,
+          action: auditLogs.action,
+          targetType: auditLogs.targetType,
+          targetId: auditLogs.targetId,
+          metadataJson: auditLogs.metadataJson,
+          createdAt: auditLogs.createdAt
+        })
+        .from(auditLogs)
+        .leftJoin(authUsers, eq(auditLogs.actorUserId, authUsers.id))
+        .leftJoin(pickupLocations, eq(auditLogs.branchId, pickupLocations.id))
+        .where(filteredWhere)
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(limit)
+        .offset(offset),
+      db
+        .select({ count: sql<number>`COUNT(*)::int` })
+        .from(auditLogs)
+        .leftJoin(authUsers, eq(auditLogs.actorUserId, authUsers.id))
+        .where(filteredWhere),
+      db
+        .selectDistinct({ action: auditLogs.action })
+        .from(auditLogs)
+        .where(baseScopeWhere)
+        .orderBy(asc(auditLogs.action))
+        .limit(100),
+      db
+        .selectDistinct({ targetType: auditLogs.targetType })
+        .from(auditLogs)
+        .where(baseScopeWhere)
+        .orderBy(asc(auditLogs.targetType))
+        .limit(100)
+    ]);
+
+    const total = countRows[0]?.count ?? 0;
 
     return {
       logs: rows.map((r) => ({
         id: r.id,
         merchantId: r.merchantId,
         branchId: r.branchId,
+        branchName: r.branchName ?? null,
         actorUserId: r.actorUserId,
+        actorEmail: r.actorEmail ?? null,
+        actorName: r.actorName ?? null,
         actorType: r.actorType,
         action: r.action,
         targetType: r.targetType,
         targetId: r.targetId,
         metadata: r.metadataJson ?? {},
         createdAt: r.createdAt.toISOString()
-      }))
+      })),
+      total,
+      page,
+      limit,
+      hasMore: offset + rows.length < total,
+      availableActions: distinctActionsRows.map((r) => r.action),
+      availableTargetTypes: distinctTargetsRows.map((r) => r.targetType)
     };
   });
 
@@ -1801,7 +1895,8 @@ export function registerStaffRoutes(
   });
 
   fastify.post('/api/internal/cron/process-notifications', async (request) => {
-    const expectedSecret = env.CRON_SECRET;
+    const autoSecrets = await resolveRuntimeAutomationSecrets(integrationResolver, env);
+    const expectedSecret = autoSecrets.cronSecret;
     if (!expectedSecret) {
       throw conflict(
         'CRON_SECRET_NOT_CONFIGURED',

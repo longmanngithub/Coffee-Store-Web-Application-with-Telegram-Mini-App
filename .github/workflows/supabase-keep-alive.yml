@@ -1,0 +1,33 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    # Run every 2 days at 04:00 UTC (redundant safety net alongside Vercel Schedules at 03:00 UTC)
+    - cron: '0 4 */2 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keep-alive:
+    name: Ping Supabase keep-alive endpoint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call /api/internal/cron/keep-alive
+        env:
+          APP_URL: ${{ vars.APP_URL || 'https://kampot-coffee.vercel.app' }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          ENDPOINT="${APP_URL%/}/api/internal/cron/keep-alive"
+          if [ -n "${CRON_SECRET:-}" ]; then
+            curl --fail --silent --show-error --max-time 30 \
+              -H "Authorization: Bearer ${CRON_SECRET}" \
+              "${ENDPOINT}"
+          else
+            curl --fail --silent --show-error --max-time 30 \
+              "${ENDPOINT}"
+          fi
+          echo ""

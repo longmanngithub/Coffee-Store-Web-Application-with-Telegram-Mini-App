@@ -11,6 +11,7 @@ import { registerStaffOpsMaintenanceRoutes } from './maintenance.js';
 import { registerStaffOpsPayrollAndTipsRoutes } from './payrollAndTips.js';
 import { registerStaffOpsSchedulingRoutes } from './scheduling.js';
 import { registerStaffOpsTrainingAndPerformanceRoutes } from './trainingAndPerformance.js';
+import type { IntegrationRuntimeResolver } from '../integrations/runtime.js';
 
 export function registerDomain6StaffOpsRoutes(
   fastify: FastifyInstance,
@@ -20,7 +21,8 @@ export function registerDomain6StaffOpsRoutes(
   realtimeHub?: OrderRealtimeHub,
   emailSender?: EmailSender,
   telegramNotifier?: TelegramNotifier,
-  evidenceStorageFetch?: typeof fetch
+  evidenceStorageFetch?: typeof fetch,
+  integrationResolver?: IntegrationRuntimeResolver
 ): void {
   registerStaffOpsSchedulingRoutes(fastify, db, env, betterAuth, {
     emailSender,
@@ -32,7 +34,8 @@ export function registerDomain6StaffOpsRoutes(
   registerStaffOpsChecklistRoutes(fastify, db, env, betterAuth, {
     emailSender,
     telegramNotifier,
-    evidenceStorageFetch
+    evidenceStorageFetch,
+    integrationResolver
   });
   registerStaffOpsMaintenanceRoutes(fastify, db, env, betterAuth, realtimeHub);
 }

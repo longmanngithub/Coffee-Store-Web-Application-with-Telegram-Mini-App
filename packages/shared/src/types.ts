@@ -580,6 +580,7 @@ export interface CutluyUsageDto {
 
 export interface PaymentProvidersConfigDto {
   stripeSandbox: boolean;
+  stripePublishableKey?: string | null;
   cutluy: boolean;
   cod?: boolean;
 }
@@ -858,13 +859,26 @@ export interface AuditLogEntryDto {
   id: string;
   merchantId: string | null;
   branchId: string | null;
+  branchName?: string | null;
   actorUserId: string | null;
+  actorEmail?: string | null;
+  actorName?: string | null;
   actorType: string;
   action: string;
   targetType: string;
   targetId: string | null;
   metadata: Record<string, unknown>;
   createdAt: string;
+}
+
+export interface StaffAuditLogsResponseDto {
+  logs: AuditLogEntryDto[];
+  total: number;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+  availableActions: string[];
+  availableTargetTypes: string[];
 }
 
 export interface UserSessionDto {
@@ -4036,4 +4050,93 @@ export interface DriverOnboardingQrDto {
   driverName: string;
   onboardingUrl: string;
   expiresAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// Integrations & Configuration Vault DTOs
+// ---------------------------------------------------------------------------
+
+export type IntegrationInputType = 'text' | 'password' | 'number' | 'url' | 'email' | 'select';
+export type IntegrationSourceType = 'vault' | 'env' | 'unset';
+export type IntegrationStatusType = 'active' | 'standby' | 'error' | 'unconfigured';
+
+export interface IntegrationFieldSpecDto {
+  key: string;
+  label: string;
+  envKey: string;
+  placeholder: string;
+  defaultValue?: string;
+  required: boolean;
+  isSecret: boolean;
+  inputType: IntegrationInputType;
+  options?: string[];
+  helpText?: string;
+}
+
+export interface MaskedSecretFieldDto {
+  key: string;
+  label: string;
+  envKey: string;
+  placeholder: string;
+  required: boolean;
+  maskedValue: string;
+  hasValue: boolean;
+  source: IntegrationSourceType;
+}
+
+export interface IntegrationProviderItemDto {
+  provider: string;
+  name: string;
+  category: string;
+  description: string;
+  enabled: boolean;
+  status: IntegrationStatusType;
+  source: IntegrationSourceType;
+  publicFields: IntegrationFieldSpecDto[];
+  publicConfig: Record<string, string>;
+  secretFields: MaskedSecretFieldDto[];
+  lastTestedAt?: string | null;
+  lastTestOk?: boolean | null;
+  lastTestMessage?: string;
+  updatedBy?: string;
+  updatedAt?: string | null;
+}
+
+export interface IntegrationCredentialRowDto {
+  envKey: string;
+  provider: string;
+  providerName: string;
+  fieldKey: string;
+  label: string;
+  isSecret: boolean;
+  maskedValue: string;
+  hasValue: boolean;
+  source: IntegrationSourceType;
+}
+
+export interface IntegrationAuditEventDto {
+  id: string;
+  actor: string;
+  action: string;
+  provider: string;
+  detail: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface IntegrationTestResultDto {
+  ok: boolean;
+  message: string;
+  latencyMs: number;
+  details?: Record<string, unknown>;
+}
+
+export interface SupabaseKeepAliveResultDto {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  jobName: string;
+  database: 'active' | 'degraded';
+  storage: 'active' | 'skipped' | 'degraded';
+  latencyMs: number;
+  recordedAt: string;
 }

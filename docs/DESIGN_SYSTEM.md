@@ -66,11 +66,12 @@
 
 ---
 
-## 3. Typography & Hierarchy
+## 3. Typography, Khmer Script & System-Wide Localization
 
-- **UI & Display Font (`--font-sans` / `--font-display`):** `'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif`
-- **Editorial Serif Utility (`--font-serif`):** `'Fraunces', Georgia, serif`
+- **UI & Display Font (`--font-sans` / `--font-display`):** `'Plus Jakarta Sans', 'Kantumruy Pro', 'Noto Sans Khmer', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif`
+- **Editorial Serif Utility (`--font-serif`):** `'Fraunces', 'Kantumruy Pro', Georgia, serif`
 - **Ticket / Numeric Utility (`--font-mono`):** `ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace` with `font-variant-numeric: tabular-nums` on all prices, counters, and `#KC-1001` ticket IDs.
+- **Khmer (`kh`) Readability & System-Wide Translation:** Switching to Khmer sets `:root[lang='kh']` (`line-height: 1.65` for Khmer stacked subscripts and diacritics) and layers explicit `UI_DICTIONARIES` (`packages/shared/src/i18n.ts`), a curated 2,039-phrase / 31-pattern dictionary (`packages/shared/src/khmerPhrases.ts`), and a React-safe lossless `MutationObserver` + `WeakMap` DOM/attribute translator (`apps/web/src/lib/khmerDomTranslator.ts`) wired into `I18nProvider` so every storefront, auth, legal, and staff page toggles cleanly between `EN` and `KH`.
 
 ---
 
@@ -100,6 +101,7 @@
 11. **`/legal/*` (`LegalPage.tsx`):** Bilingual (`EN` / `KH`) legal & compliance hub with mobile tab switcher / desktop sticky sidebar for **Terms of Service** (`/legal/terms`), **Privacy Policy** (`/legal/privacy`), and **Compliance, Cookies & Allergens** (`/legal/compliance`).
 
 ### Staff & Admin Portal (`/staff/*` — `StaffShell.tsx` & Standalone Kiosk/Onboard)
+- **Auto-Collapsing Desktop Rail (`StaffShell.tsx`):** Zero-shift fixed `72px` collapsed icon rail that expands smoothly on hover/focus to a `276px` floating overlay (with a `w-[47px]` fixed left icon column across every row so icons never shift horizontally, plus `no-scrollbar` overflow). Features a single unified `h-10` flush `variant="ghost"` branch selector (stripping the repeated `Kampot Coffee — ` prefix) paired with a pin/lock toggle, and a compact 2-row footer (`Customer Storefront` pill + `h-11` profile pill keeping the rounded avatar visible when collapsed and revealing `KH`/`EN` + Sign Out via an `absolute right-1.5` overlay when expanded).
 1. **`/staff/login` (`StaffLoginPage.tsx`):** Staff/Admin email/password sign-in (with TOTP MFA step when enabled).
 2. **`/staff/dashboard` (`StaffDashboardPage.tsx`):** Executive/staff KPI overview, interactive charts, Web vs. Telegram vs. POS split, queue breakdown, and CutLuy KHQR quota meter.
 3. **`/staff/orders` (`StaffOrdersPage.tsx`):** Live SSE pickup/delivery queue (`Paid` | `Preparing` | `Ready for Pickup` | `Exceptions`), customer contact chips (`tel:` + `@username`), **Alert Customer…** modal, atomic progression buttons, 6-digit PIN/QR handoff verification, and stage-gated cancel/refund modals.
@@ -115,10 +117,12 @@
 13. **`/staff/users` (`StaffUsersPage.tsx`) & `/staff/team` (`StaffTeamPage.tsx`):** Customer directory, KPI cards, platform filters, and team/membership management with first-letter `UserAvatar` fallbacks.
 14. **`/staff/roles` (`StaffRolesPage.tsx`):** OPA RBAC role permissions editor structured as parent modules → indented sub-actions with `All` / `Modules` / `Actions` filters and scope tags.
 15. **`/staff/settings` (`StaffSettingsPage.tsx` — Admin):** Store open/closed switch (with pause confirmation), brand settings, searchable 55-branch editor, Telegram bot command sync, CutLuy status, and exchange-rate configuration.
+16. **`/staff/audit` (`StaffAuditLogsPage.tsx`):** System-wide audit trail with `SummaryCard` KPIs, 250ms debounced search, action/target/actor filters, `useInfiniteQuery` + `IntersectionObserver` lazy loading, responsive desktop table + mobile card list matching `StaffUsersPage`/`StaffTeamPage`, CSV export, and JSON metadata inspector modal.
+17. **`/staff/integrations` (`StaffIntegrationsPage.tsx`):** Modular Integrations & Secrets Vault console displaying official SVG brand logos (`IntegrationBrandLogos.tsx`) across all 7 providers (`Stripe`, `CutLuy Bakong KHQR`, `Telegram Bot`, `Gmail SMTP`, `Supabase Storage`, `Social OAuth`, `Automation & Security`), masked Active Credentials Registry (`vault` vs `.env` vs `unset` source badges), 15-second auto-remasking audited reveal, live connection tests, and Send Test Email modal.
 
 ---
 
 ## 5. Core Design System Primitives (`apps/web/src/design-system/`)
 - **Navigation, Feedback & Placeholders:** `Button` (pill-shaped action hierarchy), `StatusBadge` (`StoreOpenBadge`, `OrderStatusBadge`, `SoldOutBadge`), `BrandMark`, `DrinkImage` (lazy loading with icon fallback), `MediaPlaceholders` (`UserAvatar` first-letter avatars & `EntityPlaceholderIcon`), `SandboxNotice`, `ReceiptPrinter`, `CupTicket`, `Feedback` (flush centered `EmptyState` with `min-h-[clamp(280px,56vh,640px)]`, `ErrorBanner`), `ErrorBoundary`, `InfiniteScrollList` (`useInfiniteScroll`, `InfiniteScrollSentinel`), and `ToastContext`.
-- **Custom Cross-Browser Controls & Modals:** `AnimatedSelect`, `SelectField` (zero native `<select>` elements), `DateTimeField` (`CustomDatePicker`, `CustomTimePicker`, `CustomDateTimePicker` — zero native `date`/`time`/`datetime-local` inputs; portaled with inline `pointerEvents: 'auto'` and `data-floating-portal="true"` isolation inside `ModalDialog`), `FormControls` (`Checkbox`, `RadioGroup`, `ToggleSwitch`), and `QuantityStepper`.
+- **Custom Cross-Browser Controls & Modals:** `AnimatedSelect` (including flush `variant="ghost"` for embedded rail pills), `SelectField` (zero native `<select>` elements), `DateTimeField` (`CustomDatePicker`, `CustomTimePicker`, `CustomDateTimePicker` — zero native `date`/`time`/`datetime-local` inputs; portaled with inline `pointerEvents: 'auto'` and `data-floating-portal="true"` isolation inside `ModalDialog`), `FormControls` (`Checkbox`, `RadioGroup`, `ToggleSwitch`), and `QuantityStepper`.
 - **Motion & Skeletons:** `MotionPrimitives`, `ReactiveSkeleton` (`SkeletonScope`, `SkeletonText`, `SkeletonBlock`, `SkeletonMedia`, `ReactiveCollection`), and `PageSkeletons` (layout-matched shimmers for every customer and staff route).

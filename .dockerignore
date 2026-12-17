@@ -1,0 +1,16 @@
+.git
+.github
+.vercel
+.vscode
+.idea
+.DS_Store
+node_modules
+**/node_modules
+**/dist
+**/coverage
+**/test-results
+**/playwright-report
+.env
+.env.*
+!.env.example
+*.log

@@ -1,6 +1,6 @@
 # Deployment & Local Operations Guide — Kampot Coffee
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-17
 > **Payment Boundaries:** Stripe integration strictly enforces **Stripe Sandbox (`sk_test_`, `pk_test_`, `whsec_`)** at boot and in the browser. Real USD/KHR payments run through optional **CutLuy Bakong KHQR** (`provider_evidence_received` on webhook) or staff-verified Cash/External KHQR recorded in `payment_verifications`.
 
 ---
@@ -15,14 +15,27 @@
   - **`cloudflared`** or **`ngrok`** for a public HTTPS URL when testing inside Telegram mobile/desktop clients
 
 ### Setup Steps
+
+#### Option A — Full-Stack Docker Compose (Recommended One-Command Local Stack)
+Runs all 6 services (`postgres`, `redis`, `db-init`, `api`, `worker`, `web`) with live bind-mount hot reload, automatic first-boot migrations (`0000_unified_baseline.sql` + `0002_integrations_vault.sql`), and automatic seeding (`FORCE_SEED=1` to re-seed):
+
+```bash
+# 1. Copy environment template (third-party secrets are optional and can be managed live at /staff/integrations)
+cp .env.example .env
+
+# 2. Build and launch postgres, redis, db-init, api (:3001), worker, and web (:5173)
+docker compose up -d --build --wait
+```
+
+#### Option B — Docker Infra + Local Host `pnpm dev`
 ```bash
 # 1. Start PostgreSQL 16 (provisions coffee_dev and coffee_test databases) and Redis 7
-docker compose up -d --wait
+docker compose up -d --wait postgres redis
 
 # 2. Copy environment template and fill in credentials
 cp .env.example .env
 
-# 3. Install dependencies, apply unified baseline migration (0000_unified_baseline.sql), and seed database
+# 3. Install dependencies, apply Drizzle SQL migrations (0000_unified_baseline.sql + 0002_integrations_vault.sql), and seed database
 pnpm install
 pnpm db:migrate
 pnpm db:seed
@@ -75,7 +88,7 @@ Admins can also upload or replace individual product photos directly inside `/st
 # Build @coffee/shared, @coffee/api (dist/server.js, dist/vercel.js, dist/worker.js), and @coffee/web (dist/)
 pnpm build
 
-# Apply unified Drizzle baseline SQL migration (0000_unified_baseline.sql; rollout against live shared DB requires approval)
+# Apply Drizzle SQL migrations (0000_unified_baseline.sql + 0002_integrations_vault.sql; rollout against live shared DB requires approval)
 DATABASE_URL="postgresql://..." pnpm db:migrate
 
 # Idempotent Kampot Coffee platform tenancy backfill (safe on existing DBs; `db:seed` also runs `runDomain1Backfill`)
@@ -109,6 +122,7 @@ node apps/api/dist/server.js
   - Managed PostgreSQL 16 connected via Supabase Pooler (`DATABASE_URL`), with Row-Level Security (`.enableRLS()`) enabled on all application tables.
   - Public Supabase Storage bucket (`SUPABASE_STORAGE_BUCKET`, `drink-images` by default) organized into `drinks/`, `foods/`, `banners/`, `combos/`, and `ingredients/` prefixes (`storage.ts`).
   - Staff checklist photo evidence uses either PostgreSQL private storage (`db_private`, automatic fallback when omitted) or a separate non-public `SUPABASE_PRIVATE_EVIDENCE_BUCKET` (never `SUPABASE_STORAGE_BUCKET`).
+  - **Supabase Free-Tier Keep-Alive (Dual Scheduled Prevention):** Supabase pauses Free-tier projects after 7 days of inactivity. To prevent unexpected pauses, `GET`/`POST /api/internal/cron/keep-alive` performs real PostgreSQL table reads, records a `scheduler_runs` heartbeat (`job_name = 'supabase_keep_alive'`, 60s cooldown), and optionally pings Supabase Storage. It is scheduled redundantly via **Vercel Schedules** (`vercel.json` `schedules.supabase-keep-alive`: `0 3 */2 * *`, every 2 days at 03:00 UTC) and **GitHub Actions** (`.github/workflows/supabase-keep-alive.yml`: `0 4 */2 * *`, every 2 days at 04:00 UTC). Ensure `CRON_SECRET` is configured in both Vercel Project Secrets and GitHub Actions Secrets (plus optional `APP_URL` repo variable if using a custom domain).
 - **GitHub Actions CI/CD (`.github/workflows/ci.yml`):**
   - `vercel.json` sets `git.deploymentEnabled.main: false` so pushes to `main` are gated by CI first.
   - Supports `push` to `main`, `pull_request` to `main`, and manual `workflow_dispatch`, with branch concurrency control (cancels stale PR runs; never cancels in-flight `main` deploys).
@@ -136,20 +150,21 @@ node apps/api/dist/server.js
 | `COOKIE_SECURE` | API | Set `true` in HTTPS environments (defaults to `true` when `NODE_ENV=production`). |
 | `BETTER_AUTH_SECRET` | API | Random secret (`>= 32` chars); **enforced fail-fast in production**. |
 | `BETTER_AUTH_URL` | API | **Required in production (`NODE_ENV=production`)** — canonical HTTPS origin preventing Host header poisoning (e.g. `https://kampot.coffee`). |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | API | Optional Google OAuth credentials. |
-| `FACEBOOK_CLIENT_ID` / `FACEBOOK_CLIENT_SECRET` | API | Optional Facebook OAuth credentials. |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | API | Optional Gmail SMTP (App Password) for verification, reset, order status & barista alert emails (`smtp.gmail.com:465` default). |
-| `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | API | **MUST start with `sk_test_`** and **`whsec_`** (`env.ts` rejects live keys & placeholders in prod). |
-| `CUTLUY_API_KEY` / `CUTLUY_WEBHOOK_SECRET` / `CUTLUY_BASE_URL` | API | Optional CutLuy Bakong KHQR credentials (`https://cutluy.com` default). |
-| `TELEGRAM_BOT_TOKEN` | API | Secret token from `@BotFather`. Never expose to frontend. |
-| `TELEGRAM_WEBHOOK_SECRET` | API | Secret token (`>= 16` chars, **required in production**) validated on `POST /api/webhooks/telegram`. |
-| `TELEGRAM_WEBHOOK_URL` / `TELEGRAM_BOT_USERNAME` | API | Optional webhook URL override and bot username (without `@`) for deep links. |
+| `INTEGRATIONS_MASTER_KEY` | API | Optional AES-256-GCM master key (64-char hex or base64 32-byte key) encrypting `/staff/integrations` secrets (`integration_provider_configs`); derives deterministically via HKDF-SHA256 from `BETTER_AUTH_SECRET` when omitted. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | API | Optional Google OAuth credentials (overridable live via `/staff/integrations`). |
+| `FACEBOOK_CLIENT_ID` / `FACEBOOK_CLIENT_SECRET` | API | Optional Facebook OAuth credentials (overridable live via `/staff/integrations`). |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | API | Optional Gmail SMTP (App Password) for verification, reset, order status & barista alert emails (`smtp.gmail.com:465` default; hot-reloadable via `/staff/integrations`). |
+| `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | API | Optional at boot; when set **MUST start with `sk_test_`** and **`whsec_`** (live keys are always rejected; hot-reloadable via `/staff/integrations`). |
+| `CUTLUY_API_KEY` / `CUTLUY_WEBHOOK_SECRET` / `CUTLUY_BASE_URL` | API | Optional CutLuy Bakong KHQR credentials (`https://cutluy.com` default; hot-reloadable via `/staff/integrations`). |
+| `TELEGRAM_BOT_TOKEN` | API | Optional at boot; secret token from `@BotFather`. Never expose to frontend (hot-reloadable via `/staff/integrations`). |
+| `TELEGRAM_WEBHOOK_SECRET` | API | Optional at boot (`>= 16` chars when set); validated on `POST /api/webhooks/telegram` (hot-reloadable via `/staff/integrations`). |
+| `TELEGRAM_WEBHOOK_URL` / `TELEGRAM_BOT_USERNAME` | API | Optional webhook URL override and bot username (without `@`) for deep links (overridable via `/staff/integrations`). |
 | `TELEGRAM_INIT_DATA_MAX_AGE_SECONDS` | API | Replay protection window in seconds (default `900`). |
-| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_STORAGE_BUCKET` | API / Seed | Enables `sharp`-optimized WebP public catalog CDN uploads (`drink-images` bucket default). |
+| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_STORAGE_BUCKET` | API / Seed | Optional; enables `sharp`-optimized WebP public catalog CDN uploads (`drink-images` bucket default; hot-reloadable via `/staff/integrations`). |
 | `SUPABASE_PRIVATE_EVIDENCE_BUCKET` | API | Optional dedicated **non-public** Supabase bucket for staff checklist evidence (distinct from `SUPABASE_STORAGE_BUCKET`); falls back cleanly to `db_private` PostgreSQL storage when unset and fails safely if misconfigured publicly. |
 | `ACTIVE_MERCHANT_SLUG` | API | Single-business deployment lock (`kampot-coffee` default). |
-| `EQUIPMENT_TELEMETRY_SECRET` | API | Optional shared secret for `X-Equipment-Telemetry-Token` device telemetry webhook authentication. |
-| `CRON_SECRET` | API | Bearer / `x-cron-secret` token protecting `/api/internal/cron/expire-unpaid-orders`, `/api/internal/cron/staff-ops-checklists`, `/api/internal/cron/cleanup-delivery-locations`, and `/api/internal/cron/process-notifications`. |
+| `EQUIPMENT_TELEMETRY_SECRET` | API | Optional shared secret for `X-Equipment-Telemetry-Token` device telemetry webhook authentication (overridable via `/staff/integrations`). |
+| `CRON_SECRET` | API | Bearer / `x-cron-secret` token protecting `/api/internal/cron/keep-alive`, `/api/internal/cron/expire-unpaid-orders`, `/api/internal/cron/staff-ops-checklists`, `/api/internal/cron/cleanup-delivery-locations`, and `/api/internal/cron/process-notifications`. |
 | `ALLOW_SYNTHETIC_TAX_RULES` | API | Staging tax flag (defaults `true` outside `production`, `false` in `production` until statutory tax sign-off). |
 | `ALLOW_STAGING_LOYALTY_RULES` | API | Staging loyalty & drink-pass promotion flag (defaults `true` outside `production`, `false` in `production` until live reward approval). |
 | `ALLOW_STAGING_STAFF_OPS_RULES` | API | Staging staff operations / payroll fixture flag (defaults `true` outside `production`, `false` in `production` until policy sign-off). |
@@ -159,7 +174,7 @@ node apps/api/dist/server.js
 | `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | Seed | Initial Owner credentials. |
 | `SEED_STAFF_EMAIL` / `SEED_STAFF_PASSWORD` | Seed | Initial Barista credentials. |
 | `VITE_API_BASE_URL` | Web Build | Leave empty for Vite proxy / Vercel same-origin rewrites, or set full API origin. |
-| `VITE_STRIPE_PUBLISHABLE_KEY` | Web Build | **MUST start with `pk_test_`** (`stripe.ts` blocks `pk_live_`). |
+| `VITE_STRIPE_PUBLISHABLE_KEY` | Web Build | Optional fallback; **MUST start with `pk_test_`** (`stripe.ts` blocks `pk_live_` and also reads runtime publishable keys configured via `/staff/integrations` through `/api/payments/providers`). |
 
 ---
 
@@ -169,7 +184,8 @@ node apps/api/dist/server.js
 - **Configuring `REDIS_URL` and `CRON_SECRET` on Vercel:**
   - Add both as **Secret** environment variables in **Vercel Dashboard → Project Settings → Environment Variables** (or via CLI `vercel env add REDIS_URL production --type secret < file` and `vercel env add CRON_SECRET production --type secret < file`), then redeploy.
   - Because `apps/api` connects with `ioredis`, `REDIS_URL` **must** start with `redis://` or `rediss://`. If using **Upstash Redis** via Vercel Marketplace, copy the TLS TCP `rediss://` endpoint URL—do **not** use the `https://` `UPSTASH_REDIS_REST_URL` / `KV_REST_API_URL` REST URL.
-  - Generate a random `CRON_SECRET` (`openssl rand -hex 32`); internal cron endpoints validate `Authorization: Bearer <CRON_SECRET>` or `x-cron-secret: <CRON_SECRET>` with `crypto.timingSafeEqual`. Note that `/api/internal/cron/expire-unpaid-orders`, `/api/internal/cron/cleanup-delivery-locations`, and `/api/internal/cron/staff-ops-checklists` accept `GET` and `POST`, whereas `/api/internal/cron/process-notifications` accepts **`POST` only**.
+  - Generate a random `CRON_SECRET` (`openssl rand -hex 32`); internal cron endpoints validate `Authorization: Bearer <CRON_SECRET>` or `x-cron-secret: <CRON_SECRET>` with `crypto.timingSafeEqual`. Note that `/api/internal/cron/keep-alive`, `/api/internal/cron/expire-unpaid-orders`, `/api/internal/cron/cleanup-delivery-locations`, and `/api/internal/cron/staff-ops-checklists` accept `GET` and `POST`, whereas `/api/internal/cron/process-notifications` accepts **`POST` only**.
+- **Runtime Configuration Vault (`/staff/integrations`):** Owners or staff with `merchant.integrations.manage` can configure, rotate, reveal (15-second auto-remask, audited), and test Stripe Sandbox, CutLuy KHQR, Telegram Bot, Gmail SMTP, Supabase Storage, Social OAuth, and Automation & Security credentials directly from the Staff Portal without redeploying `.env`. Precedence is `vault > .env > unset`, and updates publish Redis invalidation events across instances.
 - **Durable Order Notification Worker (`node apps/api/dist/worker.js`):** Order status updates (Telegram & Email) and barista/exception issue alerts enqueue rows into PostgreSQL `notification_deliveries` inside the same database transaction as the order state change. Run the dedicated worker alongside long-lived Node API processes (or schedule `POST /api/internal/cron/process-notifications` on cron/VPS), plus automated schedulers for `cleanup-delivery-locations` (`<= 15m`), `expire-unpaid-orders` (`<= 5m`), and `staff-ops-checklists`.
 
 ---

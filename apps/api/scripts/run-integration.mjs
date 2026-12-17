@@ -18,7 +18,8 @@ const TWO_SHARD_ASSIGNMENTS = {
     'test/platform-tenancy.integration.test.ts',
     'test/reporting-intelligence.integration.test.ts',
     'test/platform-overhaul-features.integration.test.ts',
-    'test/notification-outbox.integration.test.ts'
+    'test/notification-outbox.integration.test.ts',
+    'test/integrations-and-keepalive.integration.test.ts'
   ],
   2: [
     'test/staff-daily-ops.integration.test.ts',

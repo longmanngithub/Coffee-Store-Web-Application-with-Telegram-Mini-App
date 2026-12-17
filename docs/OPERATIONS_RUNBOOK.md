@@ -1,6 +1,6 @@
 # Production Concurrency, Worker & Operations Runbook — Kampot Coffee
 
-> Last updated: 2026-11-25  
+> Last updated: 2026-12-17  
 > Scope: Multi-instance Fastify API deployment across all 55 Kampot Coffee branches using Redis/Valkey for shared rate-limit/lockout state and PostgreSQL (`notification_deliveries`) as the durable notification outbox.
 
 ---
@@ -71,6 +71,7 @@ If running without a persistent background worker process, schedule `POST /api/i
 | `expire_unpaid_orders` | `POST /api/internal/cron/expire-unpaid-orders` (or CLI `pnpm --filter @coffee/api expire-unpaid`) | Every **5 minutes** (`*/5 * * * *`) | Releases inventory/loyalty/pass reservations for idle branches where inline sweep traffic isn't running (`unpaidExpiresAt` window is 15m; 5m cron bounds reservation hold overhang to `<= 20m`). |
 | `staff_ops_checklists` | `POST /api/internal/cron/staff-ops-checklists` | Every **15 minutes** (`*/15 * * * *`) | Generates due SOP checklist runs across branches and flags overdue runs/missed alerts in branch local time (`Asia/Phnom_Penh`). |
 | `notification_worker` | Daemon `node apps/api/dist/worker.js` OR `POST /api/internal/cron/process-notifications` | Continuous (`1.5s` poll) / `* * * * *` fallback | Drains `notification_deliveries` backlog and updates `scheduler_runs` heartbeat without blocking HTTP checkout/KDS endpoints. |
+| `supabase_keep_alive` | `GET` / `POST /api/internal/cron/keep-alive` | Every **2 days** (`0 3 */2 * *` Vercel Schedules + `0 4 */2 * *` GitHub Actions backup) | Prevents Supabase Free-tier 7-day inactivity pause via real PostgreSQL table reads, `scheduler_runs` heartbeat write (60s cooldown), and optional Supabase Storage ping. |
 
 ---
 
@@ -85,7 +86,11 @@ Authenticated for staff/operators with `notifications.read`, `orders.read`, or `
 ### Alert Thresholds
 - **Notification backlog aging:** Alert when `oldestPendingAgeSeconds > 120` or `deadLetterCount > 0`.
 - **Rate-limit store degradation:** Alert when `rateLimitStore.healthy === false` or `storeErrorsTotal` increases continuously across polls.
-- **Scheduler staleness:** Alert when `cleanup_delivery_locations` has not completed in `> 20 minutes` or `expire_unpaid_orders` in `> 10 minutes`.
+- **Scheduler staleness:** Alert when `cleanup_delivery_locations` has not completed in `> 20 minutes`, `expire_unpaid_orders` in `> 10 minutes`, or `supabase_keep_alive` has not completed in `> 72 hours` on Supabase Free tier.
+
+### Live Credential Rotation & Audit Inspection
+- **Hot-Reloadable Credentials (`/staff/integrations`):** Operators with `merchant.integrations.manage` can rotate Gmail SMTP, Telegram Bot, CutLuy KHQR, Stripe Sandbox, Supabase Storage, Social OAuth, or Automation/Telemetry secrets without restarting servers or editing `.env` (`vault > .env > unset`), run live connection checks (`Test Connection` / `Send Test Email`), and rely on Redis pub/sub invalidation across API instances.
+- **System-Wide Audit Logs (`/staff/audit`):** Inspect `audit_logs` (including credential saves, 15s secret reveals, role/staff updates, payment verifications, and CSV exports) with `GET /api/staff/audit-logs`, infinite-scroll filtering by action/target/actor, and JSON metadata inspection.
 
 ### Recovering Dead-Letter Notification Jobs
 1. Inspect sanitized jobs via `GET /api/staff/notifications` (look for `status: "dead_letter"`, `providerStatus`, `lastError`, `jobKind`, `targetStatus`).

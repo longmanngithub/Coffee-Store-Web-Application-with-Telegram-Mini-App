@@ -4,11 +4,13 @@ import type { Domain1Permission } from '@coffee/shared';
 import { EmptyState } from '../../design-system/Feedback.js';
 import {
   BranchKioskSkeleton,
+  StaffAuditLogsSkeleton,
   StaffAvailabilitySkeleton,
   StaffDashboardSkeleton,
   StaffDeliverySkeleton,
   StaffDriverOnboardSkeleton,
   StaffDriverWorkspaceSkeleton,
+  StaffIntegrationsSkeleton,
   StaffInventorySkeleton,
   StaffKdsSkeleton,
   StaffLoginSkeleton,
@@ -87,6 +89,16 @@ const LazyStaffRolesPage = lazy(async () => {
 const LazyStaffSettingsPage = lazy(async () => {
   const mod = await import('./StaffSettingsPage.js');
   return { default: mod.StaffSettingsPage };
+});
+
+const LazyStaffIntegrationsPage = lazy(async () => {
+  const mod = await import('./StaffIntegrationsPage.js');
+  return { default: mod.StaffIntegrationsPage };
+});
+
+const LazyStaffAuditLogsPage = lazy(async () => {
+  const mod = await import('./StaffAuditLogsPage.js');
+  return { default: mod.StaffAuditLogsPage };
 });
 
 const LazyStaffLoyaltyPage = lazy(async () => {
@@ -348,6 +360,24 @@ export function StaffPortalRoutes() {
                       permissions={['merchant.roles.read', 'merchant.roles.manage', 'merchant.team.manage']}
                     >
                       {withStaffLazy(<LazyStaffRolesPage />, <StaffRolesSkeleton />)}
+                    </RequireStaffPermission>
+                  }
+                />
+                <Route
+                  path="audit"
+                  element={
+                    <RequireStaffPermission permissions={['audit.read']}>
+                      {withStaffLazy(<LazyStaffAuditLogsPage />, <StaffAuditLogsSkeleton />)}
+                    </RequireStaffPermission>
+                  }
+                />
+                <Route
+                  path="integrations"
+                  element={
+                    <RequireStaffPermission
+                      permissions={['merchant.integrations.manage', 'merchant.integrations.read']}
+                    >
+                      {withStaffLazy(<LazyStaffIntegrationsPage />, <StaffIntegrationsSkeleton />)}
                     </RequireStaffPermission>
                   }
                 />

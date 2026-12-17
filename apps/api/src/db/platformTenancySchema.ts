@@ -12,7 +12,7 @@ import {
   uniqueIndex,
   uuid
 } from 'drizzle-orm/pg-core';
-import { merchants } from './merchantsSchema.js';
+import { KAMPOT_MERCHANT_ID, merchants } from './merchantsSchema.js';
 import {
   authUsers,
   customers,
@@ -415,3 +415,44 @@ export const authRateLimits = pgTable('auth_rate_limits', {
   windowResetAt: timestamp('window_reset_at', { withTimezone: true }).notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
 }).enableRLS();
+
+export const integrationProviderConfigs = pgTable(
+  'integration_provider_configs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
+    provider: text('provider').notNull(),
+    enabled: boolean('enabled').notNull().default(false),
+    publicConfig: jsonb('public_config').$type<Record<string, string>>().notNull().default({}),
+    encryptedSecrets: text('encrypted_secrets'),
+    nonce: text('nonce'),
+    keyVersion: integer('key_version').notNull().default(1),
+    lastTestedAt: timestamp('last_tested_at', { withTimezone: true }),
+    lastTestOk: boolean('last_test_ok'),
+    lastTestMessage: text('last_test_message'),
+    updatedBy: text('updated_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  (t) => [uniqueIndex('integration_provider_configs_merchant_provider_uq').on(t.merchantId, t.provider)]
+).enableRLS();
+
+export const integrationAuditEvents = pgTable(
+  'integration_audit_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .default(KAMPOT_MERCHANT_ID)
+      .references(() => merchants.id, { onDelete: 'cascade' }),
+    actor: text('actor').notNull(),
+    action: text('action').notNull(),
+    provider: text('provider').notNull(),
+    detail: jsonb('detail').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  (t) => [index('integration_audit_events_merchant_created_idx').on(t.merchantId, t.createdAt)]
+).enableRLS();

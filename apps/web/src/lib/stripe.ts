@@ -25,11 +25,13 @@ export function validatePublishableKey(rawKey: string | undefined): StripeKeyVal
 let cachedPromise: Promise<Stripe | null> | null = null;
 let cachedKey: string | null = null;
 
-export function getStripePromise(): {
+export function getStripePromise(runtimeKey?: string | null): {
   validation: StripeKeyValidation;
   stripePromise: Promise<Stripe | null> | null;
 } {
-  const validation = validatePublishableKey(import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY);
+  const effectiveRawKey =
+    runtimeKey?.trim() || import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY;
+  const validation = validatePublishableKey(effectiveRawKey);
   if (validation.status !== 'ready') {
     return { validation, stripePromise: null };
   }

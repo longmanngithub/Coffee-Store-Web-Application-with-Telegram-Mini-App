@@ -360,6 +360,7 @@ export const DOMAIN1_PERMISSIONS = [
   'merchant.branches.manage',
   'merchant.branches.overrides',
   'merchant.integrations.read',
+  'merchant.integrations.manage',
   'merchant.exchange_rates.manage',
   'merchant.team.read',
   'merchant.team.manage',

@@ -509,7 +509,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     await seedDatabase(db, env);
 
     emailSender = new SpyEmailSender();
-    stripeGateway = new TestStripeGateway(env.STRIPE_SECRET_KEY);
+    stripeGateway = new TestStripeGateway(env.STRIPE_SECRET_KEY!);
     cutluyGateway = new TestCutluyGateway(env.CUTLUY_WEBHOOK_SECRET!);
     telegramNotifier = new SpyTelegramNotifier();
     telegramBotClient = new SpyTelegramBotClient();
@@ -773,7 +773,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
           allows_write_to_pm: false
         })
       },
-      env.TELEGRAM_BOT_TOKEN
+      env.TELEGRAM_BOT_TOKEN!
     );
     const tgAuth = await app.inject({
       method: 'POST',
@@ -912,7 +912,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
         amount: 1600,
         last_payment_error: { code: 'card_declined', message: 'Your sandbox card was declined.' }
       },
-      env.STRIPE_WEBHOOK_SECRET
+      env.STRIPE_WEBHOOK_SECRET!
     );
     const failWebhookRes = await app.inject({
       method: 'POST',
@@ -952,7 +952,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       'evt_ok_1',
       'payment_intent.succeeded',
       { id: pi2.paymentIntentId, amount: 1600 },
-      env.STRIPE_WEBHOOK_SECRET
+      env.STRIPE_WEBHOOK_SECRET!
     );
     const okWebhookRes = await app.inject({
       method: 'POST',
@@ -1202,7 +1202,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
           allows_write_to_pm: true
         })
       },
-      env.TELEGRAM_BOT_TOKEN
+      env.TELEGRAM_BOT_TOKEN!
     );
     const tgAuth = await app.inject({
       method: 'POST',
@@ -1306,7 +1306,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       'evt_ok_cancel_flow',
       'payment_intent.succeeded',
       { id: pi2.paymentIntentId, amount: 600 },
-      env.STRIPE_WEBHOOK_SECRET
+      env.STRIPE_WEBHOOK_SECRET!
     );
     await app.inject({
       method: 'POST',
@@ -1511,7 +1511,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       'evt_link_web_paid',
       'payment_intent.succeeded',
       { id: webPi.paymentIntentId, amount: webOrder.totalCents },
-      env.STRIPE_WEBHOOK_SECRET
+      env.STRIPE_WEBHOOK_SECRET!
     );
     await app.inject({
       method: 'POST',
@@ -1531,7 +1531,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
           allows_write_to_pm: true
         })
       },
-      env.TELEGRAM_BOT_TOKEN
+      env.TELEGRAM_BOT_TOKEN!
     );
     const tgAuthA = await app.inject({
       method: 'POST',
@@ -1692,7 +1692,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
         auth_date: String(Math.floor(Date.now() / 1000) - 5),
         user: JSON.stringify({ id: 888003, first_name: 'SoloTG', username: 'solotg' })
       },
-      env.TELEGRAM_BOT_TOKEN
+      env.TELEGRAM_BOT_TOKEN!
     );
     await app.inject({
       method: 'POST',
@@ -1797,7 +1797,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
             auth_date: String(Math.floor(Date.now() / 1000) - 5),
             user: JSON.stringify({ id: 888001, first_name: 'LinkerTG', username: 'linkertg' })
           },
-          env.TELEGRAM_BOT_TOKEN
+          env.TELEGRAM_BOT_TOKEN!
         )
       }
     });
@@ -2032,7 +2032,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
       'evt_email_status_paid',
       'payment_intent.succeeded',
       { id: piRes.paymentIntentId, amount: alertOrder.totalCents },
-      env.STRIPE_WEBHOOK_SECRET
+      env.STRIPE_WEBHOOK_SECRET!
     );
     await app.inject({
       method: 'POST',
@@ -2338,6 +2338,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
     expect(providersRes.statusCode).toBe(200);
     expect(providersRes.json() as PaymentProvidersConfigDto).toEqual({
       stripeSandbox: true,
+      stripePublishableKey: null,
       cutluy: true,
       cod: true
     });
@@ -2847,7 +2848,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
         amount: second.order.totalCents,
         metadata: { orderId: second.order.id }
       },
-      env.STRIPE_WEBHOOK_SECRET
+      env.STRIPE_WEBHOOK_SECRET!
     );
     const webhookRes = await app.inject({
       method: 'POST',
@@ -3223,7 +3224,7 @@ describe('Kampot Coffee API Integration Tests (Real PostgreSQL)', () => {
             allows_write_to_pm: true
           })
         },
-        env.TELEGRAM_BOT_TOKEN
+        env.TELEGRAM_BOT_TOKEN!
       );
       const tgVerifyRes = await appWithThirdPartyMock.inject({
         method: 'POST',

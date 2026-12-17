@@ -3,10 +3,12 @@ import { usePlatform } from '../platform/context.js';
 
 export function BrandMark({
   storeName = 'Kampot Coffee',
-  compact = false
+  compact = false,
+  labelClassName = ''
 }: {
   storeName?: string;
   compact?: boolean;
+  labelClassName?: string;
 }) {
   const { colorScheme } = usePlatform();
   const [imgFailed, setImgFailed] = useState(false);
@@ -42,7 +44,7 @@ export function BrandMark({
         </span>
       )}
       <span
-        className="font-display font-bold tracking-tight"
+        className={`font-display font-bold tracking-tight ${labelClassName}`.trim()}
         style={{
           fontSize: compact ? '1.0625rem' : '1.25rem',
           color: 'var(--text-primary)'

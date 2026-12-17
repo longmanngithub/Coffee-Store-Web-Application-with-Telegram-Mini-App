@@ -28,6 +28,7 @@ export interface AnimatedSelectProps {
   disabled?: boolean;
   className?: string;
   size?: 'sm' | 'md';
+  variant?: 'default' | 'ghost';
   searchable?: boolean;
   searchPlaceholder?: string;
   leadingIcon?: ReactNode;
@@ -58,6 +59,7 @@ export function AnimatedSelect({
   disabled = false,
   className = '',
   size = 'md',
+  variant = 'default',
   searchable,
   searchPlaceholder = 'Filter options…',
   leadingIcon,
@@ -266,9 +268,11 @@ export function AnimatedSelect({
   }
 
   const heightClasses =
-    size === 'sm'
-      ? 'min-h-[38px] px-3.5 text-[0.8125rem]'
-      : 'min-h-[44px] sm:min-h-[42px] px-4 text-[0.9375rem]';
+    variant === 'ghost'
+      ? 'h-9 px-1.5 text-[0.8125rem]'
+      : size === 'sm'
+        ? 'min-h-[38px] px-3.5 text-[0.8125rem]'
+        : 'min-h-[44px] sm:min-h-[42px] px-4 text-[0.9375rem]';
 
   const menuContent = open ? (
     <div
@@ -405,13 +409,22 @@ export function AnimatedSelect({
         disabled={disabled}
         onClick={() => (open ? setOpen(false) : openMenu())}
         onKeyDown={handleKeyDown}
-        className={`flex w-full items-center justify-between gap-2 rounded-full border text-left transition-all duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${heightClasses}`}
-        style={{
-          backgroundColor: 'var(--bg-canvas)',
-          borderColor: open ? 'var(--accent-primary)' : 'var(--border-subtle)',
-          color: selected ? 'var(--text-primary)' : 'var(--text-secondary)',
-          boxShadow: open ? '0 0 0 3px var(--accent-tint)' : 'none'
-        }}
+        className={`flex w-full items-center justify-between gap-1.5 rounded-full text-left transition-all duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+          variant === 'ghost' ? 'border-0' : 'border'
+        } ${heightClasses}`}
+        style={
+          variant === 'ghost'
+            ? {
+                backgroundColor: 'transparent',
+                color: selected ? 'var(--text-primary)' : 'var(--text-secondary)'
+              }
+            : {
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: open ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                color: selected ? 'var(--text-primary)' : 'var(--text-secondary)',
+                boxShadow: open ? '0 0 0 3px var(--accent-tint)' : 'none'
+              }
+        }
       >
         <span className="flex min-w-0 flex-1 items-center gap-2">
           {leadingIcon ? <span className="shrink-0">{leadingIcon}</span> : null}

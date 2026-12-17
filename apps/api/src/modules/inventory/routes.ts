@@ -49,13 +49,16 @@ import { registerProcurementAndTransferRoutes } from './procurement.js';
 import { registerCostingWasteAndBatchRoutes } from './costingAndBatch.js';
 import { registerEquipmentTelemetryRoutes } from './equipment.js';
 import type { OrderRealtimeHub } from '../realtime/hub.js';
+import { resolveRuntimeAutomationSecrets } from '../integrations/adapters.js';
+import type { IntegrationRuntimeResolver } from '../integrations/runtime.js';
 
 export function registerDomain4InventoryRoutes(
   fastify: FastifyInstance,
   db: AppDb,
   env: AppEnv,
   betterAuth: BetterAuthInstance,
-  realtimeHub?: OrderRealtimeHub
+  realtimeHub?: OrderRealtimeHub,
+  integrationResolver?: IntegrationRuntimeResolver
 ): void {
   // 1. Merchant Inventory & Telemetry Policy
   fastify.get('/api/staff/inventory/policy', async (request, reply) => {
@@ -778,7 +781,8 @@ export function registerDomain4InventoryRoutes(
     query?: unknown;
     body?: unknown;
   }) => {
-    const expectedSecret = env.CRON_SECRET;
+    const autoSecrets = await resolveRuntimeAutomationSecrets(integrationResolver, env);
+    const expectedSecret = autoSecrets.cronSecret;
     if (!expectedSecret) {
       throw conflict('CRON_SECRET_NOT_CONFIGURED', 'CRON_SECRET is not configured for scheduled unpaid-order cleanup.');
     }
@@ -897,5 +901,5 @@ export function registerDomain4InventoryRoutes(
 
   registerProcurementAndTransferRoutes(fastify, db, env, betterAuth, realtimeHub);
   registerCostingWasteAndBatchRoutes(fastify, db, env, betterAuth, realtimeHub);
-  registerEquipmentTelemetryRoutes(fastify, db, env, betterAuth);
+  registerEquipmentTelemetryRoutes(fastify, db, env, betterAuth, integrationResolver);
 }

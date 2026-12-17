@@ -9,6 +9,10 @@ import {
 } from 'react';
 import { translateUi, type SupportedLocale } from '@coffee/shared';
 import { setClientLocale } from './apiClient.js';
+import {
+  disableKhmerDomTranslation,
+  enableKhmerDomTranslation
+} from './khmerDomTranslator.js';
 
 const LOCALE_STORAGE_KEY = 'kampot_saas_locale';
 
@@ -61,6 +65,16 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     if (typeof document !== 'undefined') {
       document.documentElement.lang = locale;
     }
+    if (locale === 'kh') {
+      enableKhmerDomTranslation();
+    } else {
+      disableKhmerDomTranslation();
+    }
+    return () => {
+      if (locale === 'kh') {
+        disableKhmerDomTranslation();
+      }
+    };
   }, [locale]);
 
   const toggleLocale = useCallback(() => {

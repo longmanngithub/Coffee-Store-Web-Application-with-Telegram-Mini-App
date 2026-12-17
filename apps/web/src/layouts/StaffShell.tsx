@@ -4,8 +4,6 @@ import {
   Boxes,
   Calculator,
   CalendarClock,
-  ChevronLeft,
-  ChevronRight,
   ClipboardList,
   Flame,
   LayoutDashboard,
@@ -14,9 +12,12 @@ import {
   LogOut,
   MapPin,
   Navigation,
+  Plug,
   Settings,
   Shield,
+  ShieldCheck,
   SlidersHorizontal,
+  Store,
   Truck,
   UserCog,
   Users,
@@ -24,7 +25,7 @@ import {
   type LucideIcon
 } from 'lucide-react';
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router';
 import { AnimatedSelect } from '../design-system/AnimatedSelect.js';
 import { BrandMark } from '../design-system/BrandMark.js';
@@ -46,28 +47,32 @@ import { useI18n } from '../lib/i18n.js';
 import { buildMerchantPath } from '../lib/tenantPath.js';
 import { useStaffOrderStream } from '../lib/useOrderEvents.js';
 
-const SIDEBAR_COLLAPSED_KEY = 'kampot_staff_sidebar_collapsed';
+const SIDEBAR_SCROLL_STORAGE_KEY = 'kampot-staff-sidebar-scroll';
+let savedSidebarScrollTop = 0;
 
-function formatRoleBadgeLabel(staff: {
-  role: string;
-  roleKey?: string;
-  roleName?: string;
-}): string {
+function formatRoleBadgeLabel(
+  staff: {
+    role: string;
+    roleKey?: string;
+    roleName?: string;
+  },
+  t: (key: string) => string
+): string {
   switch (staff.roleKey) {
     case 'merchant_owner':
-      return 'Owner';
+      return t('staff.role.owner');
     case 'branch_manager':
-      return 'Manager';
+      return t('staff.role.manager');
     case 'cashier':
-      return 'Cashier';
+      return t('staff.role.cashier');
     case 'barista':
-      return 'Barista';
+      return t('staff.role.barista');
     case 'accountant':
-      return 'Accountant';
+      return t('staff.role.accountant');
     case 'dispatcher':
-      return 'Dispatcher';
+      return t('staff.role.dispatcher');
     case 'driver':
-      return 'Driver';
+      return t('staff.role.driver');
     default:
       break;
   }
@@ -81,7 +86,12 @@ function formatRoleBadgeLabel(staff: {
       .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
       .join(' ');
   }
-  return staff.role === 'admin' ? 'Owner' : 'Barista';
+  return staff.role === 'admin' ? t('staff.role.owner') : t('staff.role.barista');
+}
+
+function formatCompactBranchName(name: string): string {
+  const stripped = name.replace(/^Kampot Coffee\s*[—–-]\s*/i, '').trim();
+  return stripped || name;
 }
 
 interface NavGroup {
@@ -125,48 +135,55 @@ export function StaffShell() {
   const location = useLocation();
   useStaffOrderStream(Boolean(staff) && (!merchantSlug || merchantSlug.toLowerCase() === 'kampot-coffee'));
 
-  const [collapsed, setCollapsed] = useState<boolean>(() => {
+  const [sidebarHovered, setSidebarHovered] = useState(false);
+  const asideRef = useRef<HTMLElement>(null);
+  const sidebarScrollRef = useRef<HTMLDivElement>(null);
+  const restoringSidebarScrollRef = useRef(false);
+
+  const hasOpenCombobox = () =>
+    Boolean(asideRef.current?.querySelector('[role="combobox"][aria-expanded="true"]'));
+
+  useLayoutEffect(() => {
+    const el = sidebarScrollRef.current;
+    if (!el) return;
+    let target = savedSidebarScrollTop;
     try {
-      return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
+      const stored = window.sessionStorage.getItem(SIDEBAR_SCROLL_STORAGE_KEY);
+      if (stored !== null && Number.isFinite(Number(stored))) {
+        target = Number(stored);
+      }
     } catch {
-      return false;
+      // ignore storage access issues
     }
-  });
+    if (target > 0) {
+      restoringSidebarScrollRef.current = true;
+      el.scrollTop = target;
+      const timer = setTimeout(() => {
+        restoringSidebarScrollRef.current = false;
+      }, 120);
+      return () => clearTimeout(timer);
+    }
+  }, [location.pathname, staff?.id]);
 
   useEffect(() => {
     setExplicitMerchantSlug(merchantSlug);
   }, [merchantSlug]);
 
   useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
-        e.preventDefault();
-        setCollapsed((prev) => {
-          const next = !prev;
-          try {
-            window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
-          } catch {
-            // ignore
-          }
-          return next;
-        });
+    if (!sidebarHovered) return;
+    function onPointerDown(e: PointerEvent) {
+      const target = e.target as HTMLElement | null;
+      if (
+        asideRef.current?.contains(target) ||
+        target?.closest?.('[data-animated-select-portal="true"]')
+      ) {
+        return;
       }
+      setSidebarHovered(false);
     }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
-  function toggleSidebarCollapsed() {
-    setCollapsed((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [sidebarHovered]);
 
   if (merchantSlug && merchantSlug.toLowerCase() !== 'kampot-coffee') {
     return <Navigate to="/staff/dashboard" replace />;
@@ -218,6 +235,11 @@ export function StaffShell() {
   const canViewTeam = hasAnyStaffPermission(staff, [
     'merchant.team.read',
     'merchant.team.manage'
+  ]);
+  const canViewAuditLogs = hasStaffPermission(staff, 'audit.read');
+  const canViewIntegrations = hasAnyStaffPermission(staff, [
+    'merchant.integrations.manage',
+    'merchant.integrations.read'
   ]);
   const canViewSettings = hasAnyStaffPermission(staff, [
     'merchant.settings.read',
@@ -299,6 +321,12 @@ export function StaffShell() {
         ...(canViewRoles
           ? [{ to: toStaff('/roles'), label: t('staff.nav.roles_team'), icon: Shield }]
           : []),
+        ...(canViewAuditLogs
+          ? [{ to: toStaff('/audit'), label: t('staff.nav.audit_logs'), icon: ShieldCheck }]
+          : []),
+        ...(canViewIntegrations
+          ? [{ to: toStaff('/integrations'), label: t('staff.nav.integrations'), icon: Plug }]
+          : []),
         ...(canViewSettings
           ? [{ to: toStaff('/settings'), label: t('staff.nav.settings'), icon: Settings }]
           : [])
@@ -307,46 +335,79 @@ export function StaffShell() {
   ].filter((g) => g.items.length > 0);
 
   const allNavItems = navGroups.flatMap((g) => g.items);
-  const roleLabel = formatRoleBadgeLabel(staff);
+  const roleLabel = formatRoleBadgeLabel(staff, t);
+  const expanded = sidebarHovered;
 
   return (
     <div className="min-h-dvh w-full overflow-x-clip md:flex">
-      {/* Desktop Animated Collapsible Sidebar + Single Mid-Height Edge Toggle Handle */}
-      <div className="relative hidden shrink-0 md:sticky md:top-0 md:flex md:h-dvh">
+      {/* Desktop Hover-to-Expand Sidebar Rail (Stockly pattern) — fixed 72px placeholder avoids layout shift */}
+      <div
+        className="relative hidden w-[72px] shrink-0 md:block"
+        onMouseLeave={() => {
+          if (!hasOpenCombobox()) {
+            setSidebarHovered(false);
+          }
+        }}
+      >
         <aside
+          ref={asideRef}
           aria-label="Workspace sidebar"
-          aria-hidden={collapsed}
-          className={`h-full shrink-0 border-r transition-[width,opacity,transform,padding,border-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            collapsed
-              ? 'pointer-events-none w-0 -translate-x-4 overflow-hidden border-r-0 p-0 opacity-0'
-              : 'w-[276px] translate-x-0 overflow-y-auto p-5 opacity-100'
+          data-expanded={expanded ? 'true' : 'false'}
+          onMouseEnter={() => setSidebarHovered(true)}
+          onFocusCapture={() => setSidebarHovered(true)}
+          onBlurCapture={(e) => {
+            if (
+              !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+              !hasOpenCombobox()
+            ) {
+              setSidebarHovered(false);
+            }
+          }}
+          className={`fixed bottom-0 left-0 top-0 z-40 flex flex-col justify-between overflow-hidden border-r backdrop-blur-md transition-[width,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            expanded
+              ? 'w-[276px] shadow-[12px_0_36px_rgba(0,0,0,0.22)]'
+              : 'w-[72px]'
           }`}
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)'
           }}
         >
-          <div className="flex min-h-full w-[236px] shrink-0 flex-col justify-between">
-            <div>
-              {/* Brand Header */}
-              <div className="flex items-center justify-between gap-2">
-                <Link to={toStaff('/dashboard')} className="min-w-0 flex-1">
-                  <BrandMark storeName="Kampot Coffee" compact />
+          <div
+            ref={sidebarScrollRef}
+            onScroll={(e) => {
+              if (restoringSidebarScrollRef.current) return;
+              const top = e.currentTarget.scrollTop;
+              savedSidebarScrollTop = top;
+              try {
+                window.sessionStorage.setItem(SIDEBAR_SCROLL_STORAGE_KEY, String(top));
+              } catch {
+                // ignore storage errors
+              }
+            }}
+            className="no-scrollbar flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-4 space-y-3"
+          >
+            {/* Brand Header — fixed height & fixed logo X coordinate for zero hover shift */}
+            <div className="border-b pb-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="flex h-9 items-center overflow-hidden">
+                <Link
+                  to={toStaff('/dashboard')}
+                  onClick={() => setSidebarHovered(false)}
+                  className="flex h-9 min-w-0 flex-1 items-center pl-[10px]"
+                >
+                  <BrandMark
+                    storeName="Kampot Coffee"
+                    compact
+                    labelClassName={`whitespace-nowrap transition-opacity duration-150 ${
+                      expanded ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                    }`}
+                  />
                 </Link>
-              </div>
-
-            {/* Role & Active Branch Workspace Pill */}
-            <div
-              className="mt-4 space-y-2.5 rounded-2xl border p-3"
-              style={{
-                borderColor: 'var(--border-subtle)',
-                backgroundColor: 'var(--bg-canvas)'
-              }}
-            >
-              <div className="flex items-center justify-between gap-2">
                 <span
                   title={staff.roleName ?? staff.roleKey ?? staff.role}
-                  className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[0.6875rem] font-bold tracking-wide"
+                  className={`mr-1 shrink-0 rounded-full px-2 py-0.5 text-[0.625rem] font-bold tracking-wide transition-opacity duration-150 ${
+                    expanded ? 'opacity-100' : 'pointer-events-none opacity-0'
+                  }`}
                   style={{
                     backgroundColor: 'var(--accent-tint)',
                     color: 'var(--accent-primary)'
@@ -354,72 +415,116 @@ export function StaffShell() {
                 >
                   {roleLabel}
                 </span>
-                {branches.length > 0 ? (
+              </div>
+            </div>
+
+            {/* Branch Workspace Selector — single unified pill (no nested borders) & fixed h-10 height */}
+            {branches.length > 0 ? (
+              <div
+                className="flex h-10 w-full items-center overflow-hidden rounded-full border transition-colors duration-150"
+                style={{
+                  borderColor: isLocked ? 'var(--signal-preparing)' : 'var(--border-subtle)',
+                  backgroundColor: isLocked ? 'var(--signal-preparing-bg)' : 'var(--bg-canvas)'
+                }}
+              >
+                <span
+                  title={`${roleLabel}${activeBranch ? ` · ${formatCompactBranchName(activeBranch.name)}` : ''}`}
+                  className="flex h-10 w-[45px] shrink-0 items-center justify-center"
+                  style={{
+                    color: isLocked ? 'var(--signal-preparing)' : 'var(--accent-primary)'
+                  }}
+                >
+                  {isLocked ? (
+                    <Lock className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <MapPin className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </span>
+                <div
+                  className={`flex min-w-0 flex-1 items-center gap-1 pr-1.5 transition-opacity duration-150 ${
+                    expanded ? 'opacity-100' : 'pointer-events-none opacity-0'
+                  }`}
+                >
+                  {isLocked ? (
+                    <span
+                      className="min-w-0 flex-1 truncate px-1 text-[0.8125rem] font-semibold"
+                      style={{ color: 'var(--text-primary)' }}
+                      title={activeBranch?.name ?? 'Assigned Branch'}
+                    >
+                      {activeBranch ? formatCompactBranchName(activeBranch.name) : 'Assigned Branch'}
+                    </span>
+                  ) : (
+                    <div className="min-w-0 flex-1">
+                      <AnimatedSelect
+                        size="sm"
+                        variant="ghost"
+                        searchable
+                        menuWidthClass="w-[244px]"
+                        searchPlaceholder="Find branch…"
+                        aria-label="Workspace active branch"
+                        value={activeBranchId}
+                        onChange={setActiveBranchId}
+                        options={branches.map((b) => ({
+                          value: b.id,
+                          label: formatCompactBranchName(b.name),
+                          description: b.district
+                        }))}
+                      />
+                    </div>
+                  )}
                   <button
                     type="button"
                     disabled={isRoleLocked}
                     onClick={toggleWorkspaceLock}
+                    aria-label={
+                      isRoleLocked
+                        ? 'Assigned to this branch by admin'
+                        : isLocked
+                          ? 'Unlock workspace branch'
+                          : 'Pin workspace to active branch'
+                    }
                     title={
                       isRoleLocked
                         ? 'Assigned to this branch by admin'
                         : isLocked
                           ? 'Unlock workspace branch'
-                          : 'Lock workspace to active branch'
+                          : 'Pin workspace to active branch'
                     }
-                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[0.6875rem] font-semibold transition-colors cursor-pointer disabled:cursor-default"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 disabled:cursor-default disabled:opacity-60"
                     style={{
-                      backgroundColor: isLocked ? 'var(--signal-preparing-bg)' : 'var(--bg-subtle)',
+                      backgroundColor: isLocked ? 'var(--bg-surface)' : 'transparent',
                       color: isLocked ? 'var(--signal-preparing)' : 'var(--text-secondary)'
                     }}
                   >
                     {isLocked ? (
-                      <Lock className="h-3 w-3" aria-hidden="true" />
+                      <Lock className="h-3.5 w-3.5" aria-hidden="true" />
                     ) : (
-                      <LockOpen className="h-3 w-3" aria-hidden="true" />
+                      <LockOpen className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
-                    <span>{isRoleLocked ? 'Branch Locked' : isLocked ? 'Pinned' : 'Pin Branch'}</span>
                   </button>
-                ) : null}
+                </div>
               </div>
+            ) : null}
 
-              {branches.length > 0 ? (
-                isLocked ? (
-                  <div
-                    className="flex items-center gap-2 rounded-xl px-2 py-1.5 text-[0.8125rem] font-semibold"
-                    style={{
-                      backgroundColor: 'var(--bg-subtle)',
-                      color: 'var(--text-primary)'
-                    }}
-                  >
-                    <MapPin className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
-                    <span className="truncate">{activeBranch?.name ?? 'Assigned Branch'}</span>
-                  </div>
-                ) : (
-                  <AnimatedSelect
-                    size="sm"
-                    searchable
-                    aria-label="Workspace active branch"
-                    value={activeBranchId}
-                    onChange={setActiveBranchId}
-                    options={branches.map((b) => ({ value: b.id, label: b.name }))}
-                  />
-                )
-              ) : null}
-            </div>
-
-            {/* Spacious Apple HIG Navigation Groups */}
-            <nav aria-label="Staff navigation" className="mt-7 space-y-6">
+            {/* Hover-to-Expand Navigation Groups — fixed w-[47px] icon rail prevents any hover movement */}
+            <nav aria-label="Staff navigation" className="space-y-3">
               {navGroups.map((group, groupIndex) => (
-                <div
-                  key={group.id}
-                  className={groupIndex > 0 ? 'border-t pt-5' : ''}
-                  style={groupIndex > 0 ? { borderColor: 'var(--border-subtle)' } : undefined}
-                >
-                  <div
-                    className="mb-2 px-3 text-[0.6875rem] font-bold uppercase tracking-[0.09em]"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    {group.title}
+                <div key={group.id} className="space-y-1">
+                  <div className="relative flex h-6 items-center overflow-hidden px-3.5">
+                    <span
+                      className={`whitespace-nowrap text-[0.6875rem] font-bold uppercase tracking-[0.09em] transition-opacity duration-150 ${
+                        expanded ? 'opacity-100' : 'pointer-events-none opacity-0'
+                      }`}
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {group.title}
+                    </span>
+                    {!expanded && groupIndex > 0 ? (
+                      <span
+                        className="pointer-events-none absolute inset-x-3.5 h-px"
+                        style={{ backgroundColor: 'var(--border-subtle)' }}
+                      />
+                    ) : null}
                   </div>
                   <div className="space-y-1">
                     {group.items.map((item) => {
@@ -428,7 +533,9 @@ export function StaffShell() {
                         <NavLink
                           key={item.to}
                           to={item.to}
-                          className="group flex min-h-[40px] items-center gap-3 rounded-full px-3.5 py-2 text-[0.875rem] transition-all duration-150 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:scale-[0.985]"
+                          onClick={() => setSidebarHovered(false)}
+                          title={!expanded ? item.label : undefined}
+                          className="group flex h-10 w-full items-center overflow-hidden rounded-full text-[0.875rem] transition-colors duration-150 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:scale-[0.985]"
                           style={({ isActive }) => ({
                             backgroundColor: isActive ? 'var(--accent-tint)' : 'transparent',
                             color: isActive ? 'var(--accent-primary)' : 'var(--text-primary)',
@@ -436,8 +543,16 @@ export function StaffShell() {
                             fontWeight: isActive ? 700 : 500
                           })}
                         >
-                          <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
-                          <span className="truncate">{item.label}</span>
+                          <span className="flex h-10 w-[47px] shrink-0 items-center justify-center">
+                            <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                          </span>
+                          <span
+                            className={`min-w-0 flex-1 truncate whitespace-nowrap pr-3 transition-opacity duration-150 ${
+                              expanded ? 'opacity-100' : 'pointer-events-none opacity-0'
+                            }`}
+                          >
+                            {item.label}
+                          </span>
                         </NavLink>
                       );
                     })}
@@ -447,116 +562,91 @@ export function StaffShell() {
             </nav>
           </div>
 
-          {/* Clean Footer Profile & Actions */}
-          <div className="mt-7 space-y-3 border-t pt-4 pb-8" style={{ borderColor: 'var(--border-subtle)' }}>
-            <button
-              type="button"
-              onClick={() => {
-                setSelfName(staff.displayName);
-                setSelfAvatarUrl(staff.avatarUrl ?? '');
-                setProfileModalOpen(true);
-              }}
-              className="flex w-full items-center gap-2.5 rounded-full px-2 py-1.5 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
-              title="Edit your profile picture and display name"
+          {/* Compact 2-Row Footer — optimizes vertical nav space with zero hover shift */}
+          <div
+            className="shrink-0 space-y-1.5 border-t px-3 py-2.5"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <Link
+              to={toStore}
+              onClick={() => setSidebarHovered(false)}
+              title={!expanded ? t('staff.storefront_link') : undefined}
+              className="flex h-9 w-full items-center overflow-hidden rounded-full text-[0.8125rem] font-semibold transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+              style={{ color: 'var(--accent-primary)' }}
             >
-              <UserAvatar name={staff.displayName || staff.email || 'S'} src={staff.avatarUrl} size="sm" />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[0.8125rem] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {staff.displayName}
-                </div>
-                <div className="truncate text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                  {staff.email}
-                </div>
-              </div>
-            </button>
-            <div className="flex flex-col gap-2">
-              <Link
-                to={toStore}
-                className="inline-flex min-h-[36px] items-center justify-center rounded-full border px-3 text-[0.8125rem] font-semibold transition-colors hover:opacity-90"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  backgroundColor: 'var(--bg-canvas)',
-                  color: 'var(--accent-primary)'
-                }}
+              <span className="flex h-9 w-[47px] shrink-0 items-center justify-center">
+                <Store className="h-4 w-4 shrink-0" aria-hidden="true" />
+              </span>
+              <span
+                className={`min-w-0 flex-1 truncate whitespace-nowrap pr-3 transition-opacity duration-150 ${
+                  expanded ? 'opacity-100' : 'pointer-events-none opacity-0'
+                }`}
               >
-                View Customer Storefront
-              </Link>
-              <div className="grid grid-cols-2 gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={toggleLocale}
-                  className="w-full justify-center"
+                {t('staff.storefront_link')}
+              </span>
+            </Link>
+
+            <div className="relative flex h-11 w-full items-center overflow-hidden rounded-full transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelfName(staff.displayName);
+                  setSelfAvatarUrl(staff.avatarUrl ?? '');
+                  setProfileModalOpen(true);
+                }}
+                className="flex h-11 w-full min-w-[47px] items-center overflow-hidden rounded-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+                title="Edit your profile picture and display name"
+              >
+                <span className="flex h-11 w-[47px] shrink-0 items-center justify-center">
+                  <UserAvatar name={staff.displayName || staff.email || 'S'} src={staff.avatarUrl} size="sm" />
+                </span>
+                <div
+                  className={`min-w-0 flex-1 pr-[78px] transition-opacity duration-150 ${
+                    expanded ? 'opacity-100' : 'pointer-events-none opacity-0'
+                  }`}
                 >
-                  <span>{locale === 'en' ? 'KH · ខ្មែរ' : 'EN'}</span>
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
+                  <div className="truncate whitespace-nowrap text-[0.8125rem] font-semibold leading-tight" style={{ color: 'var(--text-primary)' }}>
+                    {staff.displayName}
+                  </div>
+                  <div className="truncate whitespace-nowrap text-[0.6875rem] leading-tight" style={{ color: 'var(--text-secondary)' }}>
+                    {staff.email}
+                  </div>
+                </div>
+              </button>
+
+              <div
+                className={`absolute right-1.5 top-1/2 z-10 flex -translate-y-1/2 items-center gap-1 transition-opacity duration-150 ${
+                  expanded ? 'opacity-100' : 'pointer-events-none opacity-0'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={toggleLocale}
+                  aria-label="Switch language"
+                  title={locale === 'en' ? 'Switch to Khmer (ខ្មែរ)' : 'Switch to English (EN)'}
+                  className="inline-flex h-7 items-center justify-center rounded-full border px-2 text-[0.6875rem] font-bold transition-colors hover:bg-black/10 dark:hover:bg-white/15 cursor-pointer"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: 'var(--bg-canvas)',
+                    color: 'var(--text-secondary)'
+                  }}
+                >
+                  {locale === 'en' ? 'KH' : 'EN'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => void logout()}
-                  className="w-full justify-center"
+                  aria-label={t('staff.sign_out')}
+                  title={t('staff.sign_out')}
+                  className="flex h-7 w-7 items-center justify-center rounded-full transition-colors hover:bg-black/10 dark:hover:bg-white/15 cursor-pointer"
+                  style={{ color: 'var(--text-secondary)' }}
                 >
                   <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{t('staff.sign_out')}</span>
-                </Button>
+                </button>
               </div>
             </div>
           </div>
-        </div>
         </aside>
-
-        {/* Single Vertically Centered Organic Handle (open = recessed < tab, collapsed = protruding > tab) */}
-        <button
-          type="button"
-          onClick={toggleSidebarCollapsed}
-          aria-label={collapsed ? 'Show sidebar' : 'Hide sidebar'}
-          aria-expanded={!collapsed}
-          title={collapsed ? 'Show sidebar (⌘\\)' : 'Hide sidebar (⌘\\)'}
-          className={`group absolute top-1/2 z-40 -translate-y-1/2 flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] cursor-pointer transition-opacity duration-200 ${
-            collapsed
-              ? 'left-0 justify-start opacity-35 hover:opacity-100 focus-visible:opacity-100'
-              : 'right-0 justify-end opacity-85 hover:opacity-100 focus-visible:opacity-100'
-          }`}
-          style={{ width: '24px', height: '84px' }}
-        >
-          <svg
-            viewBox="0 0 20 84"
-            className="h-[84px] w-[20px] shrink-0 overflow-visible"
-            aria-hidden="true"
-          >
-            {collapsed ? (
-              <>
-                <path
-                  d="M0 0 C0 14 16 18 16 30 L16 54 C16 66 0 70 0 84 Z"
-                  fill="var(--bg-surface)"
-                />
-                <path
-                  d="M0.5 0 C0.5 14 16 18 16 30 L16 54 C16 66 0.5 70 0.5 84"
-                  fill="none"
-                  stroke="var(--border-subtle)"
-                  strokeWidth="1"
-                />
-              </>
-            ) : (
-              <path
-                d="M20 0 C20 14 4 18 4 30 L4 54 C4 66 20 70 20 84 Z"
-                fill="var(--bg-canvas)"
-              />
-            )}
-          </svg>
-          <span
-            className={`pointer-events-none absolute top-1/2 -translate-y-1/2 flex items-center justify-center transition-transform duration-150 ${
-              collapsed ? 'left-[1px] group-hover:translate-x-[1px]' : 'right-[1px] group-hover:-translate-x-[1px]'
-            }`}
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            {collapsed ? (
-              <ChevronRight className="h-3.5 w-3.5" strokeWidth={2.4} aria-hidden="true" />
-            ) : (
-              <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2.4} aria-hidden="true" />
-            )}
-          </span>
-        </button>
       </div>
 
       {/* Mobile Staff Top Header */}
@@ -644,8 +734,8 @@ export function StaffShell() {
       <ModalDialog
         open={profileModalOpen}
         onOpenChange={setProfileModalOpen}
-        title="My Staff Profile"
-        description="Update your display name and portal profile picture."
+        title={t('staff.profile.title')}
+        description={t('staff.profile.description')}
       >
         <form
           className="space-y-4"
@@ -687,7 +777,7 @@ export function StaffShell() {
               disabled={!selfName.trim()}
               loading={updateSelfProfileMutation.isPending}
             >
-              Save Profile
+              {t('staff.profile.save')}
             </Button>
           </div>
         </form>

@@ -106,6 +106,8 @@ import {
   getOrDefaultMerchantDeliveryDefaults,
   type CartQuoteLineInput
 } from './quoteEngine.js';
+import { resolveRuntimeAutomationSecrets } from '../integrations/adapters.js';
+import type { IntegrationRuntimeResolver } from '../integrations/runtime.js';
 
 export function registerDeliveryRoutes(
   fastify: FastifyInstance,
@@ -116,7 +118,8 @@ export function registerDeliveryRoutes(
   telegramNotifier?: TelegramNotifier,
   emailSender?: EmailSender,
   telegramAppBaseUrl?: string,
-  evidenceStorageFetch?: typeof fetch
+  evidenceStorageFetch?: typeof fetch,
+  integrationResolver?: IntegrationRuntimeResolver
 ): void {
   const { authenticateCustomer } = createAuthMiddleware(db, env, betterAuth);
 
@@ -2374,7 +2377,8 @@ export function registerDeliveryRoutes(
     query?: unknown;
     body?: unknown;
   }) => {
-    const expectedSecret = env.CRON_SECRET;
+    const autoSecrets = await resolveRuntimeAutomationSecrets(integrationResolver, env);
+    const expectedSecret = autoSecrets.cronSecret;
     if (!expectedSecret) {
       throw conflict(
         'CRON_SECRET_NOT_CONFIGURED',
